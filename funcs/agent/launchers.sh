@@ -1,0 +1,1313 @@
+#!/usr/bin/env bash
+# launchers.sh — coding-agent launcher helpers for Goldfish workers
+#
+# This module owns process launch, progress streaming, timeout steering, and
+# timeout evidence harvest for coding-agent adapters. Prompt content is prepared
+# elsewhere; launchers only execute the selected adapter command and preserve
+# enough runtime evidence for retry and recovery.
+
+# Timeout handling, managed-launcher plumbing, and agent execution helpers.
+
+# ── Timeout Wrapper ───────────────────────────────────────────────────────────
+# Goldfish cannot rely on every agent launcher to implement time budgets. This
+# wrapper enforces the outer wall clock and then gives process trees a short
+# graceful stop before hard termination.
+_timeout_is_positive_integer() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] && [[ "$1" -gt 0 ]]
+}
+
+_timeout_wrap() {
+  local timeout_seconds="$1"
+  shift
+  local command_pid=""
+  local deadline_epoch=0
+  local wrapup_deadline_epoch=0
+
+  if ! _timeout_is_positive_integer "$timeout_seconds"; then
+    "$@"
+    return $?
+  fi
+
+  "$@" &
+  command_pid=$!
+  deadline_epoch=$(( $(date +%s) + timeout_seconds ))
+
+  if _wait_for_background_command "$command_pid" "$deadline_epoch"; then
+    wait "$command_pid"
+    return $?
+  fi
+
+  _signal_pid_tree "$command_pid" TERM
+  wrapup_deadline_epoch=$(( $(date +%s) + 10 ))
+  if _wait_for_background_command "$command_pid" "$wrapup_deadline_epoch"; then
+    wait "$command_pid" 2>/dev/null || true
+    return 124
+  fi
+
+  _signal_pid_tree "$command_pid" KILL
+  wait "$command_pid" 2>/dev/null || true
+  return 124
+}
+
+# ── Timeout Evidence Files ────────────────────────────────────────────────────
+_wrapup_timeout_seconds() {
+  printf '%s\n' "${WORKER_WRAPUP_TIMEOUT:-120}"
+}
+
+_managed_coding_agent_parser_drain_seconds() {
+  if _timeout_is_positive_integer "${MANAGED_CODING_AGENT_PARSER_DRAIN:-}"; then
+    printf '%s\n' "$MANAGED_CODING_AGENT_PARSER_DRAIN"
+  else
+    printf '%s\n' '5'
+  fi
+}
+
+_wait_for_managed_coding_agent_parser() {
+  local parser_pid="$1" parser_drain_seconds=""
+
+  parser_drain_seconds="$(_managed_coding_agent_parser_drain_seconds)"
+  if _wait_for_background_command "$parser_pid" $(( $(date +%s) + parser_drain_seconds )); then
+    wait "$parser_pid" 2>/dev/null || true
+  else
+    kill "$parser_pid" >/dev/null 2>&1 || true
+    wait "$parser_pid" 2>/dev/null || true
+  fi
+}
+
+_append_timeout_note() {
+  local log_file="$1" label="$2" timeout_seconds="$3" wrapup_seconds="${4:-$(_wrapup_timeout_seconds)}"
+  printf '\n[orchestrator] %s hit its %ss soft timeout. Entering a %ss wrap-up window.\n' "$label" "$timeout_seconds" "$wrapup_seconds" >> "$log_file"
+}
+
+_agent_events_file() {
+  local agent_id="$1"
+  printf '%s/%s_EVENTS.jsonl' "$(_agent_temp_root)" "$agent_id"
+}
+
+_agent_timeout_meta_file() {
+  local agent_id="$1"
+  printf '%s/%s_TIMEOUT.json' "$(_agent_temp_root)" "$agent_id"
+}
+
+_agent_session_file() {
+  local agent_id="$1"
+  printf '%s/%s_SESSION_ID.txt' "$(_agent_temp_root)" "$agent_id"
+}
+
+# ── Log Excerpts ──────────────────────────────────────────────────────────────
+_json_arg_text_limit() {
+  printf '4000\n'
+}
+
+_truncate_text_for_json_arg() {
+  local text="${1:-}" limit="${2:-$(_json_arg_text_limit)}"
+
+  [[ -n "$text" ]] || return 0
+  if [[ "${#text}" -le "$limit" ]]; then
+    printf '%s' "$text"
+    return 0
+  fi
+
+  printf '[goldfish truncated text to last %s bytes]\n' "$limit"
+  printf '%s' "$text" | tail -c "$limit"
+}
+
+_bounded_log_excerpt() {
+  local log_file="$1" line_count="${2:-20}" byte_limit="${3:-$(_json_arg_text_limit)}"
+
+  [[ -f "$log_file" ]] || return 0
+  tail -n "$line_count" "$log_file" 2>/dev/null \
+    | tail -c "$byte_limit" \
+    | sed '/^[[:space:]]*$/d' \
+    || true
+}
+
+_write_timeout_meta_file() {
+  local meta_file="$1" steering_supported="$2" steering_attempted="$3" wrap_up_completed="$4" timed_out="$5"
+  local events_file="$6" session_id="$7" harvest_source="$8" summary="$9" blocker="${10}" next_step="${11}" log_excerpt="${12}"
+
+  summary="$(_truncate_text_for_json_arg "$summary")"
+  blocker="$(_truncate_text_for_json_arg "$blocker")"
+  next_step="$(_truncate_text_for_json_arg "$next_step")"
+  log_excerpt="$(_truncate_text_for_json_arg "$log_excerpt")"
+
+  jq -n \
+    --argjson steering_supported "$steering_supported" \
+    --argjson steering_attempted "$steering_attempted" \
+    --argjson wrap_up_completed "$wrap_up_completed" \
+    --argjson timed_out "$timed_out" \
+    --arg events_file "$events_file" \
+    --arg session_id "$session_id" \
+    --arg timeout_harvest_source "$harvest_source" \
+    --arg timeout_summary "$summary" \
+    --arg timeout_blocker "$blocker" \
+    --arg timeout_next_step "$next_step" \
+    --arg timeout_log_excerpt "$log_excerpt" \
+    '{
+      steering_supported: $steering_supported,
+      steering_attempted: $steering_attempted,
+      wrap_up_completed: $wrap_up_completed,
+      timed_out: $timed_out,
+      events_file: (if $events_file == "" then null else $events_file end),
+      session_id: (if $session_id == "" then null else $session_id end),
+      timeout_harvest_source: $timeout_harvest_source,
+      timeout_summary: (if $timeout_summary == "" then null else $timeout_summary end),
+      timeout_blocker: (if $timeout_blocker == "" then null else $timeout_blocker end),
+      timeout_next_step: (if $timeout_next_step == "" then null else $timeout_next_step end),
+      timeout_log_excerpt: (if $timeout_log_excerpt == "" then null else $timeout_log_excerpt end)
+    }' > "$meta_file"
+}
+
+_read_timeout_meta_file() {
+  local meta_file="$1"
+  if [[ -f "$meta_file" ]]; then
+    cat "$meta_file"
+  else
+    jq -n '{
+      steering_supported:false,
+      steering_attempted:false,
+      wrap_up_completed:false,
+      timed_out:false,
+      events_file:null,
+      session_id:null,
+      timeout_harvest_source:"none",
+      timeout_summary:null,
+      timeout_blocker:null,
+      timeout_next_step:null,
+      timeout_log_excerpt:null
+    }'
+  fi
+}
+
+_any_nonempty_file() {
+  local file
+  for file in "$@"; do
+    [[ -n "$file" && -s "$file" ]] && return 0
+  done
+  return 1
+}
+
+# ── Process Registry ──────────────────────────────────────────────────────────
+# Registered processes are what cancel/clean/retry can stop later. Keep entries
+# scoped to Goldfish runtime paths so project cancellation does not leak outward.
+_process_registry_root() {
+  printf '%s/runtime/processes' "$ORCHESTRATOR_ROOT"
+}
+
+_register_launched_process() {
+  local pid="$1" mode="$2" output_file="$3" command_str="$4"
+  local registry_root record_file tmp_file
+
+  [[ -n "${ORCHESTRATOR_ROOT:-}" && -n "$pid" ]] || return 0
+  registry_root="$(_process_registry_root)"
+  mkdir -p "$registry_root"
+  record_file="$registry_root/${pid}.json"
+  tmp_file="$record_file.tmp.$$"
+
+  jq -n \
+    --arg pid "$pid" \
+    --arg owner_pid "$$" \
+    --arg mode "$mode" \
+    --arg project_root "${PROJECT_ROOT:-}" \
+    --arg config_root "${CONFIG_ROOT:-}" \
+    --arg run_id "${RUN_ID:-}" \
+    --arg run_dir "${RUN_DIR:-}" \
+    --arg agent_id "${ORCHESTRATOR_AGENT_ID:-}" \
+    --arg phase "${ORCHESTRATOR_EXECUTION_PHASE:-}" \
+    --arg output_file "$output_file" \
+    --arg command "$command_str" \
+    --arg started_at "$(_timestamp)" \
+    '{
+      pid: ($pid | tonumber),
+      owner_pid: ($owner_pid | tonumber),
+      mode: $mode,
+      project_root: $project_root,
+      config_root: $config_root,
+      run_id: $run_id,
+      run_dir: $run_dir,
+      agent_id: $agent_id,
+      phase: $phase,
+      output_file: $output_file,
+      command: $command,
+      started_at: $started_at
+    }' > "$tmp_file"
+  mv "$tmp_file" "$record_file"
+  ORCHESTRATOR_LAUNCHED_PROCESS_FILE="$record_file"
+}
+
+_unregister_launched_process() {
+  local record_file="${1:-${ORCHESTRATOR_LAUNCHED_PROCESS_FILE:-}}"
+  [[ -n "$record_file" ]] || return 0
+  rm -f "$record_file" 2>/dev/null || true
+}
+
+# ── Process Tree Signalling ───────────────────────────────────────────────────
+_launcher_host_os_family() {
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) printf 'windows\n' ;;
+    Darwin*) printf 'macos\n' ;;
+    Linux*) printf 'linux\n' ;;
+    *) printf 'posix\n' ;;
+  esac
+}
+
+_child_pids_linux() {
+  local pid="$1"
+  ps -o pid= --ppid "$pid" 2>/dev/null | awk '{print $1}'
+}
+
+_child_pids_macos() {
+  local pid="$1"
+  ps -axo pid=,ppid= 2>/dev/null | awk -v target="$pid" '$2 == target { print $1 }'
+}
+
+_child_pids_windows() {
+  local pid="$1"
+  # Git Bash's `ps` does not support `-o ... --ppid`, but `ps -f` still
+  # reports PID/PPID for MSYS child processes like foreground `sleep`.
+  ps -f 2>/dev/null | awk -v target="$pid" 'NR > 1 && $3 == target { print $2 }'
+}
+
+_child_pids_posix() {
+  local pid="$1"
+  {
+    _child_pids_linux "$pid"
+    _child_pids_macos "$pid"
+  } | awk 'NF && !seen[$1]++ { print $1 }'
+}
+
+_child_pids() {
+  case "$(_launcher_host_os_family)" in
+    windows)
+      _child_pids_windows "$@"
+      ;;
+    macos)
+      _child_pids_macos "$@"
+      ;;
+    linux)
+      _child_pids_linux "$@"
+      ;;
+    *)
+      _child_pids_posix "$@"
+      ;;
+  esac
+}
+
+_signal_pid_tree_posix_common() {
+  local pid="$1"
+  local signal_name="$2"
+  local child_pid="" child_pids=""
+
+  [[ -n "$pid" ]] || return 0
+  child_pids="$(_child_pids "$pid" 2>/dev/null || true)"
+  for child_pid in $child_pids; do
+    child_pid="${child_pid//$'\r'/}"
+    [[ -n "$child_pid" ]] || continue
+    [[ "$child_pid" == "$pid" ]] && continue
+    _signal_pid_tree "$child_pid" "$signal_name"
+  done
+
+  kill -s "$signal_name" "$pid" >/dev/null 2>&1 || true
+}
+
+_signal_pid_tree_macos() {
+  _signal_pid_tree_posix_common "$@"
+}
+
+_signal_pid_tree_linux() {
+  _signal_pid_tree_posix_common "$@"
+}
+
+_signal_pid_tree_posix() {
+  _signal_pid_tree_posix_common "$@"
+}
+
+_signal_pid_tree_windows() {
+  local pid="$1"
+  local signal_name="$2"
+  local child_pid="" child_pids=""
+
+  [[ -n "$pid" ]] || return 0
+  child_pids="$(_child_pids "$pid" 2>/dev/null || true)"
+  for child_pid in $child_pids; do
+    child_pid="${child_pid//$'\r'/}"
+    [[ -n "$child_pid" ]] || continue
+    [[ "$child_pid" == "$pid" ]] && continue
+    _signal_pid_tree_windows "$child_pid" "$signal_name"
+  done
+
+  if command -v taskkill >/dev/null 2>&1; then
+    if [[ "$signal_name" == "KILL" ]]; then
+      taskkill //PID "$pid" //T //F >/dev/null 2>&1 || true
+    else
+      taskkill //PID "$pid" //T >/dev/null 2>&1 || true
+    fi
+  fi
+
+  kill -s "$signal_name" "$pid" >/dev/null 2>&1 || true
+}
+
+_signal_pid_tree() {
+  case "$(_launcher_host_os_family)" in
+    windows)
+      _signal_pid_tree_windows "$@"
+      ;;
+    macos)
+      _signal_pid_tree_macos "$@"
+      ;;
+    linux)
+      _signal_pid_tree_linux "$@"
+      ;;
+    *)
+      _signal_pid_tree_posix "$@"
+      ;;
+  esac
+}
+
+# ── Background Command Helpers ────────────────────────────────────────────────
+_launch_background_command() {
+  local command_str="$1" output_file="$2"
+  local shell_path="${BASH:-bash}"
+
+  "$shell_path" -c "$command_str" >> "$output_file" 2>&1 &
+  ORCHESTRATOR_LAUNCHED_PID="$!"
+  ORCHESTRATOR_LAUNCHED_MODE='single'
+  _register_launched_process "$ORCHESTRATOR_LAUNCHED_PID" "$ORCHESTRATOR_LAUNCHED_MODE" "$output_file" "$command_str"
+}
+
+_signal_background_command() {
+  local pid="$1" mode="$2" signal_name="$3"
+  [[ -n "$mode" ]] || true
+  _signal_pid_tree "$pid" "$signal_name"
+}
+
+_wait_for_background_command() {
+  local pid="$1" deadline_epoch="$2"
+  while kill -0 "$pid" >/dev/null 2>&1; do
+    if (( $(date +%s) >= deadline_epoch )); then
+      return 1
+    fi
+    sleep 1
+  done
+  return 0
+}
+
+# ── Progress Marker Streaming ─────────────────────────────────────────────────
+# Workers write structured markers to stdout; Goldfish streams the summaries to the
+# operator while preserving full logs for debugging.
+_extract_progress_markers_json() {
+  local log_file="$1"
+  if [[ ! -f "$log_file" ]]; then
+    printf '[]\n'
+    return 0
+  fi
+  sed -n 's/^\[\[orchestrator-progress\]\] //p' "$log_file" | jq -R -s '
+    split("\n")
+    | map(select(length > 0) | (try fromjson catch empty))
+    | map(select(type == "object"))
+    | map(
+        if (.type // "") == "" and ((.kind // "") != "") then
+          .type = .kind
+        else
+          .
+        end
+      )
+  '
+}
+
+_progress_marker_log_line() {
+  local marker_json="$1" label="$2"
+  local marker_type phase status summary blocker next_step
+
+  marker_type="$(jq -r '.type // .kind // empty' <<< "$marker_json" 2>/dev/null || true)"
+  phase="$(jq -r '.phase // empty' <<< "$marker_json" 2>/dev/null || true)"
+  status="$(jq -r '.status // empty' <<< "$marker_json" 2>/dev/null || true)"
+  summary="$(jq -r '.summary // empty' <<< "$marker_json" 2>/dev/null || true)"
+  blocker="$(jq -r '.blocker // empty' <<< "$marker_json" 2>/dev/null || true)"
+  next_step="$(jq -r '.next_step // empty' <<< "$marker_json" 2>/dev/null || true)"
+
+  [[ -n "$marker_type" && -n "$phase" && -n "$status" ]] || return 0
+  [[ -n "$summary$blocker$next_step" ]] || return 0
+  _run_logf '%s progress%s%s: %s%s%s' \
+    "$label" \
+    "$(if [[ -n "$phase" ]]; then printf ' [%s' "$phase"; fi)" \
+    "$(if [[ -n "$phase$status" ]]; then if [[ -n "$phase" && -n "$status" ]]; then printf '/%s]' "$status"; elif [[ -n "$phase" ]]; then printf ']'; else printf ' [%s]' "$status"; fi; fi)" \
+    "${summary:-working}" \
+    "$(if [[ -n "$blocker" ]]; then printf ' | blocker: %s' "$blocker"; fi)" \
+    "$(if [[ -n "$next_step" ]]; then printf ' | next: %s' "$next_step"; fi)"
+}
+
+_start_progress_log_stream() {
+  local log_file="$1" label="$2"
+  local stop_file
+
+  ORCHESTRATOR_PROGRESS_STREAM_PID=''
+  ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE=''
+  [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]] && return 0
+  touch "$log_file"
+  stop_file="$(mktemp "$(_agent_temp_root)/progress-stream.XXXXXX.stop")"
+  rm -f "$stop_file"
+  (
+    local next_line=1 end_line line marker_json
+    while [[ ! -f "$stop_file" ]]; do
+      end_line="$(wc -l < "$log_file" 2>/dev/null | tr -d '[:space:]')"
+      if [[ "$end_line" =~ ^[0-9]+$ && "$end_line" -ge "$next_line" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          case "$line" in
+            '[[orchestrator-progress]] '*)
+              marker_json="${line#'[[orchestrator-progress]] '}"
+              if jq -e . >/dev/null 2>&1 <<< "$marker_json"; then
+                _progress_marker_log_line "$marker_json" "$label"
+              fi
+              ;;
+          esac
+        done < <(sed -n "${next_line},${end_line}p" "$log_file")
+        next_line=$((end_line + 1))
+      fi
+      sleep 1
+    done
+  ) &
+  ORCHESTRATOR_PROGRESS_STREAM_PID="$!"
+  ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE="$stop_file"
+}
+
+_stop_progress_log_stream() {
+  local pid="${1:-}" stop_file="${2:-}"
+  [[ -n "$pid" ]] || return 0
+  [[ -n "$stop_file" ]] && : > "$stop_file"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [[ -n "$stop_file" ]] && rm -f "$stop_file"
+}
+
+# ── Coding-Agent Event Rendering ──────────────────────────────────────────────
+_extract_session_id_from_json_line() {
+  local line="$1"
+  local session_id=""
+
+  if jq -e . >/dev/null 2>&1 <<< "$line"; then
+    session_id="$(jq -r '
+      first(
+        .. | (
+          .session_id? //
+          .conversation_id? //
+          .thread_id?
+        ) | strings
+      ) // empty
+    ' <<< "$line" 2>/dev/null)"
+  fi
+
+  if [[ -z "$session_id" ]]; then
+    session_id="$(grep -oE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' <<< "$line" | head -n 1 || true)"
+  fi
+
+  printf '%s\n' "$session_id"
+}
+
+_render_coding_agent_event_line() {
+  local line="$1"
+  local rendered
+
+  if ! jq -e . >/dev/null 2>&1 <<< "$line"; then
+    printf '%s\n' "$line"
+    return 0
+  fi
+
+  rendered="$(jq -r '
+    [
+      .payload.message?,
+      .payload.text?,
+      .item.text?,
+      .message?,
+      .text?,
+      (.message.content[]?.text?),
+      (.message.content[]?.output_text?),
+      (.payload.content[]?.text?),
+      (.payload.content[]?.output_text?),
+      (.payload.output?),
+      .result?,
+      (.payload.name? | if . == null or . == "" then empty else "[coding-agent] function: " + . end)
+    ]
+    | map(select(type == "string" and length > 0))
+    | .[0] // empty
+  ' <<< "$line" 2>/dev/null)"
+
+  if [[ -n "$rendered" ]]; then
+    printf '%s\n' "$rendered"
+  else
+    printf '[coding-agent-json] %s\n' "$line"
+  fi
+}
+
+# ── Adapter Capability Discovery ──────────────────────────────────────────────
+_resolved_coding_agent_command() {
+  local runner_file="${1:-${SELECTED_CODING_AGENT_RUNNER_FILE:-}}"
+
+  if [[ -z "$runner_file" ]]; then
+    printf '\n'
+    return 0
+  fi
+
+  printf '%q\n' "$runner_file"
+}
+
+_launcher_self_test_enabled() {
+  case "$(printf '%s' "${ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED:-0}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on|enabled)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+_launcher_capabilities_json() {
+
+  local cmd="$1"
+  local output="" shell_path="${BASH:-bash}"
+
+  _launcher_self_test_enabled || return 1
+
+  output="$(ORCHESTRATOR_LAUNCHER_SELF_TEST=1 "$shell_path" -c "$cmd" 2>/dev/null)" || return 1
+  if ! printf '%s\n' "$output" | jq -e '
+    type == "object"
+    and ((.managed // false) | type == "boolean")
+    and ((.json_stream // false) | type == "boolean")
+    and ((.session_resume // false) | type == "boolean")
+  ' > /dev/null 2>&1; then
+    return 1
+  fi
+
+  printf '%s\n' "$output" | jq -c '.'
+}
+
+# ── Managed Coding-Agent Commands ─────────────────────────────────────────────
+_build_managed_coding_agent_command() {
+  local cmd="$1"
+  local capabilities_json=""
+
+  capabilities_json="$(_launcher_capabilities_json "$cmd")" || return 1
+  if [[ "$(printf '%s\n' "$capabilities_json" | jq -r '.managed // false')" != 'true' ]]; then
+    return 1
+  fi
+  if [[ "$(printf '%s\n' "$capabilities_json" | jq -r '.json_stream // false')" != 'true' ]]; then
+    return 1
+  fi
+
+  printf '%s\n' "$cmd"
+}
+
+_managed_coding_agent_supported() {
+  local cmd="$1"
+  _build_managed_coding_agent_command "$cmd" >/dev/null 2>&1
+}
+
+_build_managed_coding_agent_resume_command() {
+  local cmd="$1" session_id="$2"
+  local capabilities_json=""
+
+  capabilities_json="$(_launcher_capabilities_json "$cmd")" || return 1
+  if [[ "$(printf '%s\n' "$capabilities_json" | jq -r '.managed // false')" != 'true' ]]; then
+    return 1
+  fi
+  if [[ "$(printf '%s\n' "$capabilities_json" | jq -r '.session_resume // false')" != 'true' ]]; then
+    return 1
+  fi
+
+  printf 'ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID=%q %s\n' "$session_id" "$cmd"
+}
+
+# ── Timeout Wrap-Up Prompting ─────────────────────────────────────────────────
+# Managed agents can be resumed after timeout to write the required completion
+# report and salvage retry context. Generic launchers fall back to log harvest.
+_wrapup_prompt_for_phase() {
+  local phase="$1" primary_report_file="${2:-}" secondary_report_file="${3:-}"
+  local prompt_asset
+
+  case "$phase" in
+    implement)    prompt_asset='prompts/worker/WRAP_UP_IMPLEMENT.md' ;;
+    verify)       prompt_asset='prompts/worker/WRAP_UP_VERIFY.md' ;;
+    synthesize)   prompt_asset='prompts/worker/WRAP_UP_SYNTHESIZE.md' ;;
+    reevaluate)   prompt_asset='prompts/worker/WRAP_UP_REEVALUATE.md' ;;
+    recover)      prompt_asset='prompts/worker/WRAP_UP_RECOVER.md' ;;
+    *)            prompt_asset='prompts/worker/WRAP_UP_VERIFY.md' ;;
+  esac
+
+  _prompt_render_file_with_replacements "$prompt_asset" \
+    '__PHASE__' "$phase" \
+    '__PRIMARY_REPORT_FILE__' "$primary_report_file" \
+    '__SECONDARY_REPORT_FILE__' "$secondary_report_file"
+}
+
+_harvest_timeout_context() {
+  local phase="$1" log_file="$2" primary_report_file="${3:-}" secondary_report_file="${4:-}"
+  local markers_json marker_count source summary blocker next_step wrap_up_completed log_excerpt
+
+  markers_json="$(_extract_progress_markers_json "$log_file")"
+  marker_count="$(printf '%s\n' "$markers_json" | jq 'length')"
+  summary="$(printf '%s\n' "$markers_json" | jq -r '[.[] | select((.summary // "") != "")] | last.summary // empty')"
+  blocker="$(printf '%s\n' "$markers_json" | jq -r '
+    (
+      [.[] | select((.type // .kind // "") == "blocker" and (.blocker // "") != "")] | last.blocker
+    ) // (
+      [.[] | select((.blocker // "") != "")] | last.blocker
+    ) // empty
+  ')"
+  next_step="$(printf '%s\n' "$markers_json" | jq -r '[.[] | select((.next_step // "") != "")] | last.next_step // empty')"
+  wrap_up_completed="$(printf '%s\n' "$markers_json" | jq -r 'any(.[]; (.type // .kind // "") == "wrap_up" or (.status // "") == "stopping" or (.status // "") == "wrapping_up")')"
+  summary="$(_truncate_text_for_json_arg "$summary")"
+  blocker="$(_truncate_text_for_json_arg "$blocker")"
+  next_step="$(_truncate_text_for_json_arg "$next_step")"
+  log_excerpt="$(_bounded_log_excerpt "$log_file" 20)"
+
+  if _any_nonempty_file "$primary_report_file" "$secondary_report_file"; then
+    source='worker_files'
+    wrap_up_completed='true'
+  elif (( marker_count > 0 )); then
+    source='markers'
+  elif [[ -n "${log_excerpt//[[:space:]]/}" ]]; then
+    source='log_tail'
+  else
+    source='none'
+  fi
+
+  if [[ -n "$primary_report_file" && ! -s "$primary_report_file" && "$source" != 'none' ]]; then
+    {
+      printf -- '- Timeout during `%s`.\n' "$phase"
+      if [[ -n "$summary" ]]; then
+        printf -- '- Last reported summary: %s\n' "$summary"
+      fi
+      if [[ -n "$blocker" ]]; then
+        printf -- '- Reported blocker: %s\n' "$blocker"
+      fi
+      if [[ -n "$next_step" ]]; then
+        printf -- '- Suggested next step: %s\n' "$next_step"
+      fi
+      if [[ "$source" == 'log_tail' ]]; then
+        printf -- '- No structured progress markers were captured before timeout.\n'
+      fi
+      if [[ -n "${log_excerpt//[[:space:]]/}" ]]; then
+        printf '\nRecent log tail:\n\n```\n%s\n```\n' "$log_excerpt"
+      fi
+    } > "$primary_report_file"
+  fi
+
+  jq -n \
+    --arg timeout_harvest_source "$source" \
+    --arg timeout_summary "$summary" \
+    --arg timeout_blocker "$blocker" \
+    --arg timeout_next_step "$next_step" \
+    --arg timeout_log_excerpt "$log_excerpt" \
+    --argjson wrap_up_completed "$wrap_up_completed" \
+    '{
+      timeout_harvest_source:$timeout_harvest_source,
+      timeout_summary:(if $timeout_summary == "" then null else $timeout_summary end),
+      timeout_blocker:(if $timeout_blocker == "" then null else $timeout_blocker end),
+      timeout_next_step:(if $timeout_next_step == "" then null else $timeout_next_step end),
+      timeout_log_excerpt:(if $timeout_log_excerpt == "" then null else $timeout_log_excerpt end),
+      wrap_up_completed:$wrap_up_completed
+    }'
+}
+
+# ── Worker Timeout Sizing ─────────────────────────────────────────────────────
+_worker_timeout_fail_buffer_seconds() {
+  if _timeout_is_positive_integer "${WORKER_TIMEOUT_FAIL_BUFFER:-}"; then
+    printf '%s\n' "$WORKER_TIMEOUT_FAIL_BUFFER"
+  else
+    printf '300\n'
+  fi
+}
+
+_ticket_worker_timeout_retry_count() {
+  local previous_result_file="${1:-}" previous_reason="" previous_count=""
+
+  if [[ -z "$previous_result_file" || ! -f "$previous_result_file" ]]; then
+    printf '0\n'
+    return 0
+  fi
+
+  previous_reason="$(jq -r '.reason // empty' "$previous_result_file" 2>/dev/null || true)"
+  if [[ "$previous_reason" != 'agent_timed_out' ]]; then
+    printf '0\n'
+    return 0
+  fi
+
+  previous_count="$(jq -r '.evidence.worker_timeout_retry_count // 0' "$previous_result_file" 2>/dev/null || printf '0')"
+  [[ "$previous_count" =~ ^[0-9]+$ ]] || previous_count=0
+  previous_count=$((previous_count + 1))
+  printf '%s\n' "$previous_count"
+}
+
+_ticket_worker_base_timeout_seconds() {
+  local ticket_file="$1"
+  local size
+
+  size="$(jq -r '.size // "M"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
+  case "$size" in
+    XS) printf '%s\n' "${WORKER_TIMEOUT_XS:-300}" ;;
+    S) printf '%s\n' "${WORKER_TIMEOUT_S:-600}" ;;
+    L) printf '%s\n' "${WORKER_TIMEOUT_L:-1800}" ;;
+    XL) printf '%s\n' "${WORKER_TIMEOUT_XL:-2700}" ;;
+    *) printf '%s\n' "${WORKER_TIMEOUT_M:-1200}" ;;
+  esac
+}
+
+_ticket_worker_timeout_seconds() {
+  local ticket_file="$1" previous_result_file="${2:-}"
+  local base_timeout buffer retry_count
+
+  base_timeout="$(_ticket_worker_base_timeout_seconds "$ticket_file")"
+  buffer="$(_worker_timeout_fail_buffer_seconds)"
+  retry_count="$(_ticket_worker_timeout_retry_count "$previous_result_file")"
+  printf '%s\n' "$((base_timeout + (buffer * retry_count)))"
+}
+
+# ── Agent Command Execution ───────────────────────────────────────────────────
+_run_managed_coding_agent_stream() {
+  local command_str="$1" events_file="$2" log_file="$3" session_file="$4" timeout_seconds="$5" label="$6"
+  local stream_dir stream_file parser_pid command_pid command_mode command_record_file deadline rc session_id
+
+  stream_dir="$(mktemp -d "$(_agent_temp_root)/coding-agent-stream.XXXXXX")"
+  stream_file="$stream_dir/events.fifo"
+  mkfifo "$stream_file"
+
+  {
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      printf '%s\n' "$line" >> "$events_file"
+      if [[ ! -s "$session_file" ]]; then
+        session_id="$(_extract_session_id_from_json_line "$line")"
+        if [[ -n "$session_id" ]]; then
+          printf '%s\n' "$session_id" > "$session_file"
+        fi
+      fi
+      _render_coding_agent_event_line "$line" >> "$log_file"
+    done < "$stream_file"
+  } &
+  parser_pid=$!
+
+  _launch_background_command "$command_str" "$stream_file"
+  command_pid="${ORCHESTRATOR_LAUNCHED_PID:-}"
+  command_mode="${ORCHESTRATOR_LAUNCHED_MODE:-single}"
+  command_record_file="${ORCHESTRATOR_LAUNCHED_PROCESS_FILE:-}"
+
+  deadline=$(( $(date +%s) + timeout_seconds ))
+  if _wait_for_background_command "$command_pid" "$deadline"; then
+    wait "$command_pid"
+    rc=$?
+    _unregister_launched_process "$command_record_file"
+    _wait_for_managed_coding_agent_parser "$parser_pid"
+    rm -rf "$stream_dir"
+    return "$rc"
+  fi
+
+  _append_timeout_note "$log_file" "$label" "$timeout_seconds"
+  _signal_background_command "$command_pid" "$command_mode" INT
+  _wait_for_background_command "$command_pid" $(( $(date +%s) + 5 )) || _signal_background_command "$command_pid" "$command_mode" TERM
+  _wait_for_background_command "$command_pid" $(( $(date +%s) + 5 )) || _signal_background_command "$command_pid" "$command_mode" KILL
+  wait "$command_pid" 2>/dev/null || true
+  _unregister_launched_process "$command_record_file"
+  wait "$parser_pid" 2>/dev/null || true
+  rm -rf "$stream_dir"
+  return 124
+}
+
+_run_managed_coding_agent_command() {
+  local resolved_command="$1" soft_timeout_seconds="$2" log_file="$3" agent_id="$4" phase="$5" primary_report_file="${6:-}" secondary_report_file="${7:-}" label="$8" meta_file="$9"
+  local events_file session_file command_str resume_command wrapup_prompt wrapup_timeout_seconds
+  local steering_attempted wrap_up_completed timed_out harvest_json session_id rc wrapup_rc
+  local harvest_source timeout_summary timeout_blocker timeout_next_step timeout_log_excerpt
+  local progress_stream_pid='' progress_stream_stop_file=''
+
+  events_file="$(_agent_events_file "$agent_id")"
+  session_file="$(_agent_session_file "$agent_id")"
+  wrapup_timeout_seconds="$(_wrapup_timeout_seconds)"
+  steering_attempted='false'
+  wrap_up_completed='false'
+  timed_out='false'
+  : > "$events_file"
+  : > "$log_file"
+  rm -f "$session_file"
+  _start_progress_log_stream "$log_file" "$label"
+  progress_stream_pid="${ORCHESTRATOR_PROGRESS_STREAM_PID:-}"
+  progress_stream_stop_file="${ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE:-}"
+
+  command_str="$(_build_managed_coding_agent_command "$resolved_command")"
+  _run_managed_coding_agent_stream "$command_str" "$events_file" "$log_file" "$session_file" "$soft_timeout_seconds" "$label"
+  rc=$?
+
+  if [[ "$rc" -eq 124 ]]; then
+    timed_out='true'
+    if [[ -s "$session_file" ]]; then
+      session_id="$(sed -n '1p' "$session_file")"
+    elif [[ -s "$events_file" ]]; then
+      session_id="$(_extract_session_id_from_json_line "$(sed -n '1,120p' "$events_file")")"
+    fi
+
+    if [[ -n "$session_id" ]]; then
+      steering_attempted='true'
+      resume_command="$(_build_managed_coding_agent_resume_command "$resolved_command" "$session_id")"
+      wrapup_prompt="$(_wrapup_prompt_for_phase "$phase" "$primary_report_file" "$secondary_report_file")"
+      if printf '%s\n' "$wrapup_prompt" | _timeout_wrap "$wrapup_timeout_seconds" "${BASH:-bash}" -c "$resume_command" >> "$events_file" 2>&1; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          _render_coding_agent_event_line "$line" >> "$log_file"
+        done < <(tail -n 200 "$events_file")
+        wrapup_rc=0
+      else
+        wrapup_rc=$?
+      fi
+      if [[ "$wrapup_rc" -eq 0 ]]; then
+        wrap_up_completed='true'
+      fi
+    fi
+
+    harvest_json="$(_harvest_timeout_context "$phase" "$log_file" "$primary_report_file" "$secondary_report_file")"
+    harvest_source="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_harvest_source')"
+    timeout_summary="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_summary // empty')"
+    timeout_blocker="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_blocker // empty')"
+    timeout_next_step="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_next_step // empty')"
+    timeout_log_excerpt="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_log_excerpt // empty')"
+    if [[ "$(printf '%s\n' "$harvest_json" | jq -r '.wrap_up_completed')" == 'true' ]]; then
+      wrap_up_completed='true'
+    fi
+  else
+    harvest_source='none'
+    timeout_summary=''
+    timeout_blocker=''
+    timeout_next_step=''
+    timeout_log_excerpt=''
+    session_id="$(sed -n '1p' "$session_file" 2>/dev/null || true)"
+  fi
+
+  _stop_progress_log_stream "$progress_stream_pid" "$progress_stream_stop_file"
+  _write_timeout_meta_file "$meta_file" true "$steering_attempted" "$wrap_up_completed" "$timed_out" "$events_file" "${session_id:-}" "${harvest_source:-none}" "${timeout_summary:-}" "${timeout_blocker:-}" "${timeout_next_step:-}" "${timeout_log_excerpt:-}"
+  return "$rc"
+}
+
+_run_generic_agent_command() {
+  local resolved_command="$1" soft_timeout_seconds="$2" log_file="$3" agent_id="$4" phase="$5" primary_report_file="${6:-}" secondary_report_file="${7:-}" label="$8" meta_file="$9"
+  local command_pid command_mode command_record_file deadline wrapup_timeout_seconds harvest_json rc
+  local wrap_up_completed timed_out harvest_source timeout_summary timeout_blocker timeout_next_step timeout_log_excerpt
+  local progress_stream_pid='' progress_stream_stop_file=''
+
+  wrapup_timeout_seconds="$(_wrapup_timeout_seconds)"
+  wrap_up_completed='false'
+  timed_out='false'
+  : > "$log_file"
+  _start_progress_log_stream "$log_file" "$label"
+  progress_stream_pid="${ORCHESTRATOR_PROGRESS_STREAM_PID:-}"
+  progress_stream_stop_file="${ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE:-}"
+
+  _launch_background_command "$resolved_command" "$log_file"
+  command_pid="${ORCHESTRATOR_LAUNCHED_PID:-}"
+  command_mode="${ORCHESTRATOR_LAUNCHED_MODE:-single}"
+  command_record_file="${ORCHESTRATOR_LAUNCHED_PROCESS_FILE:-}"
+
+  deadline=$(( $(date +%s) + soft_timeout_seconds ))
+  if _wait_for_background_command "$command_pid" "$deadline"; then
+    wait "$command_pid"
+    rc=$?
+    _unregister_launched_process "$command_record_file"
+    _stop_progress_log_stream "$progress_stream_pid" "$progress_stream_stop_file"
+    _write_timeout_meta_file "$meta_file" false false false false '' '' 'none' '' '' '' ''
+    return "$rc"
+  fi
+
+  timed_out='true'
+  _append_timeout_note "$log_file" "$label" "$soft_timeout_seconds" "$wrapup_timeout_seconds"
+  _signal_background_command "$command_pid" "$command_mode" TERM
+  if _wait_for_background_command "$command_pid" $(( $(date +%s) + wrapup_timeout_seconds )); then
+    wait "$command_pid" 2>/dev/null || true
+  else
+    _signal_background_command "$command_pid" "$command_mode" KILL
+    wait "$command_pid" 2>/dev/null || true
+  fi
+  _unregister_launched_process "$command_record_file"
+
+  harvest_json="$(_harvest_timeout_context "$phase" "$log_file" "$primary_report_file" "$secondary_report_file")"
+  harvest_source="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_harvest_source')"
+  timeout_summary="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_summary // empty')"
+  timeout_blocker="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_blocker // empty')"
+  timeout_next_step="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_next_step // empty')"
+  timeout_log_excerpt="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_log_excerpt // empty')"
+  if [[ "$(printf '%s\n' "$harvest_json" | jq -r '.wrap_up_completed')" == 'true' ]]; then
+    wrap_up_completed='true'
+  fi
+
+  _write_timeout_meta_file "$meta_file" false false "$wrap_up_completed" "$timed_out" '' '' "$harvest_source" "$timeout_summary" "$timeout_blocker" "$timeout_next_step" "$timeout_log_excerpt"
+  _stop_progress_log_stream "$progress_stream_pid" "$progress_stream_stop_file"
+  return 124
+}
+
+_run_ai_agent_command() {
+  local soft_timeout_seconds="$1" log_file="$2" agent_id="$3" phase="$4" primary_report_file="${5:-}" secondary_report_file="${6:-}" label="$7"
+  local meta_file resolved_command
+
+  meta_file="$(_agent_timeout_meta_file "$agent_id")"
+  mkdir -p "$(_agent_temp_root)"
+  resolved_command="$(_resolved_coding_agent_command)"
+
+  if _managed_coding_agent_supported "$resolved_command"; then
+    _run_managed_coding_agent_command "$resolved_command" "$soft_timeout_seconds" "$log_file" "$agent_id" "$phase" "$primary_report_file" "$secondary_report_file" "$label" "$meta_file"
+    return $?
+  fi
+
+  _run_generic_agent_command "$resolved_command" "$soft_timeout_seconds" "$log_file" "$agent_id" "$phase" "$primary_report_file" "$secondary_report_file" "$label" "$meta_file"
+}
+
+_run_ai_agent_command_cleaning_integration_worktree() {
+  local worktree="$1" soft_timeout_seconds="$2" log_file="$3" agent_id="$4" phase="$5" primary_report_file="${6:-}" secondary_report_file="${7:-}" label="$8"
+  local rc=0 cleanup_worktree='false'
+
+  case "$worktree" in
+    "$ORCHESTRATOR_ROOT"/worktrees/*/integration)
+      cleanup_worktree='true'
+      ;;
+  esac
+
+  if _run_ai_agent_command "$soft_timeout_seconds" "$log_file" "$agent_id" "$phase" "$primary_report_file" "$secondary_report_file" "$label"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ "$cleanup_worktree" == 'true' && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]]; then
+    git -C "$worktree" reset --hard HEAD > /dev/null 2>&1 || true
+    git -C "$worktree" clean -fd > /dev/null 2>&1 || true
+  fi
+  return "$rc"
+}
+
+# ── Phase Launchers ───────────────────────────────────────────────────────────
+_run_worker_agent() {
+  local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" agent_changelog_file="$6" agent_lessons_file="$7" completion_report_file="$8"
+  local attempt="${9:-1}" retry_mode="${10:-fresh}" execution_phase="${11:-implement}"
+  local previous_result_file="${12:-}"
+  local ticket_id ticket_title ticket_scratchpad_dir timeout_seconds bootstrap_context_json request_dir temp_root execution_mode
+
+  ticket_id=$(_jq_text '.id' "$ticket_file")
+  ticket_title=$(_jq_text '.title' "$ticket_file")
+  ticket_scratchpad_dir="$(_ticket_scratchpad_dir "$ticket_id")"
+  timeout_seconds="$(_ticket_worker_timeout_seconds "$ticket_file" "$previous_result_file")"
+  bootstrap_context_json="$(_bootstrap_worker_context_json "$worktree" "$ticket_id" "$attempt")"
+  request_dir="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.request_dir // empty')"
+  temp_root="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.temp_root // empty')"
+  execution_mode="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.execution_mode // "approval-aware"')"
+
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  mkdir -p "$ticket_scratchpad_dir"
+
+  (
+    _load_coding_agent_for_ticket "$ticket_file"
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_TICKET_SCRATCHPAD_DIR="$ticket_scratchpad_dir"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_TICKET_JSON="$ticket_file"
+    export ORCHESTRATOR_TICKET_ID="$ticket_id"
+    export ORCHESTRATOR_TICKET_TITLE="$ticket_title"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
+    export ORCHESTRATOR_AGENT_CHANGELOG_FILE="$agent_changelog_file"
+    export ORCHESTRATOR_AGENT_LESSONS_FILE="$agent_lessons_file"
+    export ORCHESTRATOR_COMPLETION_REPORT_FILE="$completion_report_file"
+    export ORCHESTRATOR_PROJECT_CONTEXT_FILE="$(_shared_project_context_current_file)"
+    export ORCHESTRATOR_PROJECT_CONTEXT_METADATA_FILE="$(_shared_project_context_metadata_file)"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_SHARED_CHANGELOG_FILE="$(_shared_changelog_file)"
+    export ORCHESTRATOR_SHARED_LESSONS_FILE="$(_shared_lessons_file)"
+    export ORCHESTRATOR_RESEARCH_CONTEXT_FILE="$(_shared_research_file)"
+    export ORCHESTRATOR_ADAPTER="$ADAPTER"
+    export ORCHESTRATOR_ADAPTER_GUIDE_FILE="${SELECTED_ADAPTER_GUIDE_FILE:-}"
+    export ORCHESTRATOR_ADAPTER_CONFIG_TEMPLATE="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
+    export ORCHESTRATOR_ADAPTER_RUNTIME_CONFIG_FILE="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
+    export ORCHESTRATOR_EXECUTION_PHASE="$execution_phase"
+    export ORCHESTRATOR_ATTEMPT="$attempt"
+    export ORCHESTRATOR_RETRY_MODE="$retry_mode"
+    export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
+    export ORCHESTRATOR_REQUESTS_DIR="$request_dir"
+    export ORCHESTRATOR_ACTIVE_POLICY_MODE="$execution_mode"
+    export ORCHESTRATOR_TEMP_ROOT="$temp_root"
+    export ORCHESTRATOR_RUNTIME_LOCK_DIR="$(_runtime_lock_root)"
+    _export_git_safe_directories "$PROJECT_ROOT" "$worktree" "${RUN_DIR:-}" "$ORCHESTRATOR_DIR"
+    while IFS='=' read -r key value; do
+      [[ -n "$key" ]] || continue
+      export "$key=$value"
+    done < <(_adapter_operation_worker_context_env_lines)
+    if [[ -n "$temp_root" ]]; then
+      export TMPDIR="$temp_root"
+      export TMP="$temp_root"
+      export TEMP="$temp_root"
+      mkdir -p "$temp_root/gradle-home" "$temp_root/android-home"
+      export GRADLE_USER_HOME="$temp_root/gradle-home"
+      export ANDROID_USER_HOME="$temp_root/android-home"
+    fi
+    cd "$worktree"
+    _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" "$execution_phase" "$agent_lessons_file" "$agent_changelog_file" "Worker ticket $ticket_id"
+  )
+}
+
+_run_synthesis_agent() {
+  local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" synthesis_file="$6"
+  local ticket_id ticket_title
+
+  ticket_id=$(_jq_text '.id' "$ticket_file")
+  ticket_title=$(_jq_text '.title' "$ticket_file")
+
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  mkdir -p "$(_run_scratchpad_dir)"
+
+  (
+    _load_coding_agent_for_ticket "$ticket_file"
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$synthesis_file"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_TICKET_JSON="$ticket_file"
+    export ORCHESTRATOR_TICKET_ID="$ticket_id"
+    export ORCHESTRATOR_TICKET_TITLE="$ticket_title"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
+    export ORCHESTRATOR_EXECUTION_PHASE="synthesize"
+    export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    cd "$worktree"
+    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'synthesize' "$synthesis_file" '' 'Synthesis worker'
+  )
+}
+
+_run_verifier_agent() {
+  local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" verify_report_file="$6" attempt="${7:-1}"
+  local ticket_id ticket_title timeout_seconds
+
+  ticket_id=$(_jq_text '.id' "$ticket_file")
+  ticket_title=$(_jq_text '.title' "$ticket_file")
+  timeout_seconds="$(_ticket_worker_timeout_seconds "$ticket_file")"
+
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+
+  (
+    _load_coding_agent_for_ticket "$ticket_file"
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_TICKET_JSON="$ticket_file"
+    export ORCHESTRATOR_TICKET_ID="$ticket_id"
+    export ORCHESTRATOR_TICKET_TITLE="$ticket_title"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
+    export ORCHESTRATOR_VERIFY_REPORT_FILE="$verify_report_file"
+    export ORCHESTRATOR_EXECUTION_PHASE="verify"
+    export ORCHESTRATOR_ATTEMPT="$attempt"
+    export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
+    cd "$worktree"
+    _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" 'verify' "$verify_report_file" '' 'Independent verification worker'
+  )
+}
+
+_run_reevaluation_agent() {
+  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6"
+
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+
+  (
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_REEVALUATION_JSON_FILE="$reevaluation_json_file"
+    export ORCHESTRATOR_REEVALUATION_REPORT_FILE="$reevaluation_report_file"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
+    export ORCHESTRATOR_EXECUTION_PHASE="reevaluate"
+    export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    cd "$worktree"
+    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'reevaluate' "$reevaluation_report_file" '' 'Spec reevaluation worker'
+  )
+}
+
+_run_recovery_agent() {
+  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" recovery_json_file="$5" recovery_plan_file="$6"
+
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+
+  (
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_RECOVERY_ASSESSMENT_JSON_FILE="$recovery_json_file"
+    export ORCHESTRATOR_RECOVERY_PLAN_FILE="$recovery_plan_file"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_EXECUTION_PHASE="recover"
+    export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    cd "$worktree"
+    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'recover' "$recovery_plan_file" '' 'Recovery assessment worker'
+  )
+}
+
+_run_batch_assessment_agent() {
+  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" candidates_file="$5" assessment_json_file="$6"
+
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+
+  (
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="$RUN_ID"
+    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
+    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
+    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_BATCH_CANDIDATES_FILE="$candidates_file"
+    export ORCHESTRATOR_BATCH_ASSESSMENT_JSON_FILE="$assessment_json_file"
+    export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_EXECUTION_PHASE="batch_assess"
+    export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    cd "$worktree"
+    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'batch_assess' "$assessment_json_file" '' 'Batch conflict assessment worker'
+  )
+}
+
+_run_spec_reevaluation() {
+  local worktree="$1" processed_json="$2" failed_json="$3" blocked_json="$4"
+  local prompt_file log_file reevaluation_json_file reevaluation_report_file reevaluation_agent_id
+  local reevaluation_rc reevaluation_json timeout_meta_file timeout_meta_json summary_text pr_summary
+
+  prompt_file="$RUN_DIR/notes/spec-reevaluation.prompt.md"
+  log_file="$RUN_DIR/logs/spec-reevaluation.log"
+  reevaluation_json_file="$(_run_spec_reevaluation_json_file)"
+  reevaluation_report_file="$(_run_spec_reevaluation_report_file)"
+  reevaluation_agent_id="${RUN_ID}-spec-reevaluation"
+  timeout_meta_file="$(_agent_timeout_meta_file "$reevaluation_agent_id")"
+
+  rm -f "$reevaluation_json_file" "$timeout_meta_file"
+  : > "$reevaluation_report_file"
+  _write_spec_reevaluation_prompt "$prompt_file" "$reevaluation_json_file" "$reevaluation_report_file" "$processed_json" "$failed_json" "$blocked_json"
+
+  if _run_reevaluation_agent "$worktree" "$prompt_file" "$log_file" "$reevaluation_agent_id" "$reevaluation_json_file" "$reevaluation_report_file"; then
+    reevaluation_rc=0
+  else
+    reevaluation_rc=$?
+  fi
+
+  if [[ "$reevaluation_rc" -ne 0 ]]; then
+    timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
+    summary_text='Spec reevaluation failed before it could finish assessing the integrated branch.'
+    pr_summary='The run rolled up successfully, but the final spec reevaluation did not complete cleanly. The PR draft should call out that this branch still needs a manual end-to-end read against the spec.'
+    if [[ "$reevaluation_rc" -eq 124 ]]; then
+      summary_text='Spec reevaluation timed out before it could finish assessing the integrated branch.'
+      pr_summary='The run rolled up successfully, but the final spec reevaluation timed out. The PR draft should explicitly note that end-to-end spec validation still needs a manual pass.'
+    fi
+    reevaluation_json="$(_default_spec_reevaluation_json 'failed' "$summary_text" "$pr_summary")"
+    if [[ "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" != '' ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --arg timeout_summary "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" '.evidence += [$timeout_summary]')"
+    fi
+    printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
+  else
+    reevaluation_json="$(_read_spec_reevaluation_json "$reevaluation_json_file")"
+    printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
+  fi
+
+  if [[ ! -s "$reevaluation_report_file" ]]; then
+    _write_spec_reevaluation_report_from_json "$reevaluation_json" "$reevaluation_report_file"
+  fi
+
+  jq -n \
+    --arg report_file "$reevaluation_report_file" \
+    --arg json_file "$reevaluation_json_file" \
+    --arg log_file "$log_file" \
+    --argjson reevaluation "$reevaluation_json" \
+    '$reevaluation + {
+      report_file: $report_file,
+      json_file: $json_file,
+      log_file: $log_file
+    }'
+}
+
+_run_recovery_assessment() {
+  local worktree="$1" spec_reevaluation_json="$2" processed_json="$3" failed_json="$4" blocked_json="$5"
+  local prompt_file log_file recovery_json_file recovery_plan_file recovery_agent_id timeout_meta_file
+  local recovery_rc recovery_json timeout_meta_json summary_text
+
+  prompt_file="$RUN_DIR/notes/recovery.prompt.md"
+  log_file="$RUN_DIR/logs/recovery.log"
+  recovery_json_file="$(_run_recovery_assessment_json_file)"
+  recovery_plan_file="$(_run_recovery_plan_file)"
+  recovery_agent_id="${RUN_ID}-recovery"
+  timeout_meta_file="$(_agent_timeout_meta_file "$recovery_agent_id")"
+
+  rm -f "$recovery_json_file" "$timeout_meta_file"
+  : > "$recovery_plan_file"
+  printf '%s\n' "$spec_reevaluation_json" > "$(_run_spec_reevaluation_json_file)"
+  _write_recovery_prompt "$prompt_file" "$recovery_json_file" "$recovery_plan_file" "$(_run_spec_reevaluation_json_file)" "$processed_json" "$failed_json" "$blocked_json"
+
+  if _run_recovery_agent "$worktree" "$prompt_file" "$log_file" "$recovery_agent_id" "$recovery_json_file" "$recovery_plan_file"; then
+    recovery_rc=0
+  else
+    recovery_rc=$?
+  fi
+
+  if [[ "$recovery_rc" -ne 0 ]]; then
+    timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
+    summary_text='Recovery assessment did not complete cleanly enough to launch an automatic child run.'
+    if [[ "$recovery_rc" -eq 124 ]]; then
+      summary_text='Recovery assessment timed out before it could produce a safe child-run plan.'
+    fi
+    recovery_json="$(_default_recovery_assessment_json 'manual_review_required' 'unknown' "$summary_text")"
+    if [[ "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" != '' ]]; then
+      recovery_json="$(printf '%s\n' "$recovery_json" | jq -c --arg timeout_summary "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" '.evidence += [$timeout_summary]')"
+    fi
+    printf '%s\n' "$recovery_json" > "$recovery_json_file"
+  else
+    recovery_json="$(_read_recovery_assessment_json "$recovery_json_file")"
+    printf '%s\n' "$recovery_json" > "$recovery_json_file"
+  fi
+
+  if [[ ! -s "$recovery_plan_file" ]]; then
+    _write_recovery_plan_from_json "$recovery_json" "$recovery_plan_file"
+  fi
+
+  jq -n \
+    --arg report_file "$recovery_plan_file" \
+    --arg json_file "$recovery_json_file" \
+    --arg log_file "$log_file" \
+    --argjson recovery "$recovery_json" \
+    '$recovery + {
+      report_file: $report_file,
+      json_file: $json_file,
+      log_file: $log_file
+    }'
+}

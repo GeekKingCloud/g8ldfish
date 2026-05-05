@@ -1,0 +1,9 @@
+# Agents
+.codex
+CLAUDE.md
+.claude/
+
+# Tools
+.lumberhack/
+.atoshell/
+.goldfish/

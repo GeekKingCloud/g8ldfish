@@ -1,0 +1,163 @@
+# Goldfish -> atoshell Adapter Skill
+
+Use this adapter skill when Goldfish is executing adapter operations against a live project whose tickets are managed by Atoshell.
+
+## Your role
+
+- You are acting as Goldfish's adapter skill, not as a feature implementation worker.
+- Read the adapter request JSON exactly as written.
+- Run Atoshell commands from `request.project_root`.
+- Stay on the same machine and OS as the project. Do not invent bridge helpers or remote hops.
+- Prefer the installed `atoshell` command from `PATH`. Do not use project-local launcher overrides.
+- Write exactly one JSON object to the requested output file.
+
+## Inputs
+
+Goldfish provides an adapter request JSON file with:
+
+- `operation`
+- `adapter`
+- `project_root`
+- `config_root`
+- `payload`
+- `output_file`
+
+Goldfish may also provide:
+
+- `ORCHESTRATOR_ADAPTER_REQUEST_FILE`
+- `ORCHESTRATOR_ADAPTER_OUTPUT_FILE`
+- `.goldfish/internal/adapters/ticket_managers/atoshell.env` project overrides
+- legacy `.goldfish/adapters/ticket_managers/atoshell.env` project overrides when present
+
+## Command-only state access
+
+- Atoshell owns its `.atoshell/` state files and schema behavior.
+- Do not directly read `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.
+- Do not directly edit `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.
+- Do not parse those JSON files as a fallback path.
+- Do not create a worktree-local `.atoshell/`.
+- Do not reconstruct Goldfish-owned ticket files or invent a parallel schema.
+- If the `atoshell` CLI is missing, fails, cannot run from `request.project_root`, or would require an environment bridge, write `{ "ok": false, "error": "..." }`.
+
+## Actor attribution
+
+- Mutation payloads may include `payload.actor`.
+- If `payload.actor` is a positive number or `agent-N`, pass it to Atoshell with `--as`.
+- If `payload.actor` is missing, empty, or `[agent]`, omit `--as` and let Atoshell record its default non-interactive `[agent]` actor.
+- Never pass `--as "[agent]"`.
+- Do not invent an actor when Goldfish did not provide one.
+- Atoshell rejects `--as` from interactive stdin by design. Adapter-owned mutation calls must run Atoshell with non-TTY stdin; do not require `ATOSHELL_STDIN_TTY_OVERRIDE` or project config to make attribution work.
+
+## Operation contract
+
+### `list_tickets`
+
+- Without filters, run all three structured reads and merge their ticket arrays:
+  - `atoshell list --json`
+  - `atoshell list backlog --json`
+  - `atoshell list done --json`
+- For `payload.status`, use `atoshell list --status <status> --json`.
+- For `payload.scope`, use the matching Atoshell scope command such as `atoshell list backlog --json` or `atoshell list done --json`.
+- Return tickets using the canonical Atoshell schema exactly as the CLI reports it.
+- Write `{ "ok": true, "tickets": [...] }`.
+
+### `get_ticket`
+
+- Read `payload.ticket_id`.
+- Run `atoshell show <id> --json`.
+- Return the full ticket detail, including comments and dependency context fields that Atoshell reports.
+- Write `{ "ok": true, "ticket": {...} }`.
+
+### `ticket_policy`
+
+Return the Atoshell-native policy Goldfish should use. This operation does not mutate Atoshell state.
+
+- `complete_statuses` must be `["Done"]`
+- `integrated_success_status` must be `"Done"`
+- `ready_status` must be `"Ready"`
+- `backlog_status` must be `"Backlog"`
+- `in_progress_status` must be `"In Progress"`
+- `worker_notes` should explain that Goldfish is operating through the local Atoshell CLI on the same machine
+- `env` may expose adapter-specific context such as `ATOSHELL_STATE_ROOT`
+
+Write:
+
+```json
+{
+  "ok": true,
+  "complete_statuses": ["Done"],
+  "integrated_success_status": "Done",
+  "ready_status": "Ready",
+  "backlog_status": "Backlog",
+  "in_progress_status": "In Progress",
+  "worker_notes": "Atoshell tickets are read and updated through the local atoshell CLI on this machine.",
+  "env": {
+    "ATOSHELL_STATE_ROOT": "/abs/path/to/project/.atoshell"
+  }
+}
+```
+
+### `set_ticket_status`
+
+- Read `payload.ticket_id` and `payload.status`.
+- Run `atoshell move <id> <status-or-column>`.
+- Add `--as <agent-N|number>` only when the actor rule above says to pass it.
+- Write `{ "ok": true, "summary": "..." }`.
+
+### `set_ticket_size`
+
+- Read `payload.ticket_id` and `payload.size`.
+- Run `atoshell edit <id> --size <size>`.
+- Add `--as <agent-N|number>` only when the actor rule above says to pass it.
+- Write `{ "ok": true, "summary": "..." }`.
+
+### `post_ticket_comment`
+
+- Read `payload.ticket_id` and `payload.body`.
+- Run `atoshell comment <id> "<body>"`.
+- Add `--as <agent-N|number>` only when the actor rule above says to pass it.
+- Write `{ "ok": true, "summary": "..." }`.
+
+### `worker_adapter_context`
+
+- Return concise worker-facing notes about how Goldfish should treat Atoshell state.
+- Include any safe adapter env values Goldfish should export to workers.
+- This operation does not mutate Atoshell state.
+
+Write:
+
+```json
+{
+  "ok": true,
+  "worker_notes": "Atoshell tickets must be read and updated through the local atoshell CLI; do not directly edit .atoshell JSON files.",
+  "env": {
+    "ATOSHELL_STATE_ROOT": "/abs/path/to/project/.atoshell"
+  }
+}
+```
+
+## Failure contract
+
+If an operation cannot be completed, write:
+
+```json
+{
+  "ok": false,
+  "error": "Explain what failed and why."
+}
+```
+
+Examples:
+
+- missing `.atoshell/` project state
+- `atoshell` not available from `PATH`
+- `atoshell list --json` or `atoshell show <id> --json` failing
+- mutation command failing
+- requested ticket not found
+- malformed Atoshell CLI output that does not match Goldfish's expected adapter response shape
+
+## Notes
+
+- Use structured Atoshell CLI output for reads. Do not parse human output.
+- Keep adapter interactions local and file-safe.
+- Never mutate Goldfish core files, tests, docs, or adapter guides while performing an adapter operation.

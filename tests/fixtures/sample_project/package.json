@@ -1,0 +1,8 @@
+{
+  "name": "goldfish-sample-project",
+  "private": true,
+  "scripts": {
+    "test": "node src/check.js"
+  }
+}
+

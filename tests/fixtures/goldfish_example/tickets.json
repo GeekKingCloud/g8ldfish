@@ -1,0 +1,43 @@
+[
+  {
+    "id": 1,
+    "title": "Add notes list contract",
+    "description": "Create a tiny notes contract so downstream UI work has stable data to render.",
+    "status": "Done",
+    "type": "Feature",
+    "priority": "P1",
+    "size": "S",
+    "disciplines": ["Core"],
+    "accountable": ["agent-1"],
+    "dependencies": [],
+    "comments": [
+      {
+        "author": "operator",
+        "text": "Keep the sample small and easy to inspect.",
+        "created_at": "2026-04-29T10:00:00Z"
+      }
+    ],
+    "created_by": "operator",
+    "created_at": "2026-04-29T10:00:00Z",
+    "updated_by": "agent-1",
+    "updated_at": "2026-04-29T10:08:00Z"
+  },
+  {
+    "id": 2,
+    "title": "Add verification smoke test",
+    "description": "Add a deterministic command that proves the sample project loads its notes contract.",
+    "status": "Done",
+    "type": "Task",
+    "priority": "P1",
+    "size": "XS",
+    "disciplines": ["QA"],
+    "accountable": ["agent-2"],
+    "dependencies": [1],
+    "comments": [],
+    "created_by": "operator",
+    "created_at": "2026-04-29T10:01:00Z",
+    "updated_by": "agent-2",
+    "updated_at": "2026-04-29T10:14:00Z"
+  }
+]
+

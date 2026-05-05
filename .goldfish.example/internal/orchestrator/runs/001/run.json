@@ -1,0 +1,10 @@
+{
+  "run_id": "001",
+  "run_dir": ".goldfish/internal/orchestrator/runs/001",
+  "integration_branch": "goldfish",
+  "integration_dir": ".goldfish/internal/orchestrator/worktrees/001/integration",
+  "recovery": {
+    "round": 0,
+    "parent_run_id": null
+  }
+}

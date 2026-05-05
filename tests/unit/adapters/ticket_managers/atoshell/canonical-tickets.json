@@ -1,0 +1,71 @@
+[
+  {
+    "id": 11,
+    "title": "Wire preview controls",
+    "description": "Expose preview actions through the tray command path.",
+    "status": "Ready",
+    "priority": "P1",
+    "size": "S",
+    "type": "Task",
+    "disciplines": ["Core"],
+    "accountable": [],
+    "dependencies": [],
+    "comments": [
+      {
+        "author": "[agent]",
+        "text": "Ready for adapter loading.",
+        "created_at": "2026-04-20T00:00:00Z"
+      }
+    ],
+    "created_by": "[agent]",
+    "created_at": "2026-04-20T00:00:00Z",
+    "updated_by": "[agent]",
+    "updated_at": "2026-04-20T00:00:00Z"
+  },
+  {
+    "id": 12,
+    "title": "Stage integration summary",
+    "description": "Capture the integration result for downstream review.",
+    "status": "Backlog",
+    "priority": "P2",
+    "size": "M",
+    "type": "Task",
+    "disciplines": ["Architecture"],
+    "accountable": [],
+    "dependencies": [11],
+    "comments": [
+      {
+        "author": "reviewer",
+        "text": "Architecture review requested.",
+        "created_at": "2026-04-20T00:06:00Z"
+      }
+    ],
+    "created_by": "[agent]",
+    "created_at": "2026-04-20T00:05:00Z",
+    "updated_by": "[agent]",
+    "updated_at": "2026-04-20T00:05:00Z"
+  },
+  {
+    "id": 13,
+    "title": "Archive proof note",
+    "description": "Keep a record of the completed proof handoff.",
+    "status": "Done",
+    "priority": "P3",
+    "size": "XS",
+    "type": "Task",
+    "disciplines": ["Research"],
+    "accountable": [],
+    "dependencies": [11],
+    "comments": [
+      {
+        "author": "agent-2",
+        "text": "Archived after manual verification.",
+        "created_at": "2026-04-20T00:10:00Z"
+      }
+    ],
+    "created_by": "agent-2",
+    "created_at": "2026-04-20T00:10:00Z",
+    "updated_by": "agent-2",
+    "updated_at": "2026-04-20T00:10:00Z"
+  }
+]

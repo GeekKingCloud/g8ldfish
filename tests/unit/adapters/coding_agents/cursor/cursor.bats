@@ -1,0 +1,89 @@
+#!/usr/bin/env bats
+
+setup() {
+  GOLDFISH_REPO="${GOLDFISH_REPO:-$(cd "$BATS_TEST_DIRNAME/../../../../.." && pwd -P)}"
+  ADAPTER="$GOLDFISH_REPO/adapters/coding_agents/cursor/adapter.sh"
+  TEST_ROOT="$(mktemp -d)"
+  PROMPT_FILE="$BATS_TEST_DIRNAME/../prompt.md"
+  BIN_DIR="$TEST_ROOT/bin"
+  mkdir -p "$BIN_DIR"
+}
+
+teardown() {
+  [[ -n "${TEST_ROOT:-}" ]] && rm -rf "$TEST_ROOT"
+}
+
+@test "cursor coding-agent adapter reports managed JSON-stream capabilities" {
+  run env ORCHESTRATOR_LAUNCHER_SELF_TEST=1 bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.managed')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.json_stream')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.session_resume')" = "true" ]
+}
+
+@test "cursor coding-agent adapter passes force flag and prompt stdin" {
+  cat > "$BIN_DIR/cursor-agent" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > "$CURSOR_ARGS_LOG"
+cat > "$CURSOR_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/cursor-agent"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous \
+    CURSOR_ARGS_LOG="$TEST_ROOT/args.log" \
+    CURSOR_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -q -- '--force' "$TEST_ROOT/args.log"
+  grep -q -- '--output-format stream-json' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
+}
+
+@test "cursor coding-agent adapter passes model only on fresh launch" {
+  cat > "$BIN_DIR/cursor-agent" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > "$CURSOR_ARGS_LOG"
+cat > "$CURSOR_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/cursor-agent"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_CODING_AGENT_MODEL=goldfish-test-model \
+    CURSOR_ARGS_LOG="$TEST_ROOT/args.log" \
+    CURSOR_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -q -- '--model goldfish-test-model' "$TEST_ROOT/args.log"
+  ! grep -q -- '--resume' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
+}
+
+@test "cursor coding-agent adapter does not override model on resume" {
+  cat > "$BIN_DIR/cursor-agent" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > "$CURSOR_ARGS_LOG"
+cat > "$CURSOR_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/cursor-agent"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID="123e4567-e89b-12d3-a456-426614174000" \
+    ORCHESTRATOR_CODING_AGENT_MODEL=goldfish-test-model \
+    CURSOR_ARGS_LOG="$TEST_ROOT/args.log" \
+    CURSOR_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash -c 'printf "wrap-up prompt" | bash "$1"' _ "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -q -- '--resume 123e4567-e89b-12d3-a456-426614174000' "$TEST_ROOT/args.log"
+  ! grep -q -- '--model goldfish-test-model' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/stdin.log")" = "wrap-up prompt" ]
+}

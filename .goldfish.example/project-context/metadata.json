@@ -1,0 +1,19 @@
+{
+  "classification": "existing prototype",
+  "evidence": [
+    "Sample project context fixture"
+  ],
+  "key_files": [
+    "src/notes.js",
+    "src/check.js",
+    "package.json"
+  ],
+  "missing_foundations": [],
+  "constraints": [
+    "dependency-free fixture",
+    "offline verification"
+  ],
+  "verification_commands": [
+    "node src/check.js"
+  ]
+}

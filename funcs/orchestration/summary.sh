@@ -1,0 +1,635 @@
+#!/usr/bin/env bash
+# summary.sh — run-summary helpers for Goldfish orchestration
+#
+# Run metadata, summary, final goal checks, and ready-ticket selection helpers.
+# Per-ticket success is not enough for a PR-ready run; this module also records
+# the integrated spec reevaluation and recovery recommendation when the backlog
+# has been fully processed.
+
+# ── Run ID Allocation ─────────────────────────────────────────────────────────
+_latest_run_id() {
+  local path=""
+  local run_id=""
+
+  [[ -d "$(_orchestrator_runs_root)" ]] || return 0
+  for path in "$(_orchestrator_runs_root)"/*; do
+    [[ -d "$path" ]] || continue
+    run_id="$(basename "$path")"
+    [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+    printf '%s\n' "$run_id"
+  done | sort -n | tail -1 || true
+}
+
+_allocated_run_ids_from_numeric_dirs() {
+  local root="$1"
+  local path=""
+  local run_id=""
+
+  [[ -d "$root" ]] || return 0
+  for path in "$root"/*; do
+    [[ -d "$path" ]] || continue
+    run_id="$(basename "$path")"
+    [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+    printf '%03d\n' "$((10#$run_id))"
+  done
+}
+
+_allocated_run_ids_from_archives() {
+  local root="$1"
+  local path=""
+  local archive_name=""
+  local run_id=""
+
+  [[ -d "$root" ]] || return 0
+  for path in "$root"/*; do
+    [[ -d "$path" ]] || continue
+    archive_name="$(basename "$path")"
+    [[ "$archive_name" =~ ^([0-9]+)- ]] || continue
+    run_id="${BASH_REMATCH[1]}"
+    printf '%03d\n' "$((10#$run_id))"
+  done
+}
+
+_latest_allocated_run_id() {
+  {
+    _allocated_run_ids_from_numeric_dirs "$(_orchestrator_runs_root)"
+    _allocated_run_ids_from_numeric_dirs "$(_orchestrator_worktrees_root)"
+    _allocated_run_ids_from_archives "$ORCHESTRATOR_ROOT/failed-runs"
+  } | sort -n | tail -1 || true
+}
+
+_next_fresh_run_id() {
+  local latest=""
+
+  latest="$(_latest_allocated_run_id)"
+  if [[ -z "$latest" ]]; then
+    printf '001\n'
+  else
+    printf '%03d\n' "$((10#$latest + 1))"
+  fi
+}
+
+# ── Summary Artifact Paths ────────────────────────────────────────────────────
+_run_summary_file_for_id() {
+  local run_id="$1"
+  printf '%s/%s/summary.json' "$(_orchestrator_runs_root)" "$run_id"
+}
+
+# ── Existing Run Metadata ─────────────────────────────────────────────────────
+_tickets_backlog_complete() {
+  local tickets_json="$1"
+  local complete_statuses_json
+  complete_statuses_json="$(_adapter_operation_complete_statuses_json)"
+  printf '%s\n' "$tickets_json" | jq -r --argjson complete "$complete_statuses_json" '
+    if any(.[]?; (.status // "") as $status | (($complete | index($status)) == null)) then "false" else "true" end
+  '
+}
+
+_load_existing_run_metadata() {
+  local run_file="$RUN_DIR/run.json"
+
+  [[ -f "$run_file" ]] || return 0
+  if [[ -z "${INTEGRATION_BRANCH:-}" ]]; then
+    INTEGRATION_BRANCH="$(jq -r '.integration_branch // empty' "$run_file")"
+    export INTEGRATION_BRANCH
+  fi
+  if [[ -z "${INTEGRATION_DIR:-}" ]]; then
+    INTEGRATION_DIR="$(jq -r '.integration_dir // empty' "$run_file")"
+    export INTEGRATION_DIR
+  fi
+}
+
+# ── Summary ID Lists ──────────────────────────────────────────────────────────
+_summary_ids_for_phase() {
+  local phase="$1"
+
+  if [[ -f "$(_run_state_file)" ]]; then
+    jq -c --arg phase "$phase" '
+      [
+        .tickets
+        | to_entries[]
+        | {
+            id: .key,
+            current_phase: (.value.phase // ""),
+            last_phase_timestamp: (
+              [.value.phase_history[]? | select((.phase // "") == $phase) | .timestamp]
+              | last
+            )
+          }
+        | select(.current_phase == $phase)
+      ]
+      | sort_by(.last_phase_timestamp // "")
+      | map(.id)
+    ' "$(_run_state_file)"
+  else
+    printf '[]\n'
+  fi
+}
+
+_summary_processed_ids() {
+  if [[ -f "$(_run_state_file)" ]]; then
+    jq -c '
+      [
+        .tickets
+        | to_entries[]
+        | {
+            id: .key,
+            integrated: ((.value.verification.integration.status // "") == "passed"),
+            completed_at: (
+              [.value.phase_history[]? | select((.phase // "") == "completed") | .timestamp]
+              | last
+            )
+          }
+        | select(.integrated)
+      ]
+      | sort_by(.completed_at // "")
+      | map(.id)
+    ' "$(_run_state_file)"
+  else
+    printf '[]\n'
+  fi
+}
+
+_summary_pending_proof_ids() {
+  if [[ -f "$(_run_state_file)" ]]; then
+    jq -c '
+      [
+        .tickets
+        | to_entries[]
+        | {
+            id: .key,
+            pending: ((.value.pending_proof // false) == true or (.value.proof_status // "") == "pending_target_runtime"),
+            completed_at: (
+              [.value.phase_history[]? | select((.phase // "") == "completed") | .timestamp]
+              | last
+            )
+          }
+        | select(.pending)
+      ]
+      | sort_by(.completed_at // "")
+      | map(.id)
+    ' "$(_run_state_file)"
+  else
+    printf '[]\n'
+  fi
+}
+
+# ── Final Goal Gate ───────────────────────────────────────────────────────────
+# The run becomes PR-ready only after backlog completion and a successful
+# integrated-branch reevaluation.
+_default_run_spec_reevaluation_json() {
+  _default_spec_reevaluation_json \
+    'not_run' \
+    'Spec reevaluation only runs after the backlog has been rolled up onto the integration branch.' \
+    'This run is not PR-ready yet, so Goldfish did not generate a final spec verdict.'
+}
+
+_ensure_run_integration_worktree() {
+  local integration_data
+
+  if [[ -n "${INTEGRATION_DIR:-}" && -d "${INTEGRATION_DIR:-}" && -n "${INTEGRATION_BRANCH:-}" ]]; then
+    return 0
+  fi
+
+  mapfile -t integration_data < <(_prepare_integration_worktree "$RUN_ID")
+  [[ "${#integration_data[@]}" -ge 2 ]] || _error "Failed to prepare integration worktree for run $RUN_ID."
+  INTEGRATION_BRANCH="${integration_data[0]}"
+  INTEGRATION_DIR="${integration_data[1]}"
+  export INTEGRATION_BRANCH INTEGRATION_DIR
+  _write_run_metadata
+}
+
+_write_pr_message_artifact() {
+  local reevaluation_json="$1" recovery_json="$2" processed_json="$3" failed_json="$4" blocked_json="$5"
+  local pr_message_file
+
+  pr_message_file="$(_run_pr_message_file)"
+  {
+    printf '# PR Draft\n\n'
+    printf '## Overview\n\n'
+    printf '%s\n' "$(printf '%s\n' "$reevaluation_json" | jq -r '.pr_summary')"
+    printf '\n## Run Snapshot\n\n'
+    printf -- '- Run: %s\n' "$RUN_ID"
+    printf -- '- Integration branch: %s\n' "${INTEGRATION_BRANCH:-}"
+    printf -- '- Goal status: %s\n' "${RUN_GOAL_STATUS:-not_accomplished}"
+    printf -- '- Ready for PR: %s\n' "${RUN_READY_FOR_PR:-false}"
+    printf -- '- Processed tickets: %s\n' "$(printf '%s\n' "$processed_json" | jq -r 'if length == 0 then "none" else join(", ") end')"
+    printf -- '- Failed tickets: %s\n' "$(printf '%s\n' "$failed_json" | jq -r 'if length == 0 then "none" else join(", ") end')"
+    printf -- '- Blocked tickets: %s\n' "$(printf '%s\n' "$blocked_json" | jq -r 'if length == 0 then "none" else join(", ") end')"
+    printf '\n## Spec Reevaluation\n\n'
+    printf -- '- Outcome: %s\n' "$(printf '%s\n' "$reevaluation_json" | jq -r '.status')"
+    printf -- '- Goal accomplished: %s\n' "$(printf '%s\n' "$reevaluation_json" | jq -r '.goal_accomplished')"
+    printf -- '- Summary: %s\n' "$(printf '%s\n' "$reevaluation_json" | jq -r '.summary')"
+    if [[ "$(printf '%s\n' "$reevaluation_json" | jq '.why_not | length')" -gt 0 ]]; then
+      printf '\n## Why The Spec Is Not Fully Met Yet\n\n'
+      printf '%s\n' "$reevaluation_json" | jq -r '.why_not[] | "- " + .'
+    fi
+    printf '\n## Evidence\n\n'
+    if [[ "$(printf '%s\n' "$reevaluation_json" | jq '.evidence | length')" -gt 0 ]]; then
+      printf '%s\n' "$reevaluation_json" | jq -r '.evidence[] | "- " + .'
+    else
+      printf -- '- No concrete evidence was captured.\n'
+    fi
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.status // "not_needed"')" != 'not_needed' ]]; then
+      printf '\n## Recovery\n\n'
+      printf -- '- Status: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.status')"
+      if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.reason // empty')" != '' ]]; then
+        printf -- '- Reason: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.reason')"
+      fi
+      if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id // empty')" != '' ]]; then
+        printf -- '- Child Goldfish run: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id')"
+      fi
+    fi
+    if [[ -s "$(_shared_changelog_file)" ]]; then
+      printf '\n## Integrated Changes\n\n'
+      cat "$(_shared_changelog_file)"
+      printf '\n'
+    fi
+  } > "$pr_message_file"
+}
+
+_run_final_goal_gate_if_needed() {
+  local backlog_complete="$1" processed_json="$2" failed_json="$3" blocked_json="$4" pending_proof_json="${5:-[]}"
+  local pending_proof_count
+
+  RUN_SPEC_REEVALUATION_JSON="$(_default_run_spec_reevaluation_json)"
+  RUN_GOAL_STATUS='not_accomplished'
+  RUN_READY_FOR_PR='false'
+  RUN_RECOVERY_JSON="$(_default_run_recovery_json)"
+  RUN_PR_MESSAGE_FILE=''
+
+  if [[ "$backlog_complete" != 'true' ]]; then
+    _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
+    _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+    return 0
+  fi
+
+  pending_proof_count="$(printf '%s\n' "$pending_proof_json" | jq 'length')"
+  if [[ "$pending_proof_count" -gt 0 ]]; then
+    RUN_SPEC_REEVALUATION_JSON="$(_default_spec_reevaluation_json \
+      'not_run' \
+      'Spec reevaluation is skipped while target-runtime proof is pending.' \
+      'This run is not PR-ready yet because target-runtime proof is still pending.')"
+    _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
+    _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+    _run_logf 'Final spec reevaluation skipped: %s ticket(s) still need target-runtime proof.' "$pending_proof_count"
+    return 0
+  fi
+
+  _ensure_run_integration_worktree
+  _run_log 'Final spec reevaluation started.'
+  RUN_SPEC_REEVALUATION_JSON="$(_run_spec_reevaluation "$INTEGRATION_DIR" "$processed_json" "$failed_json" "$blocked_json")"
+  RUN_GOAL_STATUS="$(_goal_status_from_reevaluation_json "$RUN_SPEC_REEVALUATION_JSON")"
+  _run_logf 'Final spec reevaluation finished: %s.' "$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -r '.status // "unknown"')"
+  if [[ "$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -r '.goal_accomplished')" == 'true' ]]; then
+    RUN_READY_FOR_PR='true'
+  else
+    _run_log 'Final recovery assessment started.'
+    RUN_RECOVERY_JSON="$(_post_reevaluation_recovery_json "$RUN_SPEC_REEVALUATION_JSON" "$processed_json" "$failed_json" "$blocked_json")"
+    _run_logf 'Final recovery assessment finished: %s.' "$(printf '%s\n' "$RUN_RECOVERY_JSON" | jq -r '.status // "unknown"')"
+  fi
+  _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
+  _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+  _write_pr_message_artifact "$RUN_SPEC_REEVALUATION_JSON" "$RUN_RECOVERY_JSON" "$processed_json" "$failed_json" "$blocked_json"
+  RUN_PR_MESSAGE_FILE="$(_run_pr_message_file)"
+}
+
+# ── Issue Detail Rendering ────────────────────────────────────────────────────
+_summary_blocked_ids_excluding_approval_json() {
+  local blocked_json="$1" approval_needed_json="$2"
+  jq -nc --argjson blocked "$blocked_json" --argjson approval_needed "$approval_needed_json" '
+    [ $blocked[] | tostring as $id | select(($approval_needed | index($id)) == null) | $id ]
+  '
+}
+
+_summary_status_with_approval() {
+  local summary_status="$1" failed_json="$2" blocked_json="$3" approval_needed_json="$4"
+  local nonapproval_blocked_json approval_count failed_count nonapproval_blocked_count
+
+  nonapproval_blocked_json="$(_summary_blocked_ids_excluding_approval_json "$blocked_json" "$approval_needed_json")"
+  approval_count="$(printf '%s\n' "$approval_needed_json" | jq 'length')"
+  failed_count="$(printf '%s\n' "$failed_json" | jq 'length')"
+  nonapproval_blocked_count="$(printf '%s\n' "$nonapproval_blocked_json" | jq 'length')"
+
+  if [[ "$approval_count" -gt 0 && "$failed_count" -eq 0 && "$nonapproval_blocked_count" -eq 0 && "$summary_status" != 'completed' ]]; then
+    printf 'awaiting_approval\n'
+  else
+    printf '%s\n' "$summary_status"
+  fi
+}
+
+_summary_issue_detail_for_id() {
+  local id="$1" failed_json="$2" blocked_json="$3" approval_needed_json="$4"
+  local category result_file state_file
+
+  category="$(jq -nr \
+    --arg id "$id" \
+    --argjson failed "$failed_json" \
+    --argjson blocked "$blocked_json" \
+    --argjson approval_needed "$approval_needed_json" \
+    'if ($failed | index($id)) != null then "failed"
+     elif ($blocked | index($id)) != null then "blocked"
+     elif ($approval_needed | index($id)) != null then "awaiting_approval"
+     else "unknown" end'
+  )"
+  result_file="$RUN_DIR/results/${id}.json"
+  state_file="$(_run_state_file)"
+  [[ -f "$state_file" ]] || state_file='/dev/null'
+
+  if [[ -f "$result_file" ]]; then
+    jq -c \
+      --arg id "$id" \
+      --arg category "$category" \
+      --slurpfile state "$state_file" \
+      '
+        def last_history($ticket): (($ticket.history // []) | last // {});
+        def last_phase($ticket): (($ticket.phase_history // []) | last // {});
+        . as $result
+        | (($state[0].tickets[$id] // {}) as $ticket
+        | {
+            id:$id,
+            title: ($result.title // $ticket.title // $id),
+            category:$category,
+            status: ($result.status // $ticket.phase // $category),
+            phase: ($result.phase // $ticket.phase // ""),
+            reason: ($result.reason // last_history($ticket).reason // last_phase($ticket).next_action // ""),
+            summary: ($result.summary // last_history($ticket).summary // ""),
+            recommended_next_step: ($result.recommended_next_step // $ticket.next_action // last_history($ticket).recommended_next_step // ""),
+            log_file: ($result.log_file // $result.evidence.log_file // null),
+            completion_report_file: ($result.completion_report_file // $ticket.completion_report_file // null),
+            branch: ($result.branch // $ticket.worker.branch // null),
+            worktree: ($result.worktree // $ticket.worker.worktree // null),
+            evidence: ($result.evidence // {})
+          })
+        | .summary = (
+            if (.summary // "") != "" then .summary
+            elif (.reason // "") != "" then "Ticket ended with reason: " + .reason
+            else "No ticket-level summary was captured; inspect the run state and result artifacts."
+            end
+          )
+      ' "$result_file"
+  else
+    jq -nc \
+      --arg id "$id" \
+      --arg category "$category" \
+      --slurpfile state "$state_file" \
+      '
+        def last_history($ticket): (($ticket.history // []) | last // {});
+        def last_phase($ticket): (($ticket.phase_history // []) | last // {});
+        (($state[0].tickets[$id] // {}) as $ticket
+        | {
+            id:$id,
+            title: ($ticket.title // $id),
+            category:$category,
+            status: ($ticket.phase // $category),
+            phase: ($ticket.phase // ""),
+            reason: (last_history($ticket).reason // last_phase($ticket).next_action // $ticket.next_action // ""),
+            summary: (last_history($ticket).summary // ""),
+            recommended_next_step: ($ticket.next_action // last_history($ticket).recommended_next_step // ""),
+            log_file: null,
+            completion_report_file: ($ticket.completion_report_file // null),
+            branch: ($ticket.worker.branch // null),
+            worktree: ($ticket.worker.worktree // null),
+            evidence: {}
+          })
+        | .summary = (
+            if (.summary // "") != "" then .summary
+            elif (.reason // "") == "await_dependencies" then "Ticket did not run because one or more dependencies are still unfinished."
+            elif (.reason // "") != "" then "Ticket is waiting at run phase: " + .reason
+            else "No ticket-level summary was captured; inspect the run state for dependency or approval details."
+            end
+          )
+      '
+  fi
+}
+
+_summary_issue_details_json() {
+  local failed_json="$1" blocked_json="$2" approval_needed_json="$3"
+  local issue_ids_json issues_json id issue_json
+
+  issue_ids_json="$(jq -nc \
+    --argjson failed "$failed_json" \
+    --argjson blocked "$blocked_json" \
+    --argjson approval_needed "$approval_needed_json" \
+    '$failed + $blocked + $approval_needed | unique'
+  )"
+  issues_json='[]'
+  while IFS= read -r id; do
+    id="${id//$'\r'/}"
+    [[ -n "$id" ]] || continue
+    issue_json="$(_summary_issue_detail_for_id "$id" "$failed_json" "$blocked_json" "$approval_needed_json")"
+    issues_json="$(jq -nc --argjson issues "$issues_json" --argjson issue "$issue_json" '$issues + [$issue]')"
+  done < <(printf '%s\n' "$issue_ids_json" | jq -r '.[]')
+
+  printf '%s\n' "$issues_json"
+}
+
+# ── Run Summary Writer ────────────────────────────────────────────────────────
+_write_run_summary() {
+  local summary_status="$1" backlog_complete="$2" rolled_up_branch="$3" processed_json="$4" failed_json="$5" blocked_json="$6"
+  local approval_needed_json issues_json pending_proof_json
+
+  pending_proof_json="$(_summary_pending_proof_ids)"
+  _run_final_goal_gate_if_needed "$backlog_complete" "$processed_json" "$failed_json" "$blocked_json" "$pending_proof_json"
+  if [[ "$(printf '%s\n' "$pending_proof_json" | jq 'length')" -gt 0 ]]; then
+    RUN_READY_FOR_PR='false'
+    if [[ "$summary_status" == 'completed' ]]; then
+      summary_status='completed_pending_proof'
+    fi
+  fi
+  approval_needed_json="$(_current_approval_pending_ids_json)"
+  issues_json="$(_summary_issue_details_json "$failed_json" "$blocked_json" "$approval_needed_json")"
+  summary_status="$(_summary_status_with_approval "$summary_status" "$failed_json" "$blocked_json" "$approval_needed_json")"
+  if [[ "$backlog_complete" == 'true' && -z "$rolled_up_branch" && -n "${INTEGRATION_BRANCH:-}" ]]; then
+    rolled_up_branch="$INTEGRATION_BRANCH"
+  fi
+
+  SUMMARY_JSON=$(jq -n \
+    --arg status "$summary_status" \
+    --arg run_id "$RUN_ID" \
+    --arg run_dir "$RUN_DIR" \
+    --arg integration_branch "${INTEGRATION_BRANCH:-}" \
+    --arg integration_dir "${INTEGRATION_DIR:-}" \
+    --arg state_file "$(_run_state_file)" \
+    --arg rolled_up_branch "$rolled_up_branch" \
+    --arg pr_message_file "${RUN_PR_MESSAGE_FILE:-}" \
+    --arg goal_status "${RUN_GOAL_STATUS:-not_accomplished}" \
+    --argjson ready_for_pr "$(if [[ "${RUN_READY_FOR_PR:-false}" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
+    --argjson processed "$processed_json" \
+    --argjson failed "$failed_json" \
+    --argjson blocked "$blocked_json" \
+    --argjson pending_proof "$pending_proof_json" \
+    --argjson approval_needed "$approval_needed_json" \
+    --argjson issues "$issues_json" \
+    --argjson backlog_complete "$(if [[ "$backlog_complete" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
+    --argjson spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON" \
+    --argjson recovery "$RUN_RECOVERY_JSON" \
+    '{
+      status:$status,
+      run_id:$run_id,
+      run_dir:$run_dir,
+      integration_branch:(if $integration_branch == "" then null else $integration_branch end),
+      integration_dir:(if $integration_dir == "" then null else $integration_dir end),
+      state_file:$state_file,
+      goal_status:$goal_status,
+      ready_for_pr:$ready_for_pr,
+      processed:$processed,
+      failed:$failed,
+      blocked:$blocked,
+      pending_proof:$pending_proof,
+      approval_needed:$approval_needed,
+      issues:$issues,
+      backlog_complete:$backlog_complete,
+      rolled_up_branch:(if $rolled_up_branch == "" then null else $rolled_up_branch end),
+      pr_message_file:(if $pr_message_file == "" then null else $pr_message_file end),
+      spec_reevaluation:$spec_reevaluation,
+      recovery:$recovery
+    }')
+  printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
+}
+
+# ── Run Creation And Metadata ─────────────────────────────────────────────────
+_create_run() {
+  local requested="${1:-}"
+  if [[ -n "$requested" && "$requested" != "latest" ]]; then
+    RUN_ID="$requested"
+  elif [[ "$requested" == "latest" ]]; then
+    RUN_ID="$(_latest_run_id)"
+    [[ -n "$RUN_ID" ]] || _error 'No previous runs found.'
+  else
+    RUN_ID="$(_next_fresh_run_id)"
+  fi
+  RUN_DIR="$(_orchestrator_runs_root)/$RUN_ID"
+  mkdir -p "$RUN_DIR/tickets" "$RUN_DIR/results" "$RUN_DIR/logs" "$RUN_DIR/notes" "$RUN_DIR/requests/inbox" "$RUN_DIR/decisions" "$RUN_DIR/runtime"
+  export RUN_ID RUN_DIR
+}
+
+_validate_selected_ticket_dependencies() {
+  local tickets_json="$1" tickets_csv="${2:-}" complete_statuses_json issues
+  [[ -n "$tickets_csv" ]] || return 0
+
+  complete_statuses_json="$(_adapter_operation_complete_statuses_json)"
+  issues="$(printf '%s\n' "$tickets_json" | jq -r --arg selected_tickets "$tickets_csv" --argjson complete "$complete_statuses_json" '
+    def selected:
+      ($selected_tickets | split(",") | map(gsub("^ +| +$"; "")) | map(select(length > 0)));
+    selected as $selected
+    | map({id:(.id | tostring), status:(.status // ""), dependencies:((.dependencies // []) | map(tostring))}) as $tickets
+      | $tickets[]
+      | . as $ticket
+      | select($selected | index($ticket.id))
+    | [
+        $ticket.dependencies[]
+        | . as $dep
+        | select(($selected | index($dep)) == null)
+        | select(
+            ($tickets | map(select(.id == $dep))[0].status // "") as $status
+            | ($complete | index($status)) == null
+          )
+      ] as $missing
+    | select($missing | length > 0)
+    | "ticket #" + $ticket.id + " missing dependencies: " + ($missing | join(","))
+  ')"
+
+  [[ -z "${issues//[[:space:]]/}" ]] && return 0
+  _error "Selected tickets have unmet dependencies. ${issues//$'\n'/; }"
+}
+
+_write_run_metadata() {
+  jq -n \
+    --arg run_id "$RUN_ID" \
+    --arg run_dir "$RUN_DIR" \
+    --arg integration_branch "$INTEGRATION_BRANCH" \
+    --arg integration_dir "$INTEGRATION_DIR" \
+    --arg recovery_parent_run_id "${ORCHESTRATOR_RECOVERY_PARENT_RUN_ID:-}" \
+    --argjson recovery_round "$(if [[ -n "${ORCHESTRATOR_RECOVERY_ROUND:-}" ]]; then printf '%s' "${ORCHESTRATOR_RECOVERY_ROUND}"; else printf '0'; fi)" \
+    '{
+      run_id:$run_id,
+      run_dir:$run_dir,
+      integration_branch:$integration_branch,
+      integration_dir:$integration_dir,
+      recovery:{
+        round:$recovery_round,
+        parent_run_id:(if $recovery_parent_run_id == "" then null else $recovery_parent_run_id end)
+      }
+    }' \
+    > "$RUN_DIR/run.json"
+  _state_with_run_metadata
+}
+
+# ── Ready Ticket Selection ────────────────────────────────────────────────────
+_ready_ticket_ids() {
+  local tickets_json="$1" tickets_csv="${2:-}"
+  local approval_pending_json approval_bypass_json
+
+  approval_pending_json="$(_current_approval_pending_ids_json)"
+  approval_bypass_json="$(if [[ "$(_approval_pending_bypass_enabled)" == 'true' ]]; then printf 'true'; else printf 'false'; fi)"
+  printf '%s
+' "$tickets_json" | jq     --arg selected_tickets "$tickets_csv"     --argjson approval_pending "$approval_pending_json"     --argjson approval_bypass "$approval_bypass_json" '
+    def wanted:
+      if $selected_tickets == "" then null
+      else ($selected_tickets | split(",") | map(gsub("^ +| +$"; "")) | map(select(length > 0)))
+      end;
+    [ .[]
+      | (.id | tostring) as $id
+      | select(.status == "Ready")
+      | select((wanted == null) or (wanted | index($id)))
+      | select($approval_bypass or (($approval_pending | index($id)) == null))
+      | $id
+    ]
+  '
+}
+
+_ticket_deps_satisfied() {
+  local tickets_json="$1" ticket_file="$2" completed_json="$3" implementation_ready_json="$4"
+  local dep_id=""
+  local gate=""
+  local dep_status=""
+
+  while IFS= read -r dep_id; do
+    dep_id="${dep_id//$'\r'/}"
+    [[ -n "$dep_id" ]] || continue
+    gate="$(_ticket_dependency_gate_for "$ticket_file" "$dep_id")"
+    dep_status="$(printf '%s\n' "$tickets_json" | jq -r --arg id "$dep_id" '((map(select(.id == $id))[0].status) // "")')"
+    if [[ "$gate" == 'implementation_complete' ]]; then
+      if [[ "$(printf '%s\n' "$implementation_ready_json" | jq --arg id "$dep_id" 'index($id) != null')" != 'true' ]] \
+        && ! _adapter_operation_status_is_complete "$dep_status"; then
+        printf 'false\n'
+        return 0
+      fi
+    else
+      if [[ "$(printf '%s\n' "$completed_json" | jq --arg id "$dep_id" 'index($id) != null')" != 'true' ]] \
+        && ! _adapter_operation_status_is_complete "$dep_status"; then
+        printf 'false\n'
+        return 0
+      fi
+    fi
+  done < <(jq -r '.dependencies[]? | tostring' "$ticket_file")
+
+  printf 'true\n'
+}
+
+_is_research_ticket() {
+  local tickets_json="$1"
+  local ticket_id="$2"
+  printf '%s\n' "$tickets_json" | jq -r --arg id "$ticket_id" '
+    map(select(.id == $id))[0] as $ticket
+    | (
+      if ((($ticket.disciplines // []) | type) == "array") then
+        (($ticket.disciplines // []) | map(tostring | ascii_downcase) | any(. == "research"))
+      else
+        false
+      end
+    )
+  '
+}
+
+# ── Result State Projection ───────────────────────────────────────────────────
+_result_update() {
+  local result_file="$1"
+  shift
+  if ! jq "$@" "$result_file" > "$result_file.tmp"; then
+    rm -f "$result_file.tmp" 2>/dev/null || true
+    return 1
+  fi
+  mv "$result_file.tmp" "$result_file"
+}

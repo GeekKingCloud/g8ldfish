@@ -1,0 +1,220 @@
+#!/usr/bin/env bats
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
+  source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
+  setup_test_repo
+}
+
+teardown() {
+  teardown_test_repo
+}
+
+write_checked_run() {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results" "$ORCHESTRATOR_ROOT/runs/001/logs" "$ORCHESTRATOR_ROOT/runs/001/notes"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/results/14.json" <<'JSON'
+{
+  "id": "14",
+  "title": "Create Shot Management Interactions",
+  "status": "failed",
+  "reason": "agent_timed_out",
+  "phase": "implement",
+  "summary": "Agent execution hit its time budget.",
+  "recommended_next_step": "retry_continue",
+  "log_file": "run-log-14.log",
+  "completion_report_file": "completion-14.json",
+  "evidence": {
+    "worker_exit_code": 124,
+    "worker_timeout_seconds": 1200
+  }
+}
+JSON
+  cat > "$ORCHESTRATOR_ROOT/runs/001/summary.json" <<'JSON'
+{
+  "status": "partial_failure",
+  "run_id": "001",
+  "run_dir": "RUN_DIR",
+  "state_file": "STATE_FILE",
+  "goal_status": "not_accomplished",
+  "ready_for_pr": false,
+  "processed": ["13"],
+  "failed": ["14"],
+  "blocked": ["18"],
+  "approval_needed": [],
+  "issues": [
+    {
+      "id": "14",
+      "title": "Create Shot Management Interactions",
+      "category": "failed",
+      "status": "failed",
+      "phase": "implement",
+      "reason": "agent_timed_out",
+      "summary": "Agent execution hit its time budget.",
+      "recommended_next_step": "retry_continue",
+      "log_file": "run-log-14.log",
+      "completion_report_file": "completion-14.json",
+      "evidence": {
+        "worker_exit_code": 124,
+        "worker_timeout_seconds": 1200
+      }
+    },
+    {
+      "id": "18",
+      "title": "Ensure Cross-Platform UI Consistency",
+      "category": "blocked",
+      "status": "blocked",
+      "phase": "blocked",
+      "reason": "await_dependencies",
+      "summary": "Ticket did not run because one or more dependencies are still unfinished.",
+      "recommended_next_step": "await_dependencies",
+      "evidence": {}
+    }
+  ],
+  "backlog_complete": false,
+  "spec_reevaluation": {
+    "status": "not_run"
+  },
+  "recovery": {
+    "status": "not_needed"
+  }
+}
+JSON
+}
+
+write_check_worker() {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
+  check)
+    cat > "$ORCHESTRATOR_RUN_DIR/check_reports/001/report.md" <<'REPORT'
+# Goldfish Check Report
+
+- Status: diagnosed
+- Summary: test coding-agent check report created.
+- Next: use the recommended command from deterministic check JSON.
+REPORT
+    ;;
+  check_fix)
+    cat > "$ORCHESTRATOR_RUN_DIR/check_reports/001/fix.md" <<'REPORT'
+# Goldfish Check Fix
+
+- Status: attempted
+- Summary: test coding-agent fix path executed.
+- Next: rerun goldfish check.
+REPORT
+    ;;
+esac
+SCRIPT
+}
+
+@test "check reports latest run issues and recommended steps" {
+  write_checked_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Goldfish check"* ]]
+  [[ "$output" == *"Run                 001"* ]]
+  [[ "$output" == *"Status              partial_failure"* ]]
+  [[ "$output" == *"Check report"* ]]
+  [[ "$output" == *"Ticket 14 (failed)"* ]]
+  [[ "$output" == *"Reason: agent_timed_out"* ]]
+  [[ "$output" == *"Exit: 124"* ]]
+  [[ "$output" == *"Ticket 14: goldfish retry 001 --tickets 14 --scale"* ]]
+  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then goldfish run 001"* ]]
+}
+
+@test "check json reports issues and next steps" {
+  write_checked_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "true" ]
+  [ "$(jq -r '.run_id' <<< "$output")" = "001" ]
+  [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
+  [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
+  [ "$(jq -r '.issues[0].id' <<< "$output")" = "14" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "goldfish retry 001 --tickets 14 --scale" ]
+}
+
+@test "check report prompt includes file-backed role and repository instructions" {
+  write_checked_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" --json
+
+  [ "$status" -eq 0 ]
+  prompt_file="$(dirname "$(jq -r '.check_report.report_file' <<< "$output")")/prompt.md"
+  [ -f "$prompt_file" ]
+  grep -F 'Task kind: goldfish_check_report' "$prompt_file"
+  grep -F '## Repository Instructions' "$prompt_file"
+  grep -F 'Discover and read every project-owned `AGENTS.md` file' "$prompt_file"
+}
+
+@test "check accepts explicit unpadded run id" {
+  write_checked_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.run_id' <<< "$output")" = "001" ]
+}
+
+@test "check ticket diagnoses one ticket without a run summary" {
+  write_checked_run
+  rm -f "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --ticket 14 --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.scope' <<< "$output")" = "ticket" ]
+  [ "$(jq -r '.ticket_id' <<< "$output")" = "14" ]
+  [ "$(jq -r '.issues | length' <<< "$output")" -eq 1 ]
+  [ "$(jq -r '.issues[0].reason' <<< "$output")" = "agent_timed_out" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "goldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
+  [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
+}
+
+@test "check fix reuses existing report and writes fix report" {
+  write_checked_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --json
+  [ "$status" -eq 0 ]
+  first_report="$(jq -r '.check_report.report_file' <<< "$output")"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --fix --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.check_report.reused' <<< "$output")" = "true" ]
+  [ "$(jq -r '.check_report.report_file' <<< "$output")" = "$first_report" ]
+  [ "$(jq -r '.fix.fix_file | endswith("/check_reports/001/fix.md")' <<< "$output")" = "true" ]
+  [ -f "$(jq -r '.fix.fix_file' <<< "$output")" ]
+  fix_prompt="$(dirname "$(jq -r '.fix.fix_file' <<< "$output")")/fix-prompt.md"
+  grep -F 'Task kind: goldfish_check_fix' "$fix_prompt"
+  grep -F '## Repository Instructions' "$fix_prompt"
+}
+
+@test "check rejects multiple run selectors" {
+  write_checked_run
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" latest 1
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Only one run id may be provided"* ]]
+}
+
+@test "check fails clearly when there are no runs" {
+  rm -rf "$ORCHESTRATOR_ROOT/runs"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh"
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No previous runs found"* ]]
+}

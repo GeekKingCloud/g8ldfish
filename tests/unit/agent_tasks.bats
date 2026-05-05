@@ -1,0 +1,227 @@
+#!/usr/bin/env bats
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
+  source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
+  setup_test_repo
+}
+
+teardown() {
+  teardown_test_repo
+}
+
+run_agent_task_helper() {
+  local command="$1"
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" TEST_ROOT="$TEST_ROOT" COMMAND="$command" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _load_config
+    eval "$COMMAND"
+  '
+}
+
+@test "agent task prompt assembly includes markdown asset text and file contract" {
+  printf '{"task":"prompt_assembly_test"}\n' > "$TEST_ROOT/request.json"
+
+  run_agent_task_helper '
+    set -euo pipefail
+    for asset in \
+      prompts/tasks/SCAN.md \
+      "$(_agent_task_scan_sufficiency_prompt_asset)" \
+      "$(_agent_task_ticket_contract_prompt_asset)" \
+      "$(_agent_task_completion_prompt_asset)" \
+      "$(_agent_task_pr_draft_prompt_asset)" \
+      "$(_agent_task_follow_up_comment_prompt_asset)"
+    do
+      prompt_file="$TEST_ROOT/$(basename "$asset").assembled.md"
+      _agent_task_write_prompt "$prompt_file" "$asset" "$TEST_ROOT/request.json" "$TEST_ROOT/output.json"
+      grep -q "Write exactly one JSON object" "$prompt_file"
+      grep -q "## Task Files" "$prompt_file"
+      grep -q "$TEST_ROOT/request.json" "$prompt_file"
+      grep -q "$TEST_ROOT/output.json" "$prompt_file"
+      grep -q "Discover and read every project-owned" "$prompt_file"
+      grep -q "Do not mutate Goldfish state files" "$prompt_file"
+    done
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "agent task launch scopes git safe directories to project worktree and run" {
+  printf '{"task":"git_safe_directory"}\n' > "$TEST_ROOT/request.json"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+test "$GIT_CONFIG_KEY_0" = "safe.directory"
+test "$GIT_CONFIG_VALUE_0" != "*"
+env | grep '^GIT_CONFIG_VALUE_' | sort > "$ORCHESTRATOR_PROJECT_ROOT/agent-task-git-values.txt"
+printf '{"ok":true,"summary":"git config captured"}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export ORCHESTRATOR_TEST_RUN_TICKET_CONTRACT_ASSESSMENT_BODY=1
+    mkdir -p "$RUN_DIR" "$TEST_ROOT/task-worktree"
+    _agent_task_run \
+      ticket_contract_assessment \
+      prompts/tasks/TICKET_CONTRACT_ASSESS.md \
+      "$TEST_ROOT/request.json" \
+      "$TEST_ROOT/output.json" \
+      "$TEST_ROOT/prompt.md" \
+      "$TEST_ROOT/task.log" \
+      "$TEST_ROOT/task-worktree" \
+      30
+  '
+  [ "$status" -eq 0 ]
+  grep -Fq "GIT_CONFIG_VALUE_0=$PROJECT_ROOT" "$PROJECT_ROOT/agent-task-git-values.txt"
+  grep -Fq "$TEST_ROOT/task-worktree" "$PROJECT_ROOT/agent-task-git-values.txt"
+  grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$PROJECT_ROOT/agent-task-git-values.txt"
+  ! grep -Eq '^GIT_CONFIG_VALUE_[0-9]+=\*$' "$PROJECT_ROOT/agent-task-git-values.txt"
+}
+
+@test "agent task launch gives repeated same-second tasks unique agent ids" {
+  printf '{"task":"unique_agent_id"}\n' > "$TEST_ROOT/request.json"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_AGENT_ID" >> "$ORCHESTRATOR_PROJECT_ROOT/agent-task-ids.txt"
+printf '{"ok":true,"summary":"agent id captured"}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export ORCHESTRATOR_TEST_RUN_TICKET_CONTRACT_ASSESSMENT_BODY=1
+    mkdir -p "$RUN_DIR" "$TEST_ROOT/task-worktree"
+    _agent_task_run ticket_contract_assessment prompts/tasks/TICKET_CONTRACT_ASSESS.md "$TEST_ROOT/request.json" "$TEST_ROOT/output-1.json" "$TEST_ROOT/prompt-1.md" "$TEST_ROOT/task-1.log" "$TEST_ROOT/task-worktree" 30
+    _agent_task_run ticket_contract_assessment prompts/tasks/TICKET_CONTRACT_ASSESS.md "$TEST_ROOT/request.json" "$TEST_ROOT/output-2.json" "$TEST_ROOT/prompt-2.md" "$TEST_ROOT/task-2.log" "$TEST_ROOT/task-worktree" 30
+  '
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$PROJECT_ROOT/agent-task-ids.txt" | tr -d ' ')" = "2" ]
+  [ "$(sort -u "$PROJECT_ROOT/agent-task-ids.txt" | wc -l | tr -d ' ')" = "2" ]
+}
+
+@test "ticket contract assessment validator accepts only bounded advisory schema" {
+  cat > "$TEST_ROOT/ticket-contract.json" <<'JSON'
+{
+  "ok": true,
+  "verification_contract": {
+    "required": true,
+    "completion_mode": "target_runtime_required",
+    "target_runtime": "windows",
+    "required_proof": ["Prove the tray behavior on Windows."],
+    "disallowed_substitutions": ["scripted replay"]
+  },
+  "execution_policy": {
+    "ticket_model": "single_ticket_phased",
+    "continue_policy": "allow_non_proof_dependents",
+    "proof_auto_repair_attempts": 1
+  },
+  "dependency_gates": [],
+  "allows_empty_commit": false,
+  "summary": "Target runtime proof is required."
+}
+JSON
+
+  run_agent_task_helper '_agent_task_validate_ticket_contract_assessment "$TEST_ROOT/ticket-contract.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+
+  printf '{"ok":true,"verification_contract":{"completion_mode":"anything"}}\n' > "$TEST_ROOT/ticket-contract.json"
+  run_agent_task_helper '_agent_task_validate_ticket_contract_assessment "$TEST_ROOT/ticket-contract.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Deterministic ticket parsing will be used."* ]]
+
+  cat > "$TEST_ROOT/ticket-contract.json" <<'JSON'
+{
+  "ok": true,
+  "verification_contract": {
+    "required": true,
+    "completion_mode": "target_runtime_required",
+    "target_runtime": "",
+    "required_proof": [],
+    "disallowed_substitutions": []
+  },
+  "execution_policy": {},
+  "dependency_gates": [],
+  "allows_empty_commit": false,
+  "summary": "Invalid target-runtime contract."
+}
+JSON
+  run_agent_task_helper '_agent_task_validate_ticket_contract_assessment "$TEST_ROOT/ticket-contract.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Deterministic ticket parsing will be used."* ]]
+}
+
+@test "completion assessment validator falls back conservatively on invalid output" {
+  cat > "$TEST_ROOT/completion-assessment.json" <<'JSON'
+{
+  "ok": true,
+  "status": "blocked",
+  "reason": "proof_inconclusive",
+  "recommended_next_step": "retry_continue",
+  "proof_status": "blocked",
+  "unmet_acceptance": [],
+  "unmet_proof": ["Target runtime proof was inconclusive."],
+  "summary": "Proof needs another pass."
+}
+JSON
+
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+
+  printf '{"ok":true,"status":"invented","recommended_next_step":"run random command"}\n' > "$TEST_ROOT/completion-assessment.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Deterministic completion gate will be used."* ]]
+
+  printf '{"ok":true,"status":"failed","recommended_next_step":"manual_review","proof_status":"invented","unmet_acceptance":[],"unmet_proof":[],"summary":"Bad proof status."}\n' > "$TEST_ROOT/completion-assessment.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Deterministic completion gate will be used."* ]]
+}
+
+@test "markdown result validator supports PR drafts and follow-up comments" {
+  jq -nc --arg markdown $'# PR Draft\n\nShip it.' '{ok:true, markdown:$markdown}' > "$TEST_ROOT/pr.json"
+  run_agent_task_helper '_agent_task_validate_markdown_result "$TEST_ROOT/pr.json" markdown'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+
+  jq -nc --arg comment "Needs target-runtime proof before PR readiness." '{ok:true, comment:$comment}' > "$TEST_ROOT/comment.json"
+  run_agent_task_helper '_agent_task_validate_markdown_result "$TEST_ROOT/comment.json" comment'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+
+  printf '{"ok":true,"comment":""}\n' > "$TEST_ROOT/comment.json"
+  run_agent_task_helper '_agent_task_validate_markdown_result "$TEST_ROOT/comment.json" comment'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+}
+
+@test "scan sufficiency validator accepts bounded review schema" {
+  cat > "$TEST_ROOT/scan-sufficiency.json" <<'JSON'
+{
+  "ok": true,
+  "status": "needs_input",
+  "summary": "Runtime proof is underspecified.",
+  "questions": ["Which command proves the desktop runtime?"],
+  "missing_context": ["Runtime verification command"]
+}
+JSON
+
+  run_agent_task_helper '_agent_task_validate_scan_sufficiency_review "$TEST_ROOT/scan-sufficiency.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "needs_input" ]
+
+  printf '{"ok":true,"status":"invented","questions":"not an array"}\n' > "$TEST_ROOT/scan-sufficiency.json"
+  run_agent_task_helper '_agent_task_validate_scan_sufficiency_review "$TEST_ROOT/scan-sufficiency.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "failed" ]
+}

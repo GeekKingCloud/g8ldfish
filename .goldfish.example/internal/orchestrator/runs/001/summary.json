@@ -1,0 +1,39 @@
+{
+  "status": "completed",
+  "run_id": "001",
+  "run_dir": ".goldfish/internal/orchestrator/runs/001",
+  "integration_branch": "goldfish",
+  "integration_dir": ".goldfish/internal/orchestrator/worktrees/001/integration",
+  "state_file": ".goldfish/internal/orchestrator/runs/001/state.json",
+  "goal_status": "accomplished",
+  "ready_for_pr": true,
+  "processed": [
+    "1",
+    "2"
+  ],
+  "failed": [],
+  "blocked": [],
+  "pending_proof": [],
+  "approval_needed": [],
+  "issues": [],
+  "backlog_complete": true,
+  "rolled_up_branch": "goldfish",
+  "pr_message_file": ".goldfish/internal/orchestrator/runs/001/pr-message.md",
+  "spec_reevaluation": {
+    "status": "accomplished",
+    "goal_accomplished": true,
+    "summary": "The sample project exposes a notes contract and a deterministic verification command.",
+    "why_not": [],
+    "evidence": [
+      "Ticket 1 added the sample notes contract.",
+      "Ticket 2 added and ran the offline smoke check."
+    ],
+    "pr_summary": "This example run demonstrates a completed Goldfish workflow with two tickets, generated prompts, logs, results, run state, scratchpad context, and a PR draft."
+  },
+  "recovery": {
+    "status": "not_needed",
+    "reason": null,
+    "round": 0,
+    "parent_run_id": null
+  }
+}
