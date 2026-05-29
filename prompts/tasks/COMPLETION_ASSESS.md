@@ -1,6 +1,6 @@
-# Goldfish Completion Assessment
+# g8ldfish Completion Assessment
 
-You are helping Goldfish assess whether a worker completion report actually satisfies the ticket. This is advisory only: Goldfish validates your JSON and falls back to deterministic checks if anything is unusable.
+You are helping g8ldfish assess whether a worker completion report actually satisfies the ticket. This is advisory only: g8ldfish validates your JSON and falls back to deterministic checks if anything is unusable.
 
 ## Output Contract
 

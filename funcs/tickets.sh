@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tickets.sh — ticket normalization and dependency helpers for Goldfish
+# tickets.sh — ticket normalization and dependency helpers for g8ldfish
 
 # ── Identity Helpers ──────────────────────────────────────────────────────────
 _ticket_slug() {
@@ -12,8 +12,21 @@ _ticket_slug() {
     | sed 's/-$//'
 }
 
+_ticket_id_is_safe() {
+  local ticket_id="${1:-}"
+  [[ "$ticket_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]]
+}
+
+_ticket_require_safe_id() {
+  local ticket_id="${1:-}"
+  if ! _ticket_id_is_safe "$ticket_id"; then
+    _error "Unsafe ticket id for g8ldfish runtime paths: $ticket_id"
+  fi
+  printf '%s\n' "$ticket_id"
+}
+
 # ── Canonical Shape ───────────────────────────────────────────────────────────
-# Ticket-manager adapters may expose different native fields, but Goldfish core only
+# Ticket-manager adapters may expose different native fields, but g8ldfish core only
 # consumes the canonical shape produced here.
 _normalize_ticket_json() {
   jq '

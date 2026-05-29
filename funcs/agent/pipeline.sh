@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pipeline.sh — worker execution pipeline helpers for Goldfish agents
+# pipeline.sh — worker execution pipeline helpers for g8ldfish agents
 
 # Result summarization, report collection, verification, and synthesis flow helpers.
 
@@ -101,7 +101,7 @@ _collect_worker_reports() {
 }
 
 # ── Deterministic Verification Commands ───────────────────────────────────────
-# VERIFY_CMD remains shell-owned: workers can report proof, but Goldfish decides
+# VERIFY_CMD remains shell-owned: workers can report proof, but g8ldfish decides
 # whether local/integration verification passed.
 _verify_cmd_timeout_seconds() {
   printf '%s\n' "${VERIFY_CMD_TIMEOUT:-300}"
@@ -197,7 +197,7 @@ _run_independent_verify() {
       verifier_reason='independent_verify_timed_out'
     fi
     verifier_timeout_meta_json="$(_read_timeout_meta_file "$verifier_timeout_meta_file")"
-    verifier_timeout_meta_input_file="$(_goldfish_temp_file verifier-timeout-meta)"
+    verifier_timeout_meta_input_file="$(_g8ldfish_temp_file verifier-timeout-meta)"
     printf '%s\n' "$verifier_timeout_meta_json" > "$verifier_timeout_meta_input_file"
     jq -n \
       --arg status 'failed' \
@@ -243,7 +243,7 @@ _run_independent_verify() {
   fi
 
   verifier_timeout_meta_json="$(_read_timeout_meta_file "$verifier_timeout_meta_file")"
-  verifier_timeout_meta_input_file="$(_goldfish_temp_file verifier-timeout-meta)"
+  verifier_timeout_meta_input_file="$(_g8ldfish_temp_file verifier-timeout-meta)"
   printf '%s\n' "$verifier_timeout_meta_json" > "$verifier_timeout_meta_input_file"
   jq -n \
     --arg status 'passed' \

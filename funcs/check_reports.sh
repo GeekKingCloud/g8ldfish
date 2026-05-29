@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_reports.sh — read-only run health reporting helpers for Goldfish
+# check_reports.sh — read-only run health reporting helpers for g8ldfish
 
 # ── Run Selection ─────────────────────────────────────────────────────────────
 _check_normalize_run_selector() {
@@ -31,7 +31,7 @@ _check_run_selector() {
 }
 
 # ── Deterministic Next Steps ──────────────────────────────────────────────────
-# `goldfish check` may include agent-written diagnosis, but the command
+# `g8ldfish check` may include agent-written diagnosis, but the command
 # recommendations stay deterministic so JSON consumers get predictable actions.
 _check_issue_next_step() {
   local run_id="$1" issue_json="$2"
@@ -44,28 +44,28 @@ _check_issue_next_step() {
 
   case "$recommended:$reason:$category" in
     *timeout*:*:*|*:agent_timed_out:*|*:worker_verify_timed_out:*|*:independent_verify_timed_out:*|*:integration_verify_timed_out:*)
-      printf 'goldfish retry %s --tickets %s --scale' "$run_id" "$id"
+      printf 'g8ldfish retry %s --tickets %s --scale' "$run_id" "$id"
       ;;
     retry_continue:*:*|retry_fresh:*:*)
-      printf 'goldfish retry %s --tickets %s' "$run_id" "$id"
+      printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       ;;
     await_dependencies:*:*|*:await_dependencies:*)
-      printf 'Finish or rerun unfinished dependencies, then goldfish run %s' "$run_id"
+      printf 'Finish or rerun unfinished dependencies, then g8ldfish run %s' "$run_id"
       ;;
     await_approval:*:*|*:capability_request_pending:*)
-      printf 'Resolve the pending approval, then goldfish run %s' "$run_id"
+      printf 'Resolve the pending approval, then g8ldfish run %s' "$run_id"
       ;;
     await_runtime:*:*|await_target_runtime:*:*)
-      printf 'Grant or attach the required target runtime, then goldfish run %s' "$run_id"
+      printf 'Grant or attach the required target runtime, then g8ldfish run %s' "$run_id"
       ;;
     manual_review:*:*|*:manual_review:*)
       printf 'Inspect the ticket log and completion report, then retry or edit manually'
       ;;
     *)
       if [[ "$category" == 'blocked' ]]; then
-        printf 'Clear the blocker, then goldfish run %s' "$run_id"
+        printf 'Clear the blocker, then g8ldfish run %s' "$run_id"
       elif [[ -n "$id" ]]; then
-        printf 'goldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       else
         printf 'Inspect run %s artifacts' "$run_id"
       fi
@@ -107,7 +107,7 @@ _check_next_steps_json() {
         fi
         ;;
       active)
-        steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"active","recommended_next_step":"continue_run","command:"goldfish run " + $run_id}]')"
+        steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"active",recommended_next_step:"continue_run",command:("g8ldfish run " + $run_id)}]')"
         ;;
       *)
         steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"unknown","recommended_next_step":"inspect_run","command:"Inspect run " + $run_id + " artifacts."}]')"
@@ -122,7 +122,7 @@ _check_report_json() {
   local run_id="$1" summary_file state_file summary_json next_steps_json
 
   summary_file="$(_run_summary_file_for_id "$run_id")"
-  [[ -f "$summary_file" ]] || _error "Run $run_id has no summary yet. Use 'goldfish run $run_id' to continue it or inspect .goldfish/internal/orchestrator/runs/$run_id."
+  [[ -f "$summary_file" ]] || _error "Run $run_id has no summary yet. Use 'g8ldfish run $run_id' to continue it or inspect .g8ldfish/internal/orchestrator/runs/$run_id."
   state_file="$(_orchestrator_runs_root)/$run_id/state.json"
   summary_json="$(jq -c '.' "$summary_file")"
   next_steps_json="$(_check_next_steps_json "$run_id" "$summary_json")"
@@ -418,7 +418,7 @@ _check_run_agent_prompt() {
   local timeout_seconds="${CHECK_TIMEOUT:-${ADAPTER_TIMEOUT:-300}}"
 
   mkdir -p "$report_dir" "$(dirname "$log_file")"
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to run check reports.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to run check reports.'
   _load_selected_coding_agent
 
   (
@@ -500,7 +500,7 @@ _check_run_agent_fix_json() {
 _print_check_report() {
   local report_json="$1"
 
-  print_banner 'Goldfish check'
+  print_banner 'g8ldfish check'
   print_field 'Run' "$(printf '%s\n' "$report_json" | jq -r '.run_id')"
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.scope // "run"')" == "ticket" ]]; then
     print_field 'Ticket' "$(printf '%s\n' "$report_json" | jq -r '.ticket_id')"

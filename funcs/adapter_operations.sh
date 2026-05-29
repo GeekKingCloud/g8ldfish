@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# adapter_operations.sh — adapter-operation helpers for Goldfish orchestration
+# adapter_operations.sh — adapter-operation helpers for g8ldfish orchestration
 #
-# This module is Goldfish core's boundary to ticket-manager adapters. Core builds a
+# This module is g8ldfish core's boundary to ticket-manager adapters. Core builds a
 # canonical request JSON, asks the selected coding-agent adapter to execute the
-# selected ticket-manager guide, then validates Goldfish's canonical response shape.
+# selected ticket-manager guide, then validates g8ldfish's canonical response shape.
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
@@ -33,7 +33,7 @@ _adapter_operation_worker_context_cache_file() {
 }
 
 # ── Failure Counters ──────────────────────────────────────────────────────────
-# Failure counts are Goldfish-owned retry metadata, not adapter-native ticket state.
+# Failure counts are g8ldfish-owned retry metadata, not adapter-native ticket state.
 _adapter_operation_failure_counts_file() {
   printf '%s/failure-counts.json' "$ORCHESTRATOR_ROOT"
 }
@@ -135,7 +135,7 @@ _adapter_operation_run_agent_operation() {
   local operation="$1" request_file="$2" output_file="$3" prompt_file="$4" log_file="$5" agent_id="$6" timeout_seconds="$7"
   local rc
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute adapter operations.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute adapter operations.'
 
   rc=0
   (
@@ -237,7 +237,7 @@ _adapter_operation_run_operation_raw() {
 
 # ── Response Validation ───────────────────────────────────────────────────────
 # Agents are flexible at execution time, but the object they write must match
-# Goldfish's operation-specific schema before shell acts on it.
+# g8ldfish's operation-specific schema before shell acts on it.
 _adapter_operation_require_success_response() {
   local response="$1" operation="$2"
   if ! printf '%s\n' "$response" | jq -e 'type == "object" and has("ok") and (.ok | type == "boolean")' > /dev/null 2>&1; then
@@ -261,7 +261,7 @@ _adapter_operation_require_mutation_success_response() {
 }
 
 # ── Mutation Actor Attribution ────────────────────────────────────────────────
-# Adapter guides receive an actor only when Goldfish can map a worker to a numbered
+# Adapter guides receive an actor only when g8ldfish can map a worker to a numbered
 # agent identity. Generic "[agent]" must not become adapter-native authorship.
 _adapter_operation_normalize_mutation_actor() {
   local actor="${1:-}"
@@ -342,6 +342,27 @@ _adapter_operation_response_tickets_are_canonical() {
   ' > /dev/null 2>&1
 }
 
+_adapter_operation_tickets_have_runtime_safe_ids() {
+  local tickets_json="$1"
+
+  printf '%s\n' "$tickets_json" | jq -e '
+    type == "array"
+    and all(.[]?;
+      (.id | type == "string")
+      and (.id | test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"))
+    )
+  ' > /dev/null 2>&1
+}
+
+_adapter_operation_env_prefix_for_adapter() {
+  local adapter_name="${1:-${ADAPTER:-}}"
+  printf '%s' "$adapter_name" \
+    | tr '[:lower:]' '[:upper:]' \
+    | sed 's/[^A-Z0-9]/_/g' \
+    | sed 's/__*/_/g' \
+    | sed 's/^_\|_$//g'
+}
+
 # ── Adapter Policy And Worker Context ─────────────────────────────────────────
 # Policy/context are cached per run because they should be stable adapter facts,
 # not data that changes between individual ticket operations.
@@ -394,11 +415,23 @@ _adapter_operation_worker_context_json() {
 
 _adapter_operation_worker_context_env_lines() {
   local context_json="${1:-$(_adapter_operation_worker_context_json)}"
-  printf '%s\n' "$context_json" | jq -r '
+  local adapter_prefix
+  adapter_prefix="$(_adapter_operation_env_prefix_for_adapter)"
+  printf '%s\n' "$context_json" | jq -r --arg adapter_prefix "$adapter_prefix" '
+    def reserved_key:
+      test("^(ORCHESTRATOR_|G8LDFISH_|GOLDFISH_|CODING_AGENT_|GIT_|LD_|DYLD_)")
+      or test("^(PATH|HOME|SHELL|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|IFS|CDPATH|PWD|OLDPWD)$")
+      or test("^(PROJECT_ROOT|CONFIG_ROOT|RUN_ID|RUN_DIR)$")
+      or test("^(TMPDIR|TMP|TEMP|GRADLE_USER_HOME|ANDROID_USER_HOME)$")
+      or test("^(PYTHONPATH|PYTHONHOME|NODE_OPTIONS|RUBYOPT|PERL5OPT)$");
     (.env // {})
     | to_entries[]?
     | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$"))
-    | "\(.key)=\(.value | tostring)"
+    | select(.key | reserved_key | not)
+    | select($adapter_prefix == "" or (.key | startswith($adapter_prefix + "_")))
+    | (.value | tostring) as $value
+    | select($value | test("[\r\n]") | not)
+    | "\(.key)=\($value)"
   '
 }
 
@@ -460,6 +493,9 @@ _adapter_operation_list_tickets() {
   ' > /dev/null 2>&1; then
     _adapter_operation_list_tickets_schema_error
   fi
+  if ! _adapter_operation_tickets_have_runtime_safe_ids "$tickets_json"; then
+    _error "Adapter operation 'list_tickets' produced ticket ids that are unsafe for g8ldfish runtime paths."
+  fi
   printf '%s\n' "$tickets_json"
 }
 
@@ -469,7 +505,7 @@ _adapter_operation_load_all_tickets() {
 
 _adapter_operation_get_ticket() {
   local ticket_id="$1"
-  local payload response ticket_json
+  local payload response ticket_json normalized_ticket_json
   payload="$(jq -nc --arg ticket_id "$ticket_id" '{ticket_id:$ticket_id}')"
   response="$(_adapter_operation_run_operation_raw 'get_ticket' "$payload")"
   _adapter_operation_require_success_response "$response" 'get_ticket'
@@ -480,7 +516,11 @@ _adapter_operation_get_ticket() {
   if ! _adapter_operation_response_tickets_are_canonical "$ticket_json"; then
     _error "Adapter operation 'get_ticket' did not produce the canonical ticket schema."
   fi
-  printf '%s\n' "$response" | jq -c '.ticket'
+  normalized_ticket_json="$(printf '%s\n' "$ticket_json" | jq '.tickets' | _normalize_ticket_json)"
+  if ! _adapter_operation_tickets_have_runtime_safe_ids "$normalized_ticket_json"; then
+    _error "Adapter operation 'get_ticket' produced a ticket id that is unsafe for g8ldfish runtime paths."
+  fi
+  printf '%s\n' "$response" | jq -c --argjson normalized "$(printf '%s\n' "$normalized_ticket_json" | jq -c '.[0]')" '.ticket + $normalized'
 }
 
 # ── Stale Ticket Recovery ─────────────────────────────────────────────────────

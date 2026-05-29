@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# helpers.sh — shared helpers for Goldfish command scripts
+# helpers.sh — shared helpers for g8ldfish command scripts
 #
 # Source this file from any project-aware command script:
 #   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/funcs/helpers.sh"
@@ -45,9 +45,9 @@ _require_modern_bash() {
     return 0
   fi
 
-  printf 'Error: Goldfish requires Bash 4.3 or newer; current shell is Bash %s.\n' "${BASH_VERSION:-unknown}" >&2
+  printf 'Error: g8ldfish requires Bash 4.3 or newer; current shell is Bash %s.\n' "${BASH_VERSION:-unknown}" >&2
   printf 'On macOS, the system /bin/bash is usually 3.2. Install a modern Bash with: brew install bash\n' >&2
-  printf 'Then put /opt/homebrew/bin or /usr/local/bin before /bin in PATH and rerun Goldfish.\n' >&2
+  printf 'Then put /opt/homebrew/bin or /usr/local/bin before /bin in PATH and rerun g8ldfish.\n' >&2
   exit 1
 }
 
@@ -86,9 +86,6 @@ source "$ORCHESTRATOR_DIR/funcs/check_reports.sh"
 source "$ORCHESTRATOR_DIR/funcs/run_cleanup.sh"
 # shellcheck source=funcs/retry_prep.sh
 source "$ORCHESTRATOR_DIR/funcs/retry_prep.sh"
-# shellcheck source=funcs/review_dispatch.sh
-source "$ORCHESTRATOR_DIR/funcs/review_dispatch.sh"
-
 # ── Interactive helpers ───────────────────────────────────────────────────────
 _stdin_is_tty() {
   [[ -t 0 ]]
@@ -119,7 +116,7 @@ _resolve_project_root() {
     )
     return
   fi
-  if [[ -d .goldfish || -d .git ]]; then
+  if [[ -d .g8ldfish || -d .git ]]; then
     pwd
     return
   fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# capabilities.sh — orchestration runtime capability helpers for Goldfish
+# capabilities.sh — orchestration runtime capability helpers for g8ldfish
 
 # Capability request, approval-pending, and follow-up comment helpers.
 
@@ -117,7 +117,7 @@ _normalize_worker_capability_request_json() {
 
   request_type="$(jq -r '.type // empty' "$request_file")"
   request_subtype="$(jq -r '.subtype // empty' "$request_file")"
-  summary="$(jq -r '.summary // "Worker requested a missing Goldfish capability."' "$request_file")"
+  summary="$(jq -r '.summary // "Worker requested a missing g8ldfish capability."' "$request_file")"
   justification="$(jq -r '.justification // "The worker reported it cannot continue honestly without this capability."' "$request_file")"
   requested_action="$(jq -r '.requested_action // "Resolve the requested capability and retry the preserved worktree."' "$request_file")"
   risk="$(jq -r '.risk // "medium"' "$request_file")"
@@ -303,19 +303,19 @@ _write_capability_request_result() {
     granted:granted)
       result_status='blocked'
       reason='capability_request_granted'
-      summary="Granted Goldfish capability request ${request_type}/${request_subtype}. Retrying the preserved worktree next."
+      summary="Granted g8ldfish capability request ${request_type}/${request_subtype}. Retrying the preserved worktree next."
       recommended_next_step='retry_continue'
       ;;
     denied:denied)
       result_status='failed'
       reason='capability_request_denied'
-      summary="Goldfish denied capability request ${request_type}/${request_subtype}. Manual review is required before retrying."
+      summary="g8ldfish denied capability request ${request_type}/${request_subtype}. Manual review is required before retrying."
       recommended_next_step='manual_review'
       ;;
     failed:failed)
       result_status='failed'
       reason='capability_request_resolution_failed'
-      summary="Goldfish could not resolve capability request ${request_type}/${request_subtype} automatically."
+      summary="g8ldfish could not resolve capability request ${request_type}/${request_subtype} automatically."
       recommended_next_step='manual_review'
       ;;
     *)

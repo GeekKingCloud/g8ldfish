@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# orchestration.sh — orchestration summary, capability, and engine modules for Goldfish
+# orchestration.sh — orchestration summary, capability, and engine modules for g8ldfish
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 

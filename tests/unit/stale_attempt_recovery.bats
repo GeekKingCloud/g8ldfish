@@ -78,7 +78,7 @@ write_already_integrated_success_result() {
   git -C "$PROJECT_ROOT" add recovered-result.txt
   git -C "$PROJECT_ROOT" commit -m "worker: #1 stale complete" >/dev/null
   worker_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
-  git -C "$PROJECT_ROOT" checkout -b goldfish "$base_sha" >/dev/null
+  git -C "$PROJECT_ROOT" checkout -b g8ldfish "$base_sha" >/dev/null
   git -C "$PROJECT_ROOT" cherry-pick "$worker_commit" >/dev/null
   integrated_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" checkout main >/dev/null
@@ -96,7 +96,7 @@ write_already_integrated_success_result() {
       worktree: "",
       commit_sha: $worker_commit,
       integrated_commit_sha: $integrated_commit,
-      integration_branch: "goldfish",
+      integration_branch: "g8ldfish",
       phase: "completed",
       attempt: 1,
       summary: "Worker passed.",

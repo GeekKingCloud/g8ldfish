@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh — Goldfish installer
+# install.sh — g8ldfish installer
 #
 # Usage:
 #   bash install.sh
@@ -8,8 +8,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="https://github.com/GeekKingCloud/goldfish.git"
-INSTALL_DIR="$HOME/.goldfish"
+REPO="https://github.com/GeekKingCloud/g8ldfish.git"
+INSTALL_DIR="$HOME/.g8ldfish"
 BIN_DIR="$HOME/.local/bin"
 
 require_modern_bash() {
@@ -20,10 +20,10 @@ require_modern_bash() {
     return 0
   fi
 
-  printf 'Error: Goldfish requires Bash 4.3 or newer; current shell is Bash %s.\n' "${BASH_VERSION:-unknown}" >&2
+  printf 'Error: g8ldfish requires Bash 4.3 or newer; current shell is Bash %s.\n' "${BASH_VERSION:-unknown}" >&2
   printf 'On macOS, install modern Bash with: brew install bash\n' >&2
   printf 'Then run the installer with: "$(brew --prefix)/bin/bash" install.sh\n' >&2
-  printf 'For curl installs, use: curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/goldfish/main/install.sh | "$(brew --prefix)/bin/bash"\n' >&2
+  printf 'For curl installs, use: curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"\n' >&2
   exit 1
 }
 
@@ -85,7 +85,7 @@ write_windows_cmd_wrapper() {
 
 printf '\n'
 printf '+--------------------------------------------------+\n'
-printf '|               Goldfish — installer                   |\n'
+printf '|               g8ldfish — installer                   |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
 
@@ -106,22 +106,22 @@ done
 if [[ -d "$INSTALL_DIR/.git" ]]; then
   printf 'Updating existing install at %s...\n' "$INSTALL_DIR"
   git -C "$INSTALL_DIR" pull --ff-only
-  printf '\n  [OK] Goldfish updated.\n'
+  printf '\n  [OK] g8ldfish updated.\n'
 else
   printf 'Installing to %s...\n' "$INSTALL_DIR"
   git clone --filter=blob:none --sparse "$REPO" "$INSTALL_DIR"
   git -C "$INSTALL_DIR" sparse-checkout set --no-cone \
     '/*' '!tests' '!.github'
-  printf '\n  [OK] Goldfish installed.\n'
+  printf '\n  [OK] g8ldfish installed.\n'
 fi
 
 # ── Create bin wrappers ───────────────────────────────────────────────────────
 mkdir -p "$BIN_DIR"
-chmod +x "$INSTALL_DIR/goldfish.sh"
-for _bin in goldfish gf; do
-  printf '#!/usr/bin/env bash\nexec %s "$@"\n' "$(shell_quote "$INSTALL_DIR/goldfish.sh")" > "$BIN_DIR/$_bin"
+chmod +x "$INSTALL_DIR/g8ldfish.sh"
+for _bin in g8ldfish goldfish gf g8; do
+  printf '#!/usr/bin/env bash\nexec %s "$@"\n' "$(shell_quote "$INSTALL_DIR/g8ldfish.sh")" > "$BIN_DIR/$_bin"
   chmod +x "$BIN_DIR/$_bin"
-  write_windows_cmd_wrapper "$_bin" "$INSTALL_DIR/goldfish.sh"
+  write_windows_cmd_wrapper "$_bin" "$INSTALL_DIR/g8ldfish.sh"
   printf '  [OK] Installed → %s/%s\n' "$BIN_DIR" "$_bin"
   if [[ -f "$BIN_DIR/$_bin.cmd" ]]; then
     printf '  [OK] Installed → %s/%s.cmd\n' "$BIN_DIR" "$_bin"
@@ -129,7 +129,7 @@ for _bin in goldfish gf; do
 done
 
 # ── PATH test ─────────────────────────────────────────────────────────────────
-if ! command -v goldfish > /dev/null 2>&1; then
+if ! command -v g8ldfish > /dev/null 2>&1; then
   printf '\n  Note: %s is not in your PATH.\n' "$BIN_DIR"
   printf '  Add it to your shell config:\n\n'
   printf '    echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> ~/.bashrc && source ~/.bashrc\n'
@@ -137,4 +137,5 @@ if ! command -v goldfish > /dev/null 2>&1; then
   printf '    echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> ~/.zshrc  && source ~/.zshrc\n'
 fi
 
-printf '\n  Run "goldfish init" or "gf init" inside a project directory to get started.\n\n'
+printf '\n  Run "g8ldfish init", "gf init", or "g8 init" inside a project directory to get started.\n'
+printf '  The legacy "goldfish" launcher is installed as a compatibility alias.\n\n'

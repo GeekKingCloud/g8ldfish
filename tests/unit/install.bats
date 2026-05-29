@@ -28,11 +28,11 @@ case "\$1" in
   clone)
     dest="\${@: -1}"
     mkdir -p "\$dest/.git"
-    cat > "\$dest/goldfish.sh" <<'INNER'
+    cat > "\$dest/g8ldfish.sh" <<'INNER'
 #!/usr/bin/env bash
 exit 0
 INNER
-    chmod +x "\$dest/goldfish.sh"
+    chmod +x "\$dest/g8ldfish.sh"
     ;;
   -C)
     exit 0
@@ -79,21 +79,29 @@ teardown() {
   teardown_temp_test_root
 }
 
-@test "install creates goldfish wrappers under the home install paths" {
+@test "install creates g8ldfish wrappers under the home install paths" {
   run env \
     HOME="$TEST_HOME" \
     PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
+  [[ -f "$TEST_HOME/.local/bin/g8ldfish" ]]
+  [[ -f "$TEST_HOME/.local/bin/g8ldfish.cmd" ]]
   [[ -f "$TEST_HOME/.local/bin/goldfish" ]]
   [[ -f "$TEST_HOME/.local/bin/goldfish.cmd" ]]
   [[ -f "$TEST_HOME/.local/bin/gf" ]]
   [[ -f "$TEST_HOME/.local/bin/gf.cmd" ]]
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/goldfish"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/gf"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  [[ -f "$TEST_HOME/.local/bin/g8" ]]
+  [[ -f "$TEST_HOME/.local/bin/g8.cmd" ]]
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
 }
 
 @test "install quotes generated launchers for special home paths" {
@@ -106,14 +114,22 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
+  "$special_home/.local/bin/g8ldfish"
   "$special_home/.local/bin/goldfish"
   "$special_home/.local/bin/gf"
+  "$special_home/.local/bin/g8"
+  grep -Fq "exec '" "$special_home/.local/bin/g8ldfish"
   grep -Fq "exec '" "$special_home/.local/bin/goldfish"
   grep -Fq "exec '" "$special_home/.local/bin/gf"
+  grep -Fq "exec '" "$special_home/.local/bin/g8"
+  ! grep -Fq 'exec "' "$special_home/.local/bin/g8ldfish"
   ! grep -Fq 'exec "' "$special_home/.local/bin/goldfish"
   ! grep -Fq 'exec "' "$special_home/.local/bin/gf"
+  ! grep -Fq 'exec "' "$special_home/.local/bin/g8"
+  grep -Fq '%%' "$special_home/.local/bin/g8ldfish.cmd"
   grep -Fq '%%' "$special_home/.local/bin/goldfish.cmd"
   grep -Fq '%%' "$special_home/.local/bin/gf.cmd"
+  grep -Fq '%%' "$special_home/.local/bin/g8.cmd"
 }
 
 @test "install rejects help arguments" {
@@ -126,14 +142,14 @@ teardown() {
   [[ "$output" == *"Error: unknown option for install: --help"* ]]
 }
 
-@test "install uses the canonical Goldfish repository" {
+@test "install uses the canonical g8ldfish repository" {
   run env \
     HOME="$TEST_HOME" \
     PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$(cat "$GIT_CALL_LOG")" == *"clone --filter=blob:none --sparse https://github.com/GeekKingCloud/goldfish.git $TEST_HOME/.goldfish"* ]]
+  [[ "$(cat "$GIT_CALL_LOG")" == *"clone --filter=blob:none --sparse https://github.com/GeekKingCloud/g8ldfish.git $TEST_HOME/.g8ldfish"* ]]
 }
 
 @test "install rejects json flags" {
@@ -154,15 +170,17 @@ teardown() {
   [[ "$output" == *"Error: unknown option for install: -j"* ]]
 }
 
-@test "install updates an existing checkout and refreshes goldfish wrappers" {
-  mkdir -p "$TEST_HOME/.goldfish/.git" "$TEST_HOME/.local/bin"
-  cat > "$TEST_HOME/.goldfish/goldfish.sh" <<'EOF'
+@test "install updates an existing checkout and refreshes g8ldfish wrappers" {
+  mkdir -p "$TEST_HOME/.g8ldfish/.git" "$TEST_HOME/.local/bin"
+  cat > "$TEST_HOME/.g8ldfish/g8ldfish.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-  chmod +x "$TEST_HOME/.goldfish/goldfish.sh"
+  chmod +x "$TEST_HOME/.g8ldfish/g8ldfish.sh"
+  printf 'old wrapper\n' > "$TEST_HOME/.local/bin/g8ldfish"
   printf 'old wrapper\n' > "$TEST_HOME/.local/bin/goldfish"
   printf 'old wrapper\n' > "$TEST_HOME/.local/bin/gf"
+  printf 'old wrapper\n' > "$TEST_HOME/.local/bin/g8"
 
   run env \
     HOME="$TEST_HOME" \
@@ -170,11 +188,15 @@ EOF
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/.goldfish pull --ff-only"* ]]
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/goldfish"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/gf"
-  grep -q "$TEST_HOME/.goldfish/goldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/.g8ldfish pull --ff-only"* ]]
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
+  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
 }
 
 @test "install fails clearly when jq is unavailable" {

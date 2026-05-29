@@ -179,10 +179,10 @@ SCRIPT
   [ ! -e "$source_path/results" ]
 }
 
-@test "archive helper refuses sources outside Goldfish runtime archive boundaries" {
+@test "archive helper refuses sources outside g8ldfish runtime archive boundaries" {
   local source_path dest_path archive_json
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
-  source_path="$TEST_ROOT/not-goldfish-runtime"
+  source_path="$TEST_ROOT/not-g8ldfish-runtime"
   dest_path="$ORCHESTRATOR_ROOT/failed-runs/001/run"
   mkdir -p "$source_path"
   printf 'keep\n' > "$source_path/file.txt"
@@ -209,7 +209,7 @@ SCRIPT
       parent_pid:null,
       run_id:"001",
       match_reason:"runs_path:node_runtime",
-      command:"node .goldfish/internal/orchestrator/runs/001/tmp/server.js",
+      command:"node .g8ldfish/internal/orchestrator/runs/001/tmp/server.js",
       action:"terminated"
     }]'
   }
@@ -239,7 +239,7 @@ SCRIPT
       parent_pid:null,
       run_id:"001",
       match_reason:"runs_path:node_runtime",
-      command:"node .goldfish/internal/orchestrator/runs/001/tmp/server.js",
+      command:"node .g8ldfish/internal/orchestrator/runs/001/tmp/server.js",
       action:"stop_failed"
     }]'
   }

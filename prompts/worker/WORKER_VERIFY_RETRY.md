@@ -1,4 +1,4 @@
-This attempt is in the verify phase. The current worktree is the implementation candidate Goldfish is trying to validate.
+This attempt is in the verify phase. The current worktree is the implementation candidate g8ldfish is trying to validate.
 
 Verify-phase discipline:
 
@@ -11,5 +11,5 @@ Verify-phase discipline:
   defect in the candidate
 - keep verification evidence specific: command, result, artifact path, or reason
   a required proof could not run
-- if verification still cannot finish, record that honestly so Goldfish can resume
+- if verification still cannot finish, record that honestly so g8ldfish can resume
   verification again instead of restarting implementation

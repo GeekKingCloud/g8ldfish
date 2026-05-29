@@ -33,12 +33,12 @@ run_git_helper() {
     '
 }
 
-@test "_integration_branch_name uses GOLDFISH_BRANCH" {
+@test "_integration_branch_name uses G8LDFISH_BRANCH" {
   run_git_helper '
     _integration_branch_name "$RUN_ID"
   '
   [ "$status" -eq 0 ]
-  [ "$output" = "goldfish" ]
+  [ "$output" = "g8ldfish" ]
 }
 
 @test "_path_normalize_abs collapses relative segments without GNU realpath" {
@@ -99,6 +99,17 @@ run_git_helper() {
   [[ "$output" == *"gitdir: ../"* ]]
 }
 
+@test "_prepare_worker_worktree rejects path-unsafe ticket ids" {
+  local head_sha
+  head_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper "
+    _prepare_worker_worktree \"$RUN_ID\" \"../bad\" \"Unsafe ticket\" \"$head_sha\"
+  "
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unsafe ticket id for g8ldfish runtime paths"* ]]
+}
+
 @test "_archive_worktree_snapshot writes archive metadata and records the original branch" {
   run_git_helper '
     mapfile -t values < <(_prepare_integration_worktree "$RUN_ID")
@@ -113,7 +124,7 @@ run_git_helper() {
     fi
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"branch=goldfish"* ]]
+  [[ "$output" == *"branch=g8ldfish"* ]]
   [[ "$output" == *"archived=yes"* ]]
   [[ "$output" == *"gitfile=yes"* ]]
 }

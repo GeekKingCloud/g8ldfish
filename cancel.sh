@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# cancel.sh — Stop live Goldfish work recorded for this project
+# cancel.sh — Stop live g8ldfish work recorded for this project
 #
 # Usage:
-#   goldfish cancel [--json|-j] [--quiet|-q]
+#   g8ldfish cancel [--json|-j] [--quiet|-q]
+#
+# Aliases: forget, terminate
 #
 # Options:
 #   --json|-j   — Emit machine-readable output
@@ -165,7 +167,7 @@ _cancel_command_lock() {
 }
 
 # ── Scoped Unregistered Process Cleanup ───────────────────────────────────────
-# This is a last pass over command lines that mention this project's Goldfish runtime
+# This is a last pass over command lines that mention this project's g8ldfish runtime
 # paths; it must not stop unrelated user processes.
 _cancel_unregistered_runtime_processes() {
   local runtime_items_json
@@ -215,22 +217,22 @@ if [[ "$json" == 'true' ]]; then
     }'
 else
   if [[ "$(jq 'length' <<< "$CANCEL_ITEMS_JSON")" -eq 0 ]]; then
-    _out 'No live or stale Goldfish work found for this project.'
+    _out 'No live or stale g8ldfish work found for this project.'
   else
     if [[ "$failed_count" -gt 0 && "$cancelled_count" -gt 0 && "$stale_count" -gt 0 ]]; then
-      _out "Stopped $cancelled_count live Goldfish process(es), removed $stale_count stale record(s), and failed to stop $failed_count Goldfish runtime process(es)."
+      _out "Stopped $cancelled_count live g8ldfish process(es), removed $stale_count stale record(s), and failed to stop $failed_count g8ldfish runtime process(es)."
     elif [[ "$failed_count" -gt 0 && "$cancelled_count" -gt 0 ]]; then
-      _out "Stopped $cancelled_count live Goldfish process(es), but failed to stop $failed_count Goldfish runtime process(es)."
+      _out "Stopped $cancelled_count live g8ldfish process(es), but failed to stop $failed_count g8ldfish runtime process(es)."
     elif [[ "$failed_count" -gt 0 && "$stale_count" -gt 0 ]]; then
-      _out "Removed $stale_count stale Goldfish record(s), but failed to stop $failed_count Goldfish runtime process(es)."
+      _out "Removed $stale_count stale g8ldfish record(s), but failed to stop $failed_count g8ldfish runtime process(es)."
     elif [[ "$failed_count" -gt 0 ]]; then
-      _out "Failed to stop $failed_count Goldfish runtime process(es)."
+      _out "Failed to stop $failed_count g8ldfish runtime process(es)."
     elif [[ "$cancelled_count" -gt 0 && "$stale_count" -gt 0 ]]; then
-      _out "Stopped $cancelled_count live Goldfish process(es) and removed $stale_count stale record(s)."
+      _out "Stopped $cancelled_count live g8ldfish process(es) and removed $stale_count stale record(s)."
     elif [[ "$cancelled_count" -gt 0 ]]; then
-      _out "Stopped $cancelled_count live Goldfish process(es)."
+      _out "Stopped $cancelled_count live g8ldfish process(es)."
     else
-      _out "Removed $stale_count stale Goldfish record(s)."
+      _out "Removed $stale_count stale g8ldfish record(s)."
     fi
 
     while IFS= read -r line; do
@@ -249,11 +251,11 @@ else
           elif .action == "not_live" then
             "  - Removed duplicate stale record: PID \(.pid // "unknown") had already been handled."
           elif .action == "terminated" then
-            "  - Stopped live Goldfish process: PID \(.pid // "unknown") exited after TERM."
+            "  - Stopped live g8ldfish process: PID \(.pid // "unknown") exited after TERM."
           elif .action == "killed" then
-            "  - Killed live Goldfish process: PID \(.pid // "unknown") did not exit after TERM."
+            "  - Killed live g8ldfish process: PID \(.pid // "unknown") did not exit after TERM."
           elif .action == "stop_failed" then
-            "  - Failed to stop Goldfish runtime process: PID \(.pid // "unknown")."
+            "  - Failed to stop g8ldfish runtime process: PID \(.pid // "unknown")."
           else
             "  - Recorded cancel action \(.action) for PID \(.pid // "unknown")."
           end

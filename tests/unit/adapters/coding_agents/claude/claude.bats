@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
-  GOLDFISH_REPO="${GOLDFISH_REPO:-$(cd "$BATS_TEST_DIRNAME/../../../../.." && pwd -P)}"
-  ADAPTER="$GOLDFISH_REPO/adapters/coding_agents/claude/adapter.sh"
+  G8LDFISH_REPO="${G8LDFISH_REPO:-$(cd "$BATS_TEST_DIRNAME/../../../../.." && pwd -P)}"
+  ADAPTER="$G8LDFISH_REPO/adapters/coding_agents/claude/adapter.sh"
   TEST_ROOT="$(mktemp -d)"
   PROMPT_FILE="$BATS_TEST_DIRNAME/../prompt.md"
   BIN_DIR="$TEST_ROOT/bin"
@@ -76,12 +76,12 @@ SCRIPT
   run env \
     PATH="$BIN_DIR:$PATH" \
     ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
-    ORCHESTRATOR_CODING_AGENT_MODEL=goldfish-test-model \
+    ORCHESTRATOR_CODING_AGENT_MODEL=g8ldfish-test-model \
     CLAUDE_ARGS_LOG="$TEST_ROOT/args.log" \
     CLAUDE_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- '--model goldfish-test-model' "$TEST_ROOT/args.log"
+  grep -q -- '--model g8ldfish-test-model' "$TEST_ROOT/args.log"
   ! grep -q -- '--resume' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
@@ -99,11 +99,11 @@ SCRIPT
     PATH="$BIN_DIR:$PATH" \
     ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
     ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID="123e4567-e89b-12d3-a456-426614174000" \
-    ORCHESTRATOR_CODING_AGENT_MODEL=goldfish-test-model \
+    ORCHESTRATOR_CODING_AGENT_MODEL=g8ldfish-test-model \
     CLAUDE_ARGS_LOG="$TEST_ROOT/args.log" \
     CLAUDE_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
   grep -q -- '--resume 123e4567-e89b-12d3-a456-426614174000' "$TEST_ROOT/args.log"
-  ! grep -q -- '--model goldfish-test-model' "$TEST_ROOT/args.log"
+  ! grep -q -- '--model g8ldfish-test-model' "$TEST_ROOT/args.log"
 }

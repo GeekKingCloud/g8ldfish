@@ -1,6 +1,6 @@
-# Goldfish Follow-Up Comment
+# g8ldfish Follow-Up Comment
 
-You are helping Goldfish draft a ticket comment from deterministic run/result artifacts. Do not mutate ticket systems or Goldfish state directly.
+You are helping g8ldfish draft a ticket comment from deterministic run/result artifacts. Do not mutate ticket systems or g8ldfish state directly.
 
 ## Output Contract
 

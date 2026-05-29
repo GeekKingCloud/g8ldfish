@@ -118,7 +118,6 @@ jobs:
               tests/unit/git.bats
               tests/unit/recovery.bats
               tests/unit/retry.bats
-              tests/unit/review.bats
               tests/unit/runtime_cleanup.bats
               tests/unit/stale_attempt_recovery.bats
               tests/unit/state.bats
@@ -135,7 +134,7 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses GOLDFISH_BRANCH|run uses selected|run fails fast when CODING_AGENT)'
+              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run fails fast when CODING_AGENT)'
               tests/unit/run.bats
           - group: run-timeouts
             label: Run timeouts
@@ -195,13 +194,13 @@ jobs:
           while IFS= read -r file; do
             bash -n "$file"
           done < <(git ls-files '*.sh' '*.bash' 'bin/*')
-          bash ./goldfish.sh help >/tmp/goldfish-help.out
-          bash ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          bash ./g8ldfish.sh help >/tmp/g8ldfish-help.out
+          bash ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
 
       - name: Installed launcher smoke
         run: |
-          install_home="$RUNNER_TEMP/goldfish-home"
-          fake_bin="$RUNNER_TEMP/goldfish-fake-bin"
+          install_home="$RUNNER_TEMP/g8ldfish-home"
+          fake_bin="$RUNNER_TEMP/g8ldfish-fake-bin"
           mkdir -p "$install_home" "$fake_bin"
           cat > "$fake_bin/git" <<'SCRIPT'
           #!/usr/bin/env bash
@@ -222,8 +221,8 @@ jobs:
           chmod +x "$fake_bin/git"
 
           HOME="$install_home" PATH="$fake_bin:$PATH" bash ./install.sh
-          "$install_home/.local/bin/goldfish" help >/tmp/goldfish-installed-help.out
-          "$install_home/.local/bin/gf" help >/tmp/goldfish-installed-gf-help.out
+          "$install_home/.local/bin/g8ldfish" help >/tmp/g8ldfish-installed-help.out
+          "$install_home/.local/bin/gf" help >/tmp/g8ldfish-installed-gf-help.out
 
   macos-smoke:
     name: macOS smoke (15m)
@@ -246,16 +245,16 @@ jobs:
           while IFS= read -r file; do
             "$bash_bin" -n "$file"
           done < <(git ls-files '*.sh' '*.bash' 'bin/*')
-          "$bash_bin" ./goldfish.sh help >/tmp/goldfish-help.out
-          "$bash_bin" ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          "$bash_bin" ./g8ldfish.sh help >/tmp/g8ldfish-help.out
+          "$bash_bin" ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
 
       - name: System Bash guidance smoke
         run: |
-          if /bin/bash ./goldfish.sh help >/tmp/goldfish-system-bash.out 2>/tmp/goldfish-system-bash.err; then
+          if /bin/bash ./g8ldfish.sh help >/tmp/g8ldfish-system-bash.out 2>/tmp/g8ldfish-system-bash.err; then
             echo '[ERROR] macOS system Bash unexpectedly passed'
             exit 1
           fi
-          grep -q 'requires Bash 4.3 or newer' /tmp/goldfish-system-bash.err
+          grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-system-bash.err
 
   windows-smoke:
     name: Windows smoke (15m)
@@ -277,16 +276,16 @@ jobs:
           & $bash -lc "cd '$workspaceUnix' && bash --version"
           & $bash -lc "cd '$workspaceUnix' && bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'"
           & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' | xargs -r bash -n"
-          & $bash -lc "cd '$workspaceUnix' && ./goldfish.sh help >/tmp/goldfish-help.out"
-          & $bash -lc "cd '$workspaceUnix' && ./bin/goldfish help >/tmp/goldfish-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./g8ldfish.sh help >/tmp/g8ldfish-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out"
 
       - name: Installed cmd launcher smoke
         shell: pwsh
         run: |
           $bash = 'C:\Program Files\Git\bin\bash.exe'
           $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
-          $installHome = Join-Path $env:RUNNER_TEMP 'goldfish-home'
-          $fakeBin = Join-Path $env:RUNNER_TEMP 'goldfish-fake-bin'
+          $installHome = Join-Path $env:RUNNER_TEMP 'g8ldfish-home'
+          $fakeBin = Join-Path $env:RUNNER_TEMP 'g8ldfish-fake-bin'
           New-Item -ItemType Directory -Force -Path $installHome, $fakeBin | Out-Null
 
           $fakeGitPath = Join-Path $fakeBin 'git'
@@ -311,7 +310,7 @@ jobs:
           $fakeGitUnix = (& $bash -lc "cygpath -u '$fakeGitPath'").Trim()
 
           & $bash -lc "chmod +x '$fakeGitUnix' && HOME='$homeUnix' PATH='$fakeBinUnix':`$PATH bash '$workspaceUnix/install.sh'"
-          & (Join-Path $installHome '.local\bin\goldfish.cmd') help
+          & (Join-Path $installHome '.local\bin\g8ldfish.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $installHome '.local\bin\gf.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

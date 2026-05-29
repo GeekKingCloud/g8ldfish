@@ -97,10 +97,10 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"ADAPTER="* ]]
   [[ "$output" == *"BASE_BRANCH=dev"* ]]
-  [[ "$output" == *"GOLDFISH_BRANCH=goldfish"* ]]
+  [[ "$output" == *"G8LDFISH_BRANCH=g8ldfish"* ]]
   [[ "$output" == *"CODING_AGENT_DEFAULT="* ]]
   [[ "$output" == *"CODING_AGENT_MODEL_DEFAULT="* ]]
-  [[ "$output" == *'GOLDFISH_TIMEZONE="UTC"'* ]]
+  [[ "$output" == *'TIMEZONE="UTC"'* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
@@ -118,6 +118,19 @@ EOF
   [ "$status" -eq 0 ]
   grep -q '^CODING_AGENT_DEFAULT=stub$' "$CONFIG_FILE"
   ! grep -Eq '^[[:space:]]*CODING_AGENT[[:space:]]*=' "$CONFIG_FILE"
+}
+
+@test "_ensure_config migrates legacy G8LDFISH_TIMEZONE to TIMEZONE" {
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=
+BASE_BRANCH=main
+G8LDFISH_TIMEZONE=MEXICO
+EOF
+
+  run_config_helper 'cat "$(_config_file)"'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"TIMEZONE=MEXICO"* ]]
+  [[ "$output" != *"G8LDFISH_TIMEZONE="* ]]
 }
 
 @test "_load_config rejects stale CODING_AGENT when default already exists" {
@@ -191,7 +204,7 @@ JSON
     _coding_agent_selection_for_ticket_json "$TEST_ROOT/ticket.json"
   '
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers."* ]]
+  [[ "$output" == *"Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers."* ]]
 }
 
 @test "coding-agent adapter route without model does not inherit default model" {
@@ -418,9 +431,9 @@ EOF
     cat "$(_shared_research_file)"
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"/.goldfish/project_context.md"* ]]
-  [[ "$output" == *"/.goldfish/internal/worker/lessons_learned.md"* ]]
-  [[ "$output" == *"/.goldfish/internal/worker/research/summary.md"* ]]
+  [[ "$output" == *"/.g8ldfish/project_context.md"* ]]
+  [[ "$output" == *"/.g8ldfish/internal/worker/lessons_learned.md"* ]]
+  [[ "$output" == *"/.g8ldfish/internal/worker/research/summary.md"* ]]
   [[ "$output" == *"legacy project context"* ]]
   [[ "$output" == *"legacy lesson"* ]]
   [[ "$output" == *"legacy research"* ]]
@@ -460,7 +473,7 @@ EOF
 @test "_config_template renders the designed example config from defaults" {
   run_config_helper '_config_template'
   [ "$status" -eq 0 ]
-  [[ "$output" == *"# .goldfish/config.env - Goldfish project configuration"* ]]
+  [[ "$output" == *"# .g8ldfish/config.env - g8ldfish project configuration"* ]]
   [[ "$output" == *"# Packaged folders: atoshell, clickup, github-projects, jira"* ]]
   [[ "$output" == *"# Packaged folders: claude, codex, cursor, custom"* ]]
   [[ "$output" == *"CODING_AGENT_DEFAULT="* ]]
@@ -472,15 +485,15 @@ EOF
   [[ "$output" == *"CODING_AGENT_MODEL_FOR_RESEARCH=gpt-5.2"* ]]
   [[ "$output" == *'"Frontend" matches CODING_AGENT_FOR_FRONTEND, but "UI" does not.'* ]]
   [[ "$output" == *"BASE_BRANCH=dev"* ]]
-  [[ "$output" == *"GOLDFISH_BRANCH=goldfish"* ]]
-  [[ "$output" == *'GOLDFISH_TIMEZONE="UTC"'* ]]
+  [[ "$output" == *"G8LDFISH_BRANCH=g8ldfish"* ]]
+  [[ "$output" == *'TIMEZONE="UTC"'* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
 }
 
-@test ".goldfish.example config stays aligned with generated template" {
-  run_config_helper 'diff -u "$ORCHESTRATOR_REPO/.goldfish.example/config.env" <(_config_template)'
+@test ".g8ldfish.example config stays aligned with generated template" {
+  run_config_helper 'diff -u "$ORCHESTRATOR_REPO/.g8ldfish.example/config.env" <(_config_template)'
   [ "$status" -eq 0 ]
 }
 
@@ -502,8 +515,8 @@ EOF
 ADAPTER=stub
 BASE_BRANCH=main
 BASE_REMOTE=origin
-GOLDFISH_BRANCH=goldfish-work
-GOLDFISH_TIMEZONE=MEXICO
+G8LDFISH_BRANCH=g8ldfish-work
+TIMEZONE=MEXICO
 VERIFY_CMD=true
 CODING_AGENT_DEFAULT=stub
 WORKER_WRAPUP_TIMEOUT=7
@@ -515,12 +528,12 @@ EOF
 
   run_config_helper '
     _load_config
-    printf "wrap=%s\nbuffer=%s\ngoldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$GOLDFISH_BRANCH" "$GOLDFISH_TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT"
+    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"wrap=7"* ]]
   [[ "$output" == *"buffer=11"* ]]
-  [[ "$output" == *"goldfish_branch=goldfish-work"* ]]
+  [[ "$output" == *"g8ldfish_branch=g8ldfish-work"* ]]
   [[ "$output" == *"timezone=MEXICO"* ]]
   [[ "$output" == *"verify_cmd=8"* ]]
   [[ "$output" == *"adapter=9"* ]]
@@ -532,8 +545,8 @@ EOF
 ADAPTER=stub
 BASE_BRANCH=main
 BASE_REMOTE=origin
-GOLDFISH_BRANCH=goldfish
-GOLDFISH_TIMEZONE=UTC
+G8LDFISH_BRANCH=g8ldfish
+TIMEZONE=UTC
 VERIFY_CMD=$(printf pwned > should-not-exist)
 CODING_AGENT_DEFAULT=stub
 WORKER_WRAPUP_TIMEOUT=7
@@ -601,7 +614,7 @@ EOF
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"token=legacy-token"* ]]
-  [[ "$output" == *"/.goldfish/internal/adapters/ticket_managers/stub.env"* ]]
+  [[ "$output" == *"/.g8ldfish/internal/adapters/ticket_managers/stub.env"* ]]
   [ -f "$CONFIG_ROOT/internal/adapters/ticket_managers/stub.env" ]
   [ ! -e "$CONFIG_ROOT/adapters/ticket_managers/stub.env" ]
 }
@@ -624,7 +637,7 @@ EOF
 
 @test "_timestamp defaults to UTC zulu timestamps" {
   run_config_helper '
-    GOLDFISH_TIMEZONE=UTC
+    TIMEZONE=UTC
     _timestamp
   '
   [ "$status" -eq 0 ]
@@ -633,7 +646,7 @@ EOF
 
 @test "_timestamp supports the Mexico timezone alias" {
   run_config_helper '
-    GOLDFISH_TIMEZONE=MEXICO
+    TIMEZONE=MEXICO
     _timestamp
   '
   [ "$status" -eq 0 ]

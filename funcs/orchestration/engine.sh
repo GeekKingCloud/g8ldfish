@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# engine.sh — orchestration scheduling and execution helpers for Goldfish
+# engine.sh — orchestration scheduling and execution helpers for g8ldfish
 #
 # Worker execution, retry, blocking, and main run-loop helpers. This file is the
 # coordinator's state machine: choose the next ticket phase, launch workers,
@@ -157,7 +157,7 @@ _result_allows_pending_proof_success() {
 }
 
 # ── Result Recovery And Fallbacks ─────────────────────────────────────────────
-# When a worker exits badly, Goldfish still tries to preserve enough structured
+# When a worker exits badly, g8ldfish still tries to preserve enough structured
 # evidence to retry safely without pretending the ticket succeeded.
 _ensure_worker_result_file() {
   local result_file="$1" ticket_file="$2"
@@ -198,7 +198,7 @@ _ensure_worker_result_file() {
   failure_log_excerpt="$(_bounded_log_excerpt "$log_file" 12)"
 
   mkdir -p "$(dirname "$result_file")"
-  result_tmp="$(_goldfish_temp_file worker-result)"
+  result_tmp="$(_g8ldfish_temp_file worker-result)"
   jq -n \
     --arg id "$ticket_id" \
     --arg title "$ticket_title" \
@@ -585,7 +585,7 @@ _execute_worker_job() {
     if [[ "$(printf '%s\n' "$timeout_meta_json" | jq -r '.wrap_up_completed')" == 'true' ]]; then
       summary='Agent execution hit its time budget, completed timeout wrap-up, and left retry context.'
     elif [[ "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_harvest_source')" != 'none' ]]; then
-      summary="Agent execution hit its time budget; Goldfish salvaged retry context from $(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_harvest_source')."
+      summary="Agent execution hit its time budget; g8ldfish salvaged retry context from $(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_harvest_source')."
     fi
   elif [[ "$reason" == 'agent_failed' ]]; then
     if [[ -n "${worker_log_excerpt//[[:space:]]/}" ]]; then
@@ -595,7 +595,7 @@ _execute_worker_job() {
       summary="Agent execution failed with exit code $worker_rc before verification. No worker log output was captured; inspect the configured coding agent command and $log_file."
     fi
   fi
-  timeout_meta_input_file="$(_goldfish_temp_file timeout-meta)"
+  timeout_meta_input_file="$(_g8ldfish_temp_file timeout-meta)"
   printf '%s\n' "$timeout_meta_json" > "$timeout_meta_input_file"
   evidence_json=$(jq -n \
     --arg log_file "$log_file" \
@@ -633,7 +633,7 @@ _execute_worker_job() {
     + ($timeout_meta[0] // {})')
   rm -f "$timeout_meta_input_file"
 
-  result_tmp="$(_goldfish_temp_file worker-result)"
+  result_tmp="$(_g8ldfish_temp_file worker-result)"
   jq -n \
     --arg id "$ticket_id" \
     --arg status "$status" \
@@ -711,7 +711,7 @@ _result_manual_follow_up_guidance() {
   local reason="${1:-}" block_classification="${2:-}" next_step="${3:-}"
   case "$block_classification:$reason:$next_step" in
     host_mismatch:*|*:target_runtime_verification_missing:*|*:*:await_target_runtime)
-      printf '%s' 'This ticket needs the required target runtime before Goldfish can continue honestly.'
+      printf '%s' 'This ticket needs the required target runtime before g8ldfish can continue honestly.'
       ;;
     proof_harness_failure:*|proof_inconclusive:*)
       printf '%s' 'Automated proof is inconclusive or blocked by the proof harness, so human confirmation or investigation is needed before retrying.'
@@ -792,11 +792,11 @@ _result_capability_request_comment() {
     [
       (
         if (($request.status // "pending") == "granted") then
-          "Run \($run) attempt \($r.attempt // 1) granted a Goldfish capability request and will retry this ticket."
+          "Run \($run) attempt \($r.attempt // 1) granted a g8ldfish capability request and will retry this ticket."
         elif (($request.status // "pending") == "pending") then
-          "Run \($run) attempt \($r.attempt // 1) is waiting on a Goldfish capability request for this ticket."
+          "Run \($run) attempt \($r.attempt // 1) is waiting on a g8ldfish capability request for this ticket."
         else
-          "Run \($run) attempt \($r.attempt // 1) could not resolve a Goldfish capability request for this ticket."
+          "Run \($run) attempt \($r.attempt // 1) could not resolve a g8ldfish capability request for this ticket."
         end
       ),
       (if (($request.status // "pending") == "pending") then "Ticket status: \($ready_status)" else empty end),
@@ -849,7 +849,7 @@ _handle_worker_blocked() {
   if [[ -n "$result_file" && "$(_result_needs_approval_follow_up "$result_file")" == 'true' ]]; then
     _approval_pending_add "$ticket_id" "$result_file"
     _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor"
-    _post_result_approval_comment "$ticket_id" "$result_file" "Worker blocked during run $RUN_ID: $reason. Ticket moved back to $ready_status while Goldfish tracks the worker as awaiting approval."
+    _post_result_approval_comment "$ticket_id" "$result_file" "Worker blocked during run $RUN_ID: $reason. Ticket moved back to $ready_status while g8ldfish tracks the worker as awaiting approval."
     printf 'awaiting_approval\n'
   else
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
@@ -872,7 +872,7 @@ _handle_worker_failure() {
   fi
   if [[ "$reason" == 'capability_request_denied' || "$reason" == 'capability_request_resolution_failed' ]]; then
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not resolve a required Goldfish capability during run $RUN_ID. Moved to $backlog_status for manual follow-up."
+    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not resolve a required g8ldfish capability during run $RUN_ID. Moved to $backlog_status for manual follow-up."
     printf 'terminal\n'
     return 0
   fi
@@ -1170,7 +1170,7 @@ _run_orchestration() {
 
   # Refresh adapter state and build the pending queue before touching
   # integration worktrees. Stale ticket repair is adapter-owned, but the queue
-  # shape from this point forward is Goldfish's canonical ticket schema.
+  # shape from this point forward is g8ldfish's canonical ticket schema.
   _run_logf 'Checking adapter for stale %s tickets...' "$(_adapter_operation_in_progress_status)"
   recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"
   _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
@@ -1340,7 +1340,7 @@ _run_orchestration() {
       _apply_result_capability_decision "$result_file"
 
       if [[ "$(jq -r '.status' "$result_file")" == 'success' ]]; then
-        # Worker success is only a candidate. Goldfish still runs an independent
+        # Worker success is only a candidate. g8ldfish still runs an independent
         # verifier before a commit is allowed onto the integration branch.
         _state_record_verification "$ticket_id" 'worker' 'passed' "$(jq -r '.log_file' "$result_file")" 'verify'
         _run_logf 'Ticket #%s worker passed; starting independent verification.' "$ticket_id"
@@ -1362,7 +1362,7 @@ _run_orchestration() {
             if [[ "$(printf '%s\n' "$independent_verify_evidence" | jq -r '.wrap_up_completed // false')" == 'true' ]]; then
               independent_verify_summary='Independent verification hit its time budget, completed timeout wrap-up, and left retry context.'
             elif [[ "$(printf '%s\n' "$independent_verify_evidence" | jq -r '.timeout_harvest_source // "none"')" != 'none' ]]; then
-              independent_verify_summary="Independent verification hit its time budget; Goldfish salvaged retry context from $(printf '%s\n' "$independent_verify_evidence" | jq -r '.timeout_harvest_source')."
+              independent_verify_summary="Independent verification hit its time budget; g8ldfish salvaged retry context from $(printf '%s\n' "$independent_verify_evidence" | jq -r '.timeout_harvest_source')."
             fi
           fi
           _state_record_verification "$ticket_id" 'independent' 'failed' "$verify_report_file" 'retry_fresh'
@@ -1484,7 +1484,7 @@ _run_orchestration() {
               if [[ "$(printf '%s\n' "$synthesis_meta_json" | jq -r '.wrap_up_completed // false')" == 'true' ]]; then
                 synthesis_summary='Research integrated, synthesis hit its time budget, and the worker completed timeout wrap-up context.'
               elif [[ "$(printf '%s\n' "$synthesis_meta_json" | jq -r '.timeout_harvest_source // "none"')" != 'none' ]]; then
-                synthesis_summary="Research integrated, synthesis hit its time budget, and Goldfish salvaged retry context from $(printf '%s\n' "$synthesis_meta_json" | jq -r '.timeout_harvest_source')."
+                synthesis_summary="Research integrated, synthesis hit its time budget, and g8ldfish salvaged retry context from $(printf '%s\n' "$synthesis_meta_json" | jq -r '.timeout_harvest_source')."
               fi
             fi
             _result_update "$result_file" \
@@ -1555,7 +1555,7 @@ _run_orchestration() {
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
           _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_ready_status)" "$worker_actor"
-          _adapter_operation_post_ticket_comment "$ticket_id" "Run $RUN_ID granted a Goldfish capability request for this ticket. Retrying the preserved worktree before starting unrelated tickets." "$worker_actor"
+          _adapter_operation_post_ticket_comment "$ticket_id" "Run $RUN_ID granted a g8ldfish capability request for this ticket. Retrying the preserved worktree before starting unrelated tickets." "$worker_actor"
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
           _run_logf 'Ticket #%s capability request was granted; retrying preserved work before starting unrelated tickets.' "$ticket_id"

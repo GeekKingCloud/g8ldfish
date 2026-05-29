@@ -1,14 +1,14 @@
-# Goldfish Tests
+# g8ldfish Tests
 
 The test suite uses temporary git repos, canonical ticket-schema fixtures, and stub coding-agent commands. It does not require real coding-agent or external service access.
 
 ## Layout
 
-- `tests/unit/` covers Goldfish core commands, orchestration, retry, review, cancellation, config, prompt assembly, and shared runtime behavior.
+- `tests/unit/` covers g8ldfish core commands, orchestration, retry, cancellation, config, prompt assembly, and shared runtime behavior.
 - `tests/unit/adapters/ticket_managers/<adapter>/` contains ticket-manager adapter contract tests and adapter-specific fixtures.
 - `tests/unit/adapters/coding_agents/<adapter>/` contains coding-agent adapter launcher tests and adapter-specific fixtures.
 - Shared adapter fixtures, such as the common coding-agent prompt fixture, may live one level above concrete adapter folders when every adapter test uses the same file.
-- `tests/fixtures/` contains durable example data, including the sample project and `.goldfish.example` run fixtures.
+- `tests/fixtures/` contains durable example data, including the sample project and `.g8ldfish.example` run fixtures.
 
 ## Common Commands
 
@@ -68,7 +68,7 @@ bats tests/unit/adapters/coding_agents/<adapter>
 
 - Keep adapter-specific tests and fixtures under their adapter kind and adapter name.
 - Keep core tests adapter-neutral unless the behavior being tested is explicitly adapter-owned.
-- Keep `.goldfish.example` and `tests/fixtures/goldfish_example` aligned when changing the checked-in example run.
+- Keep `.g8ldfish.example` and `tests/fixtures/g8ldfish_example` aligned when changing the checked-in example run.
 - CLI help and human-output expectations should stay aligned with shipped command scripts rather than temporary debug formatting.
 - Progress-log tests should verify that orchestration remains visible for humans while `--quiet` suppresses logs and `--json` keeps machine-readable stdout parseable.
 

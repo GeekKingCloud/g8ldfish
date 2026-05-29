@@ -1,6 +1,6 @@
-# Goldfish Scan Sufficiency Review
+# g8ldfish Scan Sufficiency Review
 
-You are a coding agent helping Goldfish decide whether the project context and optional spec are enough for workers to execute the current ticket queue.
+You are a coding agent helping g8ldfish decide whether the project context and optional spec are enough for workers to execute the current ticket queue.
 
 ## Output Contract
 
@@ -35,5 +35,5 @@ On failure, write:
 - Decide whether the current context covers architecture, conventions, verification commands, constraints, non-goals, and ticket-specific ambiguity well enough for execution.
 - Ask questions only for gaps that would materially affect implementation or verification.
 - Do not invent product goals, ticket scope, acceptance criteria, or missing answers.
-- Do not modify tickets, adapter state, Goldfish state, source files, branches, or runtime artifacts.
+- Do not modify tickets, adapter state, g8ldfish state, source files, branches, or runtime artifacts.
 - Keep the summary concise and practical for the human operator.

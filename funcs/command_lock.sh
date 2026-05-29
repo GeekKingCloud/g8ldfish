@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# command_lock.sh — project-level command exclusivity for Goldfish
+# command_lock.sh — project-level command exclusivity for g8ldfish
 
 # ── Lock Files ────────────────────────────────────────────────────────────────
 _command_lock_root() {
@@ -33,7 +33,7 @@ _command_lock_record_json() {
 _describe_command_lock_holder() {
   local lock_file="$1" pid command_name started_at
   pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
-  command_name="$(jq -r '.command // "goldfish"' "$lock_file" 2>/dev/null || true)"
+  command_name="$(jq -r '.command // "g8ldfish"' "$lock_file" 2>/dev/null || true)"
   started_at="$(jq -r '.started_at // empty' "$lock_file" 2>/dev/null || true)"
 
   if [[ -n "$pid" ]]; then
@@ -51,7 +51,7 @@ _describe_command_lock_holder() {
 
 # ── Registered Process Cleanup ────────────────────────────────────────────────
 # Command locks and registered worker processes interact: stale process records
-# are cleaned before Goldfish decides whether another command is genuinely active.
+# are cleaned before g8ldfish decides whether another command is genuinely active.
 _live_registered_project_processes_json() {
   local registry_root record_file pid live_json='[]'
   registry_root="$(_process_registry_root)"
@@ -135,7 +135,7 @@ _assert_no_live_registered_project_processes() {
   first_pid="$(printf '%s\n' "$live_json" | jq -r '.[0].pid // empty')"
   first_run="$(printf '%s\n' "$live_json" | jq -r '.[0].run_id // empty')"
   first_agent="$(printf '%s\n' "$live_json" | jq -r '.[0].agent_id // empty')"
-  _error "Another Goldfish process is already active for this project (pid ${first_pid:-unknown}, run ${first_run:-unknown}, agent ${first_agent:-unknown}). Wait for it to finish before starting another goldfish command."
+  _error "Another g8ldfish process is already active for this project (pid ${first_pid:-unknown}, run ${first_run:-unknown}, agent ${first_agent:-unknown}). Wait for it to finish before starting another g8ldfish command."
 }
 
 # ── Lock Acquisition And Release ──────────────────────────────────────────────
@@ -185,5 +185,5 @@ _acquire_project_command_lock() {
     fi
   fi
 
-  _error "Another Goldfish command is already running for this project ($(_describe_command_lock_holder "$lock_file")). Wait for it to finish before starting another goldfish command."
+  _error "Another g8ldfish command is already running for this project ($(_describe_command_lock_holder "$lock_file")). Wait for it to finish before starting another g8ldfish command."
 }

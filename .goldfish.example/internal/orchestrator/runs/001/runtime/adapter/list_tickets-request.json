@@ -1,8 +1,0 @@
-{
-  "operation": "list_tickets",
-  "adapter": "atoshell",
-  "project_root": "tests/fixtures/sample_project",
-  "config_root": ".goldfish",
-  "payload": {},
-  "output_file": ".goldfish/internal/orchestrator/runs/001/runtime/adapter/list_tickets-output.json"
-}

@@ -251,10 +251,10 @@ SCRIPT
     cat "$prompt_file"
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"# Goldfish Adapter Operation"* ]]
+  [[ "$output" == *"# g8ldfish Adapter Operation"* ]]
   [[ "$output" == *"## Operation Request JSON"* ]]
   [[ "$output" == *"Do not directly read or mutate adapter-owned state files unless the selected adapter guide explicitly permits that operation."* ]]
-  [[ "$output" == *"Treat Goldfish's canonical ticket and comment schema as the boundary contract."* ]]
+  [[ "$output" == *"Treat g8ldfish's canonical ticket and comment schema as the boundary contract."* ]]
   [[ "$output" == *'`worker_adapter_context`: write `{ "ok": true, "worker_notes": "...", "env": { ... } }`.'* ]]
 }
 
@@ -401,17 +401,48 @@ SCRIPT
   [[ "$output" != *"low-level adapter details"* ]]
 }
 
-@test "_adapter_operation_worker_context_env_lines keeps only valid environment variable keys" {
+@test "_adapter_operation_worker_context_env_lines keeps only valid safe adapter environment variable keys" {
+  run_test_bash '
+    set -euo pipefail
+    ADAPTER=stub
+    source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
+    payload=$(cat <<'"'"'JSON'"'"'
+{"env":{"STUB_GOOD_KEY":"yes","GOOD_KEY":"no","bad-key":"no","2NOPE":"no","STUB_ALSO_OK":"1","ORCHESTRATOR_PROMPT_FILE":"bad","PATH":"bad","BASH_ENV":"bad","GIT_CONFIG_COUNT":"bad","STUB_MULTILINE":"first\nsecond"}}
+JSON
+)
+    _adapter_operation_worker_context_env_lines "$payload"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"STUB_GOOD_KEY=yes"* ]]
+  [[ "$output" == *"STUB_ALSO_OK=1"* ]]
+  [[ "$output" != *"GOOD_KEY=no"* ]]
+  [[ "$output" != *"bad-key"* ]]
+  [[ "$output" != *"2NOPE"* ]]
+  [[ "$output" != *"ORCHESTRATOR_PROMPT_FILE"* ]]
+  [[ "$output" != *"PATH="* ]]
+  [[ "$output" != *"BASH_ENV"* ]]
+  [[ "$output" != *"GIT_CONFIG_COUNT"* ]]
+  [[ "$output" != *"STUB_MULTILINE"* ]]
+}
+
+@test "_adapter_operation_tickets_have_runtime_safe_ids rejects path-unsafe ids" {
   run_test_bash '
     set -euo pipefail
     source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
-    _adapter_operation_worker_context_env_lines '"'"'{"env":{"GOOD_KEY":"yes","bad-key":"no","2NOPE":"no","ALSO_OK":"1"}}'"'"'
+    safe='"'"'[{"id":"ABC-123_ok.4"}]'"'"'
+    unsafe='"'"'[{"id":"../bad"}]'"'"'
+    if _adapter_operation_tickets_have_runtime_safe_ids "$safe"; then
+      printf "safe=yes\n"
+    fi
+    if _adapter_operation_tickets_have_runtime_safe_ids "$unsafe"; then
+      printf "unsafe=yes\n"
+    else
+      printf "unsafe=no\n"
+    fi
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"GOOD_KEY=yes"* ]]
-  [[ "$output" == *"ALSO_OK=1"* ]]
-  [[ "$output" != *"bad-key"* ]]
-  [[ "$output" != *"2NOPE"* ]]
+  [[ "$output" == *"safe=yes"* ]]
+  [[ "$output" == *"unsafe=no"* ]]
 }
 
 @test "_adapter_operation_response_tickets_are_canonical rejects legacy ticket fields" {

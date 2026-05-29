@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# spec.sh — Import the future-state spec pointer for Goldfish
+# spec.sh — Aggregate future-state spec material for g8ldfish
 #
 # Usage:
-#   goldfish spec --from PATH [options] [project-path]
+#   g8ldfish spec --from PATH [--from PATH ...] [options] [project-path]
+#
+# Aliases: case, eval
 #
 # Options:
-#   --from <path>  Import an existing product/spec file
+#   --from <path>  Use a file or folder as future-state source material
 #   --form <path>  Alias for --from
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
-#
-# v1.0.0 note:
-#   This command intentionally only imports an existing spec. Goldfish does not
-#   yet generate or assess future-state specs.
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -23,14 +21,13 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
-spec_source_input=''
+spec_source_inputs=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from|--form)
       [[ $# -ge 2 && "${2:-}" != --* ]] || _error "Missing value for $1"
-      [[ -z "$spec_source_input" ]] || _error 'Only one spec source may be provided.'
-      spec_source_input="$2"
+      spec_source_inputs+=("$2")
       shift 2 ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
@@ -52,8 +49,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$spec_source_input" ]] || _error 'goldfish spec requires --from PATH.'
-[[ -f "$spec_source_input" ]] || _error "Missing spec source: $spec_source_input"
+[[ "${#spec_source_inputs[@]}" -gt 0 ]] || _error 'g8ldfish spec requires --from PATH.'
 
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
@@ -62,10 +58,146 @@ _acquire_project_command_lock spec
 _load_config
 
 spec_target="$(_shared_spec_file)"
-temp_target_file="${spec_target}.tmp.$$"
+spec_dir="$(_shared_spec_dir)"
+spec_references_dir="$(_shared_spec_references_dir)"
+spec_references_index_file="$(_shared_spec_references_index_file)"
+spec_sources_json='[]'
+spec_reference_sources_json='[]'
+spec_summary=''
+spec_report_dir=''
 
-cp "$spec_source_input" "$temp_target_file"
-mv "$temp_target_file" "$spec_target"
+_require_readable_spec_source() {
+  local path="$1"
+  [[ -f "$path" || -d "$path" ]] || _error "Missing spec source: $path"
+}
+
+_absolute_source_path() {
+  local path="$1" dir
+  if [[ -d "$path" ]]; then
+    (cd "$path" && pwd -P)
+  else
+    dir="$(cd "$(dirname "$path")" && pwd -P)"
+    printf '%s/%s\n' "$dir" "$(basename "$path")"
+  fi
+}
+
+_json_array_from_lines() {
+  jq -Rcs 'split("\n") | map(select(length > 0))'
+}
+
+_spec_next_report_dir() {
+  local root next_id
+  root="$ORCHESTRATOR_ROOT/spec_reports"
+  mkdir -p "$root"
+  next_id="$(
+    find "$root" -maxdepth 1 -mindepth 1 -type d -name '[0-9][0-9][0-9]' 2>/dev/null \
+      | sed 's#.*/##' \
+      | sort -n \
+      | tail -n 1
+  )"
+  if [[ -z "$next_id" ]]; then
+    next_id='001'
+  else
+    next_id="$(printf '%03d' "$((10#$next_id + 1))")"
+  fi
+  printf '%s/%s\n' "$root" "$next_id"
+}
+
+_spec_output_json() {
+  local output_file="$1"
+  if [[ ! -s "$output_file" ]]; then
+    jq -nc '{ok:false,error:"Spec aggregation did not write output JSON."}'
+    return 0
+  fi
+  if ! jq -e '
+    type == "object"
+    and ((.ok // false) | type == "boolean")
+    and (
+      (.ok == false and ((.error // "") | type == "string"))
+      or
+      (.ok == true
+       and ((.spec // "") | type == "string")
+       and ((.spec // "") | length > 0)
+       and ((.summary // "") | type == "string")
+       and (((.references // []) | type) == "array"))
+    )
+  ' "$output_file" > /dev/null 2>&1; then
+    jq -nc '{ok:false,error:"Spec aggregation wrote invalid output JSON."}'
+    return 0
+  fi
+  jq -c '.' "$output_file"
+}
+
+_run_spec_aggregation() {
+  local report_dir request_file output_file prompt_file log_file output_json temp_target_file source source_abs source_lines reference_source_lines
+  source_lines=''
+  reference_source_lines=''
+  for source in "${spec_source_inputs[@]}"; do
+    _require_readable_spec_source "$source"
+    source_abs="$(_absolute_source_path "$source")"
+    source_lines+="${source_abs}"$'\n'
+    reference_source_lines+="${source_abs}"$'\n'
+    reference_source_lines+="${source}"$'\n'
+  done
+  spec_sources_json="$(printf '%s' "$source_lines" | _json_array_from_lines)"
+  spec_reference_sources_json="$(printf '%s' "$reference_source_lines" | _json_array_from_lines)"
+
+  report_dir="$(_spec_next_report_dir)"
+  mkdir -p "$report_dir"
+  request_file="$report_dir/request.json"
+  output_file="$report_dir/output.json"
+  prompt_file="$report_dir/prompt.md"
+  log_file="$report_dir/agent.log"
+  spec_report_dir="$report_dir"
+
+  jq -n \
+    --arg project_root "$PROJECT_ROOT" \
+    --arg config_root "$CONFIG_ROOT" \
+    --arg spec_file "$spec_target" \
+    --arg spec_dir "$spec_dir" \
+    --arg reference_dir "$spec_references_dir" \
+    --arg reference_index_file "$spec_references_index_file" \
+    --argjson source_paths "$spec_sources_json" \
+    '{
+      task: "spec_source",
+      project_root: $project_root,
+      config_root: $config_root,
+      source_paths: $source_paths,
+      existing_spec_file: $spec_file,
+      spec_file: $spec_file,
+      spec_dir: $spec_dir,
+      reference_dir: $reference_dir,
+      reference_index_file: $reference_index_file,
+      output_contract: {
+        ok: "boolean",
+        spec: "markdown string when ok is true",
+        summary: "string when ok is true",
+        references: "optional array of source material to preserve by path/url",
+        error: "string when ok is false"
+      }
+    }' > "$request_file"
+
+  if ! _agent_task_run 'spec' 'prompts/tasks/SPEC.md' "$request_file" "$output_file" "$prompt_file" "$log_file" "$PROJECT_ROOT" "${SYNTHESIS_TIMEOUT:-300}"; then
+    output_json="$(_spec_output_json "$output_file")"
+    printf '%s\n' "$output_json" > "$output_file"
+    _error "Spec aggregation coding-agent task failed. See $log_file"
+  fi
+
+  output_json="$(_spec_output_json "$output_file")"
+  printf '%s\n' "$output_json" > "$output_file"
+  if [[ "$(printf '%s\n' "$output_json" | jq -r '.ok')" != 'true' ]]; then
+    _error "Spec aggregation failed: $(printf '%s\n' "$output_json" | jq -r '.error')"
+  fi
+
+  mkdir -p "$spec_dir" "$spec_references_dir"
+  temp_target_file="${spec_target}.tmp.$$"
+  printf '%s\n' "$output_json" | jq -r '.spec' > "$temp_target_file"
+  mv "$temp_target_file" "$spec_target"
+  _merge_reference_index_from_output "$output_json" "$spec_references_index_file" "$spec_references_dir" "$spec_reference_sources_json"
+  spec_summary="$(printf '%s\n' "$output_json" | jq -r '.summary')"
+}
+
+_run_spec_aggregation
 
 # ── Emit result ───────────────────────────────────────────────────────────────
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
@@ -73,20 +205,33 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
     --arg project_root "$PROJECT_ROOT" \
     --arg config_root "$CONFIG_ROOT" \
     --arg spec_file "$spec_target" \
-    --arg spec_source "$spec_source_input" \
+    --arg spec_dir "$spec_dir" \
+    --arg reference_dir "$spec_references_dir" \
+    --arg reference_index_file "$spec_references_index_file" \
+    --arg spec_report_dir "$spec_report_dir" \
+    --arg summary "$spec_summary" \
+    --argjson spec_sources "$spec_sources_json" \
     '{
       ok: true,
       project_root: $project_root,
       config_root: $config_root,
       spec_file: $spec_file,
-      spec_source: $spec_source,
-      status: "imported",
-      v1_status: "import_only"
+      spec_dir: $spec_dir,
+      spec_sources: $spec_sources,
+      spec_source: ($spec_sources[0] // null),
+      reference_dir: $reference_dir,
+      reference_index_file: $reference_index_file,
+      report_dir: $spec_report_dir,
+      summary: $summary,
+      status: "aggregated"
     }'
 else
-  print_banner 'Goldfish spec'
+  print_banner 'g8ldfish spec'
   print_field 'Project root' "$PROJECT_ROOT"
   print_field 'Spec file' "$spec_target"
-  print_field 'Updated spec' "$spec_source_input"
-  print_field 'v1.0.0 status' 'import only'
+  print_field 'Spec folder' "$spec_dir"
+  print_field 'References' "$spec_references_dir"
+  print_field 'Report' "$spec_report_dir"
+  print_field 'Sources' "$(printf '%s\n' "$spec_sources_json" | jq -r 'join(", ")')"
+  [[ -z "$spec_summary" ]] || print_field 'Summary' "$spec_summary"
 fi

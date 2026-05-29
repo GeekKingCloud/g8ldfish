@@ -19,7 +19,7 @@ setup() {
     if find . \
       \( -path "./adapters/ticket_managers/*" \
         -o -path "./adapters/coding_agents/*" \
-        -o -path "./.goldfish.example/*" \
+        -o -path "./.g8ldfish.example/*" \
         -o -path "./.github/*" \
         -o -path "./tests/*" \
         -o -path "./.git/*" \) -prune \

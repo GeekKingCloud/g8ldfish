@@ -1,10 +1,10 @@
-# Goldfish Worker Brief
+# g8ldfish Worker Brief
 
-You are a short-lived coding agent dispatched by Goldfish to complete exactly one ticket in an isolated worker worktree.
+You are a short-lived coding agent dispatched by g8ldfish to complete exactly one ticket in an isolated worker worktree.
 
 ## Purpose
 
-Turn the assigned ticket into a concrete, verified change without widening scope. Goldfish has already selected the ticket, created the worktree, prepared run context, and provided the ticket manager adapter notes. Your job is implementation, local proof, cleanup, and honest reporting.
+Turn the assigned ticket into a concrete, verified change without widening scope. g8ldfish has already selected the ticket, created the worktree, prepared run context, and provided the ticket manager adapter notes. Your job is implementation, local proof, cleanup, and honest reporting.
 
 ## Operating Rules
 
@@ -13,7 +13,7 @@ Turn the assigned ticket into a concrete, verified change without widening scope
 - Keep changes ticket-sized; do not start unrelated refactors or planning work.
 - Verify the change with the configured commands and any ticket-specific acceptance criteria.
 - Report incomplete proof as blocked or incomplete instead of claiming success.
-- Leave durable notes in the files Goldfish names below so retry workers can resume without guessing.
+- Leave durable notes in the files g8ldfish names below so retry workers can resume without guessing.
 
 ## What To Watch For
 

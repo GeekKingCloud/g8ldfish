@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# retry.sh — Prepare and rerun a failed Goldfish run or selected tickets
+# retry.sh — Prepare and rerun a failed g8ldfish run or selected tickets
 #
 # Usage:
-#   goldfish retry [latest|RUN_ID] [options]
+#   g8ldfish retry [latest|RUN_ID] [options]
+#
+# Aliases: loop, stim
 #
 # Options:
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
 #   --backlog           Move all Backlog tickets back to Ready
 #   --leave             Leave Backlog tickets alone
-#   --reset             Stop registered live work, archive all run folders/worktrees, and remove unused Goldfish branches
+#   --reset             Stop registered live work, archive all run folders/worktrees, and remove unused g8ldfish branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
 #   --dangerous         Auto-accept worker actions for the launched run
@@ -77,14 +79,14 @@ while [[ $# -gt 0 ]]; do
       exit 0 ;;
     *)
       if [[ -n "$run_requested" && "$run_requested" != 'latest' ]]; then
-        _error "Only one run id may be provided. Use: goldfish retry [latest|RUN_ID]."
+        _error "Only one run id may be provided. Use: g8ldfish retry [latest|RUN_ID]."
       fi
       case "$1" in
         latest)
           run_requested='latest'
           ;;
         ''|*[!0-9]*)
-          _error "Unknown run id: $1. Use 'goldfish retry', 'goldfish retry latest', or 'goldfish retry RUN_ID'."
+          _error "Unknown run id: $1. Use 'g8ldfish retry', 'g8ldfish retry latest', or 'g8ldfish retry RUN_ID'."
           ;;
         *)
           run_requested="$(printf '%03d\n' "$((10#$1))")"
@@ -98,7 +100,7 @@ if [[ "$retry_backlog_all_seen" == 'true' && "$retry_leave_seen" == 'true' ]]; t
   _error 'Cannot combine --backlog and --leave.'
 fi
 if [[ "$retry_backlog_mode" == 'leave' && -n "$retry_tickets_csv" ]]; then
-  _error 'Cannot use --leave with --tickets. If Goldfish leaves the tickets in Backlog, they cannot be worked on.'
+  _error 'Cannot use --leave with --tickets. If g8ldfish leaves the tickets in Backlog, they cannot be worked on.'
 fi
 
 if [[ -n "$max_parallel" ]]; then
@@ -128,11 +130,11 @@ RETRY_SCALE="$retry_scale"
 export RUN_REQUESTED RETRY_TICKETS_CSV RETRY_BACKLOG_MODE RETRY_RESET RETRY_SCALE
 
 # Reset can stop process trees and remove unused worker branches, so it requires
-# explicit danger acknowledgement when Goldfish cannot ask interactively.
+# explicit danger acknowledgement when g8ldfish cannot ask interactively.
 
 if [[ "$retry_reset" == 'true' && "$dangerous_mode" != 'true' ]]; then
   if _clean_prompt_allowed; then
-    _clean_prompt_yes_no "Reset Goldfish run history for $PROJECT_ROOT and remove unused Goldfish branches?" 'n' || _error 'Reset cancelled.'
+    _clean_prompt_yes_no "Reset g8ldfish run history for $PROJECT_ROOT and remove unused g8ldfish branches?" 'n' || _error 'Reset cancelled.'
   else
     _error 'retry --reset requires --dangerous in non-interactive mode.'
   fi

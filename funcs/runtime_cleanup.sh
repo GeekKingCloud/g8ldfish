@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# runtime_cleanup.sh — scoped Goldfish runtime process cleanup helpers
+# runtime_cleanup.sh — scoped g8ldfish runtime process cleanup helpers
 
 # ── Runtime Scope Roots ───────────────────────────────────────────────────────
 _runtime_lock_root() {
@@ -8,7 +8,7 @@ _runtime_lock_root() {
 
 # ── Host And Path Matching ────────────────────────────────────────────────────
 # Cancellation and startup cleanup must be project-scoped. These helpers match
-# only command lines that mention this project's Goldfish runtime, runs, or worktrees.
+# only command lines that mention this project's g8ldfish runtime, runs, or worktrees.
 _orchestration_host_os_family() {
   local uname_s
   uname_s="$(uname -s 2>/dev/null || true)"
@@ -36,9 +36,25 @@ _path_for_windows_process_match() {
   fi
 }
 
+_runtime_cleanup_path_match() {
+  local command_line="$1" path="$2" rest after
+  [[ -n "$path" ]] || return 1
+  rest="$command_line"
+  while [[ "$rest" == *"$path"* ]]; do
+    rest="${rest#*"$path"}"
+    after="${rest:0:1}"
+    case "$after" in
+      ''|[[:space:]]|/|\\|\"|\'|\)|\(|\]|\[|';'|',')
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 _runtime_cleanup_posix_path_match() {
   local command_line="$1" path="$2"
-  [[ -n "$path" && "$command_line" == *"$path"* ]]
+  _runtime_cleanup_path_match "$command_line" "$path"
 }
 
 _runtime_cleanup_windows_path_match() {
@@ -46,7 +62,9 @@ _runtime_cleanup_windows_path_match() {
   [[ -n "$path" ]] || return 1
   windows_path="$(_path_for_windows_process_match "$path")"
   mixed_path="${windows_path//\\//}"
-  [[ "$command_line" == *"$windows_path"* || "$command_line" == *"$mixed_path"* || "$command_line" == *"$path"* ]]
+  _runtime_cleanup_path_match "$command_line" "$windows_path" \
+    || _runtime_cleanup_path_match "$command_line" "$mixed_path" \
+    || _runtime_cleanup_path_match "$command_line" "$path"
 }
 
 _runtime_cleanup_scope_reason() {
@@ -248,7 +266,17 @@ if (-not [string]::IsNullOrWhiteSpace($RunIdsCsv)) { $runIds = $RunIdsCsv.Split(
 $items = @()
 function Test-AnyNeedle([string]$CommandLine, [string[]]$Needles) {
   foreach ($needle in $Needles) {
-    if (-not [string]::IsNullOrWhiteSpace($needle) -and $CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    if ([string]::IsNullOrWhiteSpace($needle)) { continue }
+    $start = 0
+    while ($true) {
+      $idx = $CommandLine.IndexOf($needle, $start, [StringComparison]::OrdinalIgnoreCase)
+      if ($idx -lt 0) { break }
+      $afterIndex = $idx + $needle.Length
+      if ($afterIndex -ge $CommandLine.Length) { return $true }
+      $after = $CommandLine.Substring($afterIndex, 1)
+      if ($after -eq [string][char]34 -or $after -eq [string][char]39 -or $after -match "^[\s/\\;,\)\(\]\[]$") { return $true }
+      $start = $idx + 1
+    }
   }
   return $false
 }

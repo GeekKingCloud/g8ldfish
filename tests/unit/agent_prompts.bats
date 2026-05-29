@@ -15,11 +15,36 @@ setup() {
 Prompt fixture project context.
 EOF
 
-  cat > "$CONFIG_ROOT/spec.md" <<'EOF'
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
 # Product Spec
 
 Prompt fixture product spec.
 EOF
+  cat > "$CONFIG_ROOT/spec/references.json" <<'JSON'
+[
+  {
+    "label": "Checkout concept",
+    "kind": "image",
+    "summary": "Shows the expected checkout layout.",
+    "source_path": "/tmp/checkout.png",
+    "copied_path": "/tmp/project/.g8ldfish/spec/references/checkout.png",
+    "disciplines": ["Core"]
+  }
+]
+JSON
+  cat > "$CONFIG_ROOT/project-context/references.json" <<'JSON'
+[
+  {
+    "label": "Current architecture diagram",
+    "kind": "diagram",
+    "summary": "Shows the current service boundaries.",
+    "source_path": "/tmp/current-architecture.png",
+    "copied_path": "/tmp/project/.g8ldfish/project-context/references/current-architecture.png",
+    "tags": ["architecture"]
+  }
+]
+JSON
 
   mkdir -p "$WORKER_ROOT/research"
   cat > "$WORKER_ROOT/research/summary.md" <<'EOF'
@@ -73,22 +98,6 @@ EOF
       "created_at": "2026-04-22T12:00:00Z"
     }
   ]
-}
-JSON
-
-  cat > "$TEST_ROOT/review-ticket.json" <<'JSON'
-{
-  "id": "977",
-  "title": "Review PR #12 comment #77",
-  "description": "## Review Feedback\n\n- PR: #12\n- Comment ID: 77\n\n## Comment\n\nPlease rename the helper.",
-  "status": "Ready",
-  "type": "Review",
-  "priority": "P1",
-  "size": "S",
-  "disciplines": ["review"],
-  "accountable": [],
-  "dependencies": [],
-  "comments": []
 }
 JSON
 
@@ -156,38 +165,22 @@ run_prompt_helper() {
   [[ "$output" == *"Android user home: \`$RUN_DIR/tmp/99/android-home\`"* ]]
   [[ "$output" == *"Runtime lock directory: \`$ORCHESTRATOR_ROOT/runtime/locks\`"* ]]
   [[ "$output" == *"Use \`$RUN_DIR/tmp/99\` for disposable proof copies, generated caches, tool homes, logs, screenshots, and other throwaway verification artifacts."* ]]
-  [[ "$output" == *"Goldfish has already set \`GRADLE_USER_HOME\` and \`ANDROID_USER_HOME\` to project-scoped directories under that temp/proof root; preserve those values for Android or Gradle commands."* ]]
-  [[ "$output" == *"Goldfish schedules at most one target-runtime/proof ticket per batch."* ]]
+  [[ "$output" == *"g8ldfish has already set \`GRADLE_USER_HOME\` and \`ANDROID_USER_HOME\` to project-scoped directories under that temp/proof root; preserve those values for Android or Gradle commands."* ]]
+  [[ "$output" == *"g8ldfish schedules at most one target-runtime/proof ticket per batch."* ]]
   [[ "$output" == *"Do not create filesystem-root scratch paths such as \`C:\\ss...\`, \`/ss...\`, or drive-root Gradle/Android homes."* ]]
   [[ "$output" == *"treat those paths as stale examples and translate the workflow into the temp/proof root above."* ]]
   [[ "$output" == *"### Runtime Adapter Notes"* ]]
   [[ "$output" == *"Adapter runtime notes for prompt coverage."* ]]
+  [[ "$output" == *"## Product Spec References"* ]]
+  [[ "$output" == *"Shows the expected checkout layout."* ]]
+  [[ "$output" == *'Copied path: `/tmp/project/.g8ldfish/spec/references/checkout.png`'* ]]
+  [[ "$output" == *"## Project Context References"* ]]
+  [[ "$output" == *"Shows the current service boundaries."* ]]
+  [[ "$output" != *"binary png bytes"* ]]
   [[ "$output" == *"$WORKER_ROOT/lessons_learned.md"* ]]
   [[ "$output" == *"### Project Adapter Override Keys"* ]]
   [[ "$output" == *"STUB_TOKEN=<redacted>"* ]]
   [[ "$output" != *"prompt-secret"* ]]
-  [[ "$output" != *"# Goldfish Pull Request Review Brief"* ]]
-  [[ "$output" == *'[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"..."}'* ]]
-}
-
-@test "_write_worker_prompt appends review instructions only for review tickets" {
-  run_prompt_helper '
-    _write_worker_prompt "$TEST_ROOT/review-ticket.json" "$TEST_ROOT/review.prompt.md" "$TEST_ROOT/agent-changelog.md" "$TEST_ROOT/agent-lessons.md" "$TEST_ROOT/completion-report.json" 1 fresh "" implement
-    cat "$TEST_ROOT/review.prompt.md"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"# Goldfish Pull Request Review Brief"* ]]
-  [[ "$output" == *"not a normal backlog ticket"* ]]
-  [[ "$output" == *"Make the narrowest coherent change set that satisfies those actionable review concerns."* ]]
-  [[ "$output" == *"## Project Context"* ]]
-  [[ "$output" == *"Prompt fixture project context."* ]]
-  [[ "$output" == *"## Project Context Metadata"* ]]
-  [[ "$output" == *'"classification": "existing prototype"'* ]]
-  [[ "$output" == *"## Product Spec"* ]]
-  [[ "$output" == *"Prompt fixture product spec."* ]]
-  [[ "$output" == *"### Runtime Adapter Notes"* ]]
-  [[ "$output" == *"Adapter runtime notes for prompt coverage."* ]]
-  [[ "$output" == *"# Completion Report Contract"* ]]
   [[ "$output" == *'[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"..."}'* ]]
 }
 

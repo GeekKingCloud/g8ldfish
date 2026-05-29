@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prints.sh — display helpers for Goldfish command scripts
+# prints.sh — display helpers for g8ldfish command scripts
 #
 # Sourced automatically by helpers.sh — do not source directly.
 

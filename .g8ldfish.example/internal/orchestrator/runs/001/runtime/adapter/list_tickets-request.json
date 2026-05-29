@@ -1,0 +1,8 @@
+{
+  "operation": "list_tickets",
+  "adapter": "atoshell",
+  "project_root": "tests/fixtures/sample_project",
+  "config_root": ".g8ldfish",
+  "payload": {},
+  "output_file": ".g8ldfish/internal/orchestrator/runs/001/runtime/adapter/list_tickets-output.json"
+}

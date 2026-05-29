@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# summary.sh — run-summary helpers for Goldfish orchestration
+# summary.sh — run-summary helpers for g8ldfish orchestration
 #
 # Run metadata, summary, final goal checks, and ready-ticket selection helpers.
 # Per-ticket success is not enough for a PR-ready run; this module also records
@@ -181,7 +181,7 @@ _default_run_spec_reevaluation_json() {
   _default_spec_reevaluation_json \
     'not_run' \
     'Spec reevaluation only runs after the backlog has been rolled up onto the integration branch.' \
-    'This run is not PR-ready yet, so Goldfish did not generate a final spec verdict.'
+    'This run is not PR-ready yet, so g8ldfish did not generate a final spec verdict.'
 }
 
 _ensure_run_integration_worktree() {
@@ -237,7 +237,7 @@ _write_pr_message_artifact() {
         printf -- '- Reason: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.reason')"
       fi
       if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id // empty')" != '' ]]; then
-        printf -- '- Child Goldfish run: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id')"
+        printf -- '- Child g8ldfish run: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id')"
       fi
     fi
     if [[ -s "$(_shared_changelog_file)" ]]; then

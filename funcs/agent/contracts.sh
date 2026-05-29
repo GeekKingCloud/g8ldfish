@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# contracts.sh — worker report and contract helpers for Goldfish agents
+# contracts.sh — worker report and contract helpers for g8ldfish agents
 
 # Ticket contract parsing and completion/report gate helpers.
 
@@ -95,7 +95,7 @@ _ticket_requires_verification_contract() {
   fi
 
   combined_text="$(jq -r '(.title // "") + "\n" + (.description // "")' "$ticket_file")"
-  printf '%s\n' "$combined_text" | grep -Eqi '(target[- ]runtime proof|host[- ]runtime proof|goldfish host runtime|real (windows|macos|linux|browser|device) runtime)'
+  printf '%s\n' "$combined_text" | grep -Eqi '(target[- ]runtime proof|host[- ]runtime proof|g8ldfish host runtime|real (windows|macos|linux|browser|device) runtime)'
 }
 
 _ticket_inferred_target_runtime() {
@@ -911,14 +911,14 @@ _completion_contract_gate_json() {
       permission_required)
         status='blocked'
         reason='capability_request_pending'
-        summary='The worker needs command permission from Goldfish before it can continue.'
+        summary='The worker needs command permission from g8ldfish before it can continue.'
         recommended_next_step='await_approval'
         proof_status='blocked'
         ;;
       bootstrap_required)
         status='blocked'
         reason='capability_request_pending'
-        summary='The worker needs Goldfish bootstrap help before it can continue.'
+        summary='The worker needs g8ldfish bootstrap help before it can continue.'
         recommended_next_step='await_bootstrap'
         proof_status='blocked'
         ;;

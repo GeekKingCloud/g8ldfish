@@ -1,10 +1,10 @@
-# Goldfish Development Style Guide
+# g8ldfish Development Style Guide
 
-This guide is for contributors working on Goldfish itself. `README.md` is the user contract. `AGENTS.md` is the agent-facing contract.
+This guide is for contributors working on g8ldfish itself. `README.md` is the user contract. `AGENTS.md` is the agent-facing contract.
 
 ## Architecture
 
-- `goldfish.sh` is the primary CLI dispatcher.
+- `g8ldfish.sh` is the primary CLI dispatcher.
 - Each user-facing command lives in its own `*.sh` script.
 - Shared bootstrap helpers live in `funcs/helpers.sh`.
 - Config loading lives in `funcs/config.sh`.
@@ -13,30 +13,33 @@ This guide is for contributors working on Goldfish itself. `README.md` is the us
 - Ticket and ordering helpers live in `funcs/tickets.sh`.
 - Worker prompts, contracts, and launch flow live in `funcs/agent/*.sh`.
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.
+- `scan` and `spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, migration, and reference copying; the agent owns aggregation and summaries.
 - Worktree and branch operations live in `funcs/git.sh`.
 - Scheduling and orchestration state live in `funcs/orchestration/*.sh`.
 - Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate queue/reset prep there instead of duplicating it.
-- Recovery and review flows live in `funcs/recovery.sh` and `funcs/review_dispatch.sh`.
+- Recovery flows live in `funcs/recovery.sh`.
 
 ## Source of truth
 
-- The shipped CLI in `goldfish.sh` is the public contract.
-- Keep command names, options, and examples in sync across:
-  - `goldfish.sh`
+- The shipped CLI in `g8ldfish.sh` is the public contract.
+- Keep command names, aliases, options, and examples in sync across:
+  - `g8ldfish.sh`
+  - `bin/g8ldfish`
   - `bin/goldfish`
   - command file headers
   - `README.md`
   - `AGENTS.md`
 - Do not document removed features as if they still exist.
+- Keep `.g8ldfish/project-context/analysis.md`, `.g8ldfish/project-context/references.json`, `.g8ldfish/spec/spec.md`, and `.g8ldfish/spec/references.json` as the documented context layout.
 
 ## Isolation rules
 
-- Goldfish core must not reference sibling tool runtime files or project-specific state directories.
-- Goldfish core must not hardcode adapter-specific ticket or coding-agent logic. Adapter knowledge belongs under the appropriate adapter namespace.
-- Goldfish core consumes the canonical ticket and comment schema. Do not invent adapter-specific schemas in core code.
-- Do not reintroduce cross-OS or cross-host bridge helpers. Goldfish and the project it operates on must live on the same machine and OS.
-- Use `orchestrator` and `worker` in core Goldfish code.
-- Core Goldfish shell code requires Bash 4.3 or newer and must stay portable across normal modern Bash environments. Do not introduce `timeout`, `gtimeout`, `setsid`, `find -printf`, or Python bootstrap assumptions when a Bash-native implementation will do.
+- g8ldfish core must not reference sibling tool runtime files or project-specific state directories.
+- g8ldfish core must not hardcode adapter-specific ticket or coding-agent logic. Adapter knowledge belongs under the appropriate adapter namespace.
+- g8ldfish core consumes the canonical ticket and comment schema. Do not invent adapter-specific schemas in core code.
+- Do not reintroduce cross-OS or cross-host bridge helpers. g8ldfish and the project it operates on must live on the same machine and OS.
+- Use `orchestrator` and `worker` in core g8ldfish code.
+- Core g8ldfish shell code requires Bash 4.3 or newer and must stay portable across normal modern Bash environments. Do not introduce `timeout`, `gtimeout`, `setsid`, `find -printf`, or Python bootstrap assumptions when a Bash-native implementation will do.
 - Do not hardcode absolute machine paths, usernames, WSL bridge paths, or repo-external temp locations into runtime code or permanent tests.
 - Keep bootstrap and update flows lightweight. Do not make normal orchestration commands depend on extra tooling implicitly.
 
@@ -75,24 +78,33 @@ This guide is for contributors working on Goldfish itself. `README.md` is the us
 ### Variable naming
 
 - Constants may use uppercase names. Runtime control flags parsed from CLI options should use local `snake_case` variables where possible.
-- If script-level plumbing must be exported between Goldfish modules, set it explicitly from parsed CLI state in the same command path, and name it so it cannot be mistaken for a supported config key or ambient global knob.
+- If script-level plumbing must be exported between g8ldfish modules, set it explicitly from parsed CLI state in the same command path, and name it so it cannot be mistaken for a supported config key or ambient global knob.
 - Do not let pre-existing environment variables change command behavior unless they are documented public config or standard OS runtime inputs.
 
 Example — simple two-column list:
 
 ```text
-#   init       — Set up .goldfish/ runtime state for a project
+#   init       — Set up .g8ldfish/ runtime state for a project
 #   run        — Orchestrate ready tickets with short-lived workers
-#   uninstall  — Remove a local Goldfish install
+#   uninstall  — Remove a local g8ldfish install
+```
+
+Example — multi-column alias list:
+
+```text
+#   install                             — Install g8ldfish locally
+#   init       | spawn     | boot       — Set up .g8ldfish runtime state for a project
+#   run        | swim      | execute    — Orchestrate ready tickets with short-lived workers
+#   uninstall  | flush     | purge      — Remove a local g8ldfish install
 ```
 
 Example — aligned `case` block:
 
 ```bash
 case "$choice" in
-  1|init)       CMD="init"       ;;
-  2|run)        CMD="run"        ;;
-  6|uninstall)  CMD="uninstall"  ;;
+  1|init|spawn|boot)         CMD="init"       ;;
+  4|run|swim|execute)        CMD="run"        ;;
+  10|uninstall|flush|purge)  CMD="uninstall"  ;;
 esac
 ```
 
@@ -129,7 +141,7 @@ done
 - Add regression tests for each public flag and orchestration rule.
 - Prefer offline fixtures and stub worker commands.
 - Keep test setup in `tests/helpers/setup.bash`.
-- Keep prompt and adapter fixtures where their scope lives. Runtime prompt assets used by Goldfish belong in `prompts/`; prompts created only for tests belong under `tests/`.
+- Keep prompt and adapter fixtures where their scope lives. Runtime prompt assets used by g8ldfish belong in `prompts/`; prompts created only for tests belong under `tests/`.
 - If every coding-agent adapter test uses the same test prompt, keep one shared fixture under `tests/unit/adapters/coding_agents/`. If a prompt is specific to one adapter, keep it in that adapter's own test folder.
 - Adapter-specific executable test doubles belong in the specific adapter test folder they support. Extensionless files are acceptable when the fixture intentionally mimics an installed command name.
 - Permanent tests should reflect the current product contract; remove temporary debugging tests and traces once the underlying change is verified.
@@ -138,8 +150,8 @@ done
 
 ## Current direction
 
-- Goldfish is the execution layer.
-- Planning and queue generation happen outside Goldfish.
+- g8ldfish is the execution layer.
+- Planning and queue generation happen outside g8ldfish.
 - Ticket persistence belongs behind adapter skills.
 - Queue and backlog behavior should align with the canonical ticket schema.
 - Avoid rebuilding the old monolith or reintroducing cross-tool coupling through convenience shortcuts.
@@ -147,7 +159,7 @@ done
 ## Documentation
 
 - `README.md` is for users of the shipped CLI.
-- `AGENTS.md` is for agents operating Goldfish through the shipped CLI and adapter contract.
+- `AGENTS.md` is for agents operating g8ldfish through the shipped CLI and adapter contract.
 - `STYLE.md` is for contributors to the repo.
 - `CHANGELOG.md` records user-visible behavior changes, installer/update expectations, and portability-impacting changes.
 - Keep command examples, menu renderings, and summary output visually consistent with the real CLI.

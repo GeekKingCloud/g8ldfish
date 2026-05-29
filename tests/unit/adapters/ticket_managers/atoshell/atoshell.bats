@@ -41,7 +41,7 @@ run_adapter_operation() {
 }
 
 clean_output() {
-  printf "%s\n" "$output" | sed '/^jq: parse error:/d; /^\[goldfish\]/d'
+  printf "%s\n" "$output" | sed '/^jq: parse error:/d; /^\[g8ldfish\]/d'
 }
 
 @test "atoshell adapter: loads canonical tickets from queue, backlog, and done state" {
@@ -86,7 +86,7 @@ clean_output() {
   [[ "$output" == *"local atoshell CLI"* ]]
 }
 
-@test "atoshell adapter: preserves canonical schema when Goldfish mutates ticket state" {
+@test "atoshell adapter: preserves canonical schema when g8ldfish mutates ticket state" {
   seed_canonical_atoshell_state
 
   run_adapter_operation '_adapter_operation_set_ticket_status "12" "Ready"; _adapter_operation_set_ticket_size "12" "XL"; _adapter_operation_post_ticket_comment "12" "Adapter suite note."; _adapter_operation_load_all_tickets'

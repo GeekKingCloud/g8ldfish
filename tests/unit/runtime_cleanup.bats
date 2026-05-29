@@ -51,7 +51,7 @@ run_runtime_cleanup_helper() {
   [ "$(printf "%s\n" "$output" | jq -s -r '.[1].run_id')" = "null" ]
 }
 
-@test "runtime cleanup ignores global process names without Goldfish runtime paths" {
+@test "runtime cleanup ignores global process names without g8ldfish runtime paths" {
   run_runtime_cleanup_helper '
     _runtime_cleanup_process_line_match_json "444 /usr/bin/node unrelated.js"
   '
@@ -60,12 +60,23 @@ run_runtime_cleanup_helper() {
   [ "$output" = "" ]
 }
 
-@test "runtime cleanup ignores Goldfish paths without known runtime process families" {
+@test "runtime cleanup ignores g8ldfish paths without known runtime process families" {
   run_runtime_cleanup_helper '
     _runtime_cleanup_process_line_match_json "555 $ORCHESTRATOR_ROOT/runs/004/summary.json"
   '
 
   [ "$status" -ne 0 ]
+  [ "$output" = "" ]
+}
+
+@test "runtime cleanup ignores sibling paths that only share a runtime prefix" {
+  run_runtime_cleanup_helper '
+    if _runtime_cleanup_process_line_match_json "556 $ORCHESTRATOR_ROOT/runs-old/004/tmp/node server.js"; then exit 1; fi
+    if _runtime_cleanup_process_line_match_json "557 $ORCHESTRATOR_ROOT/worktrees-old/004/app/node server.js"; then exit 1; fi
+    if _runtime_cleanup_process_line_match_json "558 $ORCHESTRATOR_ROOT/runtime-old/locks/bash worker.sh"; then exit 1; fi
+  '
+
+  [ "$status" -eq 0 ]
   [ "$output" = "" ]
 }
 

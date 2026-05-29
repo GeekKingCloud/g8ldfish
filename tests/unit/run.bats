@@ -240,10 +240,10 @@ SCRIPT
   [ ! -e "$AGENT_TEMP_ROOT/001-2_CHANGELOG.md" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-1_CHANGELOG.md" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-2_LESSONS_LEARNED.md" ]
-  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/goldfish
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
-  [ "$(git -C "$PROJECT_ROOT" log --format=%s main..goldfish | grep -c '^worker: #')" -eq 2 ]
+  [ "$(git -C "$PROJECT_ROOT" log --format=%s main..g8ldfish | grep -c '^worker: #')" -eq 2 ]
 }
 
 @test "run scheduler serializes target-runtime proof tickets while preserving other parallel work" {
@@ -457,7 +457,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.tickets["2"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
   [[ "$(adapter_ticket_comments_text 2)" == *"Retrying once from the updated integration branch."* ]]
-  [ "$(git -C "$PROJECT_ROOT" show goldfish:shared.txt)" = $'ticket1\nticket2' ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:shared.txt)" = $'ticket1\nticket2' ]
 }
 
 @test "run scheduler logs when target-runtime proof tickets defer parallel slots" {
@@ -516,7 +516,7 @@ SCRIPT
   grep -q "runs" "$TEST_ROOT/powershell-cleanup-args.log"
 }
 
-@test "run startup safe cleanup clears stale Goldfish runtime records before scheduling" {
+@test "run startup safe cleanup clears stale g8ldfish runtime records before scheduling" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
@@ -612,7 +612,8 @@ SCRIPT
 }
 
 @test "run includes shared spec context in worker prompts" {
-  cat > "$CONFIG_ROOT/spec.md" <<'EOF'
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
 # Product Spec
 
 - Deliver a local-first desktop proof of concept.
@@ -905,7 +906,8 @@ SCRIPT
 }
 
 @test "run reevaluates the rolled-up branch against the shared spec and writes a PR draft" {
-  cat > "$CONFIG_ROOT/spec.md" <<'EOF'
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
 # Product Spec
 
 - Deliver the final branch by creating `done.txt`.
@@ -972,7 +974,8 @@ SCRIPT
 }
 
 @test "run keeps the final PR draft honest when the backlog is complete but the spec is still unmet" {
-  cat > "$CONFIG_ROOT/spec.md" <<'EOF'
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
 # Product Spec
 
 - Deliver the final branch by creating both `shell.txt` and `core.txt`.
@@ -1039,7 +1042,8 @@ SCRIPT
 }
 
 @test "run falls back to manual review when the recovery assessment artifact is invalid" {
-  cat > "$CONFIG_ROOT/spec.md" <<'EOF'
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
 # Product Spec
 
 - Deliver the final branch by creating both `shell.txt` and `core.txt`.
@@ -1103,7 +1107,7 @@ SCRIPT
   target_runtime="$(non_host_runtime)"
   write_backlog <<JSON
 {"tickets":[
-  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the Goldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
+  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the g8ldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
 ]}
 JSON
   write_worker <<'SCRIPT'
@@ -1151,7 +1155,7 @@ SCRIPT
   target_runtime="$(current_host_runtime)"
   write_backlog <<JSON
 {"tickets":[
-  {"id":1,"title":"prove host runtime behavior","description":"## Ticket Context\nValidate the real host-runtime behavior.\n\n## Acceptance Criteria\n- The proof runs on the Goldfish host runtime.\n- The proof is captured honestly.\n\n## Local Verification\n- Run the proof flow on the Goldfish host runtime.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
+  {"id":1,"title":"prove host runtime behavior","description":"## Ticket Context\nValidate the real host-runtime behavior.\n\n## Acceptance Criteria\n- The proof runs on the g8ldfish host runtime.\n- The proof is captured honestly.\n\n## Local Verification\n- Run the proof flow on the g8ldfish host runtime.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
 ]}
 JSON
   write_worker <<'SCRIPT'
@@ -1161,11 +1165,11 @@ cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
 {
   "verdict": "complete",
   "acceptance": [
-    {"criterion": "The proof runs on the Goldfish host runtime.", "status": "passed", "evidence": "host-runtime-proof.txt created by the worker."},
+    {"criterion": "The proof runs on the g8ldfish host runtime.", "status": "passed", "evidence": "host-runtime-proof.txt created by the worker."},
     {"criterion": "The proof is captured honestly.", "status": "passed", "evidence": "Completion report records passed host-runtime proof."}
   ],
   "proof": [
-    {"requirement": "Prove the behavior on a real host runtime.", "status": "passed", "evidence": "Target-runtime proof completed successfully on the Goldfish host runtime."}
+    {"requirement": "Prove the behavior on a real host runtime.", "status": "passed", "evidence": "Target-runtime proof completed successfully on the g8ldfish host runtime."}
   ],
   "remaining_gaps": [],
   "requires_manual_follow_up": false,
@@ -1314,7 +1318,7 @@ SCRIPT
   [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "" ]
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
-  adapter_ticket_comments_text 1 | grep -F "Already satisfied by goldfish during run 001"
+  adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish during run 001"
 }
 
 @test "run summary stays pending-proof while downstream tickets can build on integrated work" {
@@ -1322,7 +1326,7 @@ SCRIPT
   target_runtime="$(non_host_runtime)"
   write_backlog <<JSON
 {"tickets":[
-  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the Goldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]},
+  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the g8ldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]},
   {"id":2,"title":"package bundle","description":"Package the tool after proof succeeds.","status":"Ready","priority":"P1","size":"S","disciplines":["Architecture"],"dependencies":[1]}
 ]}
 JSON
@@ -1425,7 +1429,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "true" ]
   [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2" ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "goldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
   grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
 }
 
@@ -1563,7 +1567,7 @@ JSON
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "goldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
 }
 
 @test "run prefers the local BASE_BRANCH over a stale remote-tracking ref" {
@@ -1595,10 +1599,10 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(git -C "$PROJECT_ROOT" show goldfish:local-only.txt)" = "local merged dev" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:local-only.txt)" = "local merged dev" ]
 }
 
-@test "run uses GOLDFISH_BRANCH as the integration branch" {
+@test "run uses G8LDFISH_BRANCH as the integration branch" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"integration branch","description":"Use the configured integration branch.","status":"Ready","priority":"P1","size":"S"}
@@ -1611,7 +1615,7 @@ SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "goldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
   grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
 }
 
@@ -1624,7 +1628,7 @@ JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 grep -q 'Selected adapter: `stub`' "$ORCHESTRATOR_PROMPT_FILE"
-grep -q 'Stub adapter context for Goldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Stub adapter context for g8ldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
 printf 'ok\n' > ticket.txt
 SCRIPT
 
@@ -1644,7 +1648,7 @@ if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
   exit 0
 fi
 
-exec env GOLDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
   cat >> "$CONFIG_FILE" <<'EOF'
@@ -1663,7 +1667,7 @@ EOF
 JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
-printf '%s:%s:%s:%s\n' "$ORCHESTRATOR_TICKET_ID" "$ORCHESTRATOR_CODING_AGENT" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" "${GOLDFISH_TEST_ROUTED_ADAPTER:-stub}" >> "$ORCHESTRATOR_PROJECT_ROOT/routing.log"
+printf '%s:%s:%s:%s\n' "$ORCHESTRATOR_TICKET_ID" "$ORCHESTRATOR_CODING_AGENT" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" "${G8LDFISH_TEST_ROUTED_ADAPTER:-stub}" >> "$ORCHESTRATOR_PROJECT_ROOT/routing.log"
 printf 'ok-%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
 SCRIPT
 
@@ -1689,7 +1693,7 @@ if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
 fi
 
 printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/verifier-routing.log"
-exec env GOLDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
   cat >> "$CONFIG_FILE" <<'EOF'
@@ -1768,7 +1772,7 @@ EOF
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 1 ]
-  [[ "$output" == *"PROJECT_NAME is no longer supported. Remove it; Goldfish already knows the project from the repo path."* ]]
+  [[ "$output" == *"PROJECT_NAME is no longer supported. Remove it; g8ldfish already knows the project from the repo path."* ]]
 }
 
 @test "run rejects deprecated GIT_REMOTE in project config" {
@@ -1788,7 +1792,7 @@ EOF
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 1 ]
-  [[ "$output" == *"PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the Goldfish host runtime plus runtime grants."* ]]
+  [[ "$output" == *"PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the g8ldfish host runtime plus runtime grants."* ]]
 }
 
 @test "run records state history, synthesis, and scratchpad context for downstream workers" {
@@ -1803,7 +1807,7 @@ if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
 fi
 
 printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/synthesis-routing.log"
-exec env GOLDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
   cat >> "$CONFIG_FILE" <<'EOF'
@@ -2463,10 +2467,10 @@ JSON
   grep -q 'Reported blocker: mock timeout' "$WORKER_ROOT/lessons_learned.md"
 }
 
-@test "run surfaces pending Goldfish capability requests as awaiting approval while keeping the ticket Ready" {
+@test "run surfaces pending g8ldfish capability requests as awaiting approval while keeping the ticket Ready" {
   write_backlog <<'JSON'
 {"tickets":[
-  {"id":1,"title":"permission gate","description":"Request permission through Goldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+  {"id":1,"title":"permission gate","description":"Request permission through g8ldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
 ]}
 JSON
   write_worker <<'SCRIPT'
@@ -2502,7 +2506,7 @@ SCRIPT
 @test "run leaves CLI approval requests pending without inventing an adapter-operation Awaiting Approval status" {
   write_backlog <<'JSON'
 {"tickets":[
-  {"id":1,"title":"cli permission gate","description":"Request permission through Goldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+  {"id":1,"title":"cli permission gate","description":"Request permission through g8ldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
 ]}
 JSON
   write_worker <<'SCRIPT'
@@ -2716,7 +2720,7 @@ SCRIPT
   mkdir -p "$PROJECT_ROOT/src"
   write_backlog <<'JSON'
 {"tickets":[
-  {"id":1,"title":"bootstrap context","description":"Validate Goldfish bootstrap context.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+  {"id":1,"title":"bootstrap context","description":"Validate g8ldfish bootstrap context.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
 ]}
 JSON
   write_worker <<'SCRIPT'
@@ -2760,8 +2764,8 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   git_config_count_file="$TEST_ROOT/git-config-count.txt"
   git_config_values_file="$TEST_ROOT/git-config-values.txt"
-  git -C "$PROJECT_ROOT" show goldfish:git-config-count.txt > "$git_config_count_file"
-  git -C "$PROJECT_ROOT" show goldfish:git-config-values.txt > "$git_config_values_file"
+  git -C "$PROJECT_ROOT" show g8ldfish:git-config-count.txt > "$git_config_count_file"
+  git -C "$PROJECT_ROOT" show g8ldfish:git-config-values.txt > "$git_config_values_file"
   [[ "$(cat "$git_config_count_file")" =~ ^[0-9]+$ ]]
   grep -Fq "GIT_CONFIG_VALUE_0=$PROJECT_ROOT" "$git_config_values_file"
   grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$git_config_values_file"
@@ -2944,7 +2948,7 @@ SCRIPT
 JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
-grep -q 'Stub adapter context for Goldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Stub adapter context for g8ldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
 printf 'ok\n' > recovered.txt
 SCRIPT
 
@@ -2953,7 +2957,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [[ "$(adapter_ticket_comments_text 1)" == *"Recovered from stale In Progress state before orchestrator run 001."* ]]
-  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into goldfish during run 001."* ]]
+  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into g8ldfish during run 001."* ]]
 }
 
 @test "run marks completed tickets done instead of in review" {
@@ -3006,7 +3010,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/1-finish-feature" ]
-  [ -n "$(git -C "$PROJECT_ROOT" branch --list 'goldfish')" ]
+  [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish')" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
   [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
 
@@ -3056,7 +3060,7 @@ JSON
   [ "$status" -ne 0 ]
   run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/002
   [ "$status" -ne 0 ]
-  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/goldfish
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish
   [ "$status" -eq 0 ]
   [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
 }

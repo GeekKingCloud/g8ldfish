@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# output.sh — shared output helpers for Goldfish scripts
+# output.sh — shared output helpers for g8ldfish scripts
 #
 # Sourced automatically by helpers.sh — do not source directly.
 
@@ -55,14 +55,14 @@ _outf() {
 _log() {
   local message="$1"
   [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]] && return 0
-  printf '[goldfish] %s\n' "$(_terminal_safe_line "$message")" >&2
+  printf '[g8ldfish] %s\n' "$(_terminal_safe_line "$message")" >&2
 }
 
 _run_log() {
   local message="$1"
   [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]] && return 0
   if [[ -n "${RUN_ID:-}" ]]; then
-    printf '[goldfish run %s] %s\n' "$RUN_ID" "$message" >&2
+    printf '[g8ldfish run %s] %s\n' "$RUN_ID" "$message" >&2
   else
     _log "$message"
   fi

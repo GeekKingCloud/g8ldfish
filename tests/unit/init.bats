@@ -5,11 +5,11 @@ setup() {
   source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
   export TEST_ROOT="$(mktemp -d)"
   export PROJECT_ROOT="$TEST_ROOT/project"
-  export GOLDFISH_ROOT="$PROJECT_ROOT/.goldfish"
-  export CONFIG_ROOT="$GOLDFISH_ROOT"
-  export CONFIG_FILE="$GOLDFISH_ROOT/config.env"
-  export ORCHESTRATOR_ROOT="$GOLDFISH_ROOT/internal/orchestrator"
-  export WORKER_ROOT="$GOLDFISH_ROOT/internal/worker"
+  export G8LDFISH_ROOT="$PROJECT_ROOT/.g8ldfish"
+  export CONFIG_ROOT="$G8LDFISH_ROOT"
+  export CONFIG_FILE="$G8LDFISH_ROOT/config.env"
+  export ORCHESTRATOR_ROOT="$G8LDFISH_ROOT/internal/orchestrator"
+  export WORKER_ROOT="$G8LDFISH_ROOT/internal/worker"
   mkdir -p "$PROJECT_ROOT"
 }
 
@@ -17,14 +17,16 @@ teardown() {
   rm -rf "$TEST_ROOT"
 }
 
-@test "init creates goldfish runtime state" {
+@test "init creates g8ldfish runtime state" {
   cd "$PROJECT_ROOT"
 
   run bash "$ORCHESTRATOR_REPO/init.sh"
   [ "$status" -eq 0 ]
   [ -f "$CONFIG_FILE" ]
   [ -f "$CONFIG_ROOT/project_context.md" ]
-  [ -f "$CONFIG_ROOT/spec.md" ]
+  [ -f "$CONFIG_ROOT/project-context/references.json" ]
+  [ -f "$CONFIG_ROOT/spec/spec.md" ]
+  [ -f "$CONFIG_ROOT/spec/references.json" ]
   [ -f "$CONFIG_ROOT/changelog.md" ]
   [ ! -f "$CONFIG_ROOT/RESEARCH.md" ]
   [ ! -f "$CONFIG_ROOT/lessons_learned.md" ]
@@ -37,8 +39,8 @@ teardown() {
   grep -q '^ADAPTER=$' "$CONFIG_FILE"
   grep -q '^BASE_BRANCH=dev$' "$CONFIG_FILE"
   grep -q '^BASE_REMOTE=origin$' "$CONFIG_FILE"
-  grep -q '^GOLDFISH_BRANCH=goldfish$' "$CONFIG_FILE"
-  grep -q '^GOLDFISH_TIMEZONE="UTC"$' "$CONFIG_FILE"
+  grep -q '^G8LDFISH_BRANCH=g8ldfish$' "$CONFIG_FILE"
+  grep -q '^TIMEZONE="UTC"$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_MODEL_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^WORKER_TIMEOUT_XS=300$' "$CONFIG_FILE"
@@ -56,5 +58,5 @@ teardown() {
   run bash "$ORCHESTRATOR_REPO/init.sh" --help --json ignored
   [ "$status" -eq 0 ]
   [ -f "$CONFIG_FILE" ]
-  [[ "$output" != *"goldfish init"* ]]
+  [[ "$output" != *"Usage:"* ]]
 }

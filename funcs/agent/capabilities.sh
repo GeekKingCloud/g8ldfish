@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# capabilities.sh — worker capability helpers for Goldfish agents
+# capabilities.sh — worker capability helpers for g8ldfish agents
 
 # Worker runtime, bootstrap, and capability request helpers.
 
@@ -29,7 +29,7 @@ _ticket_is_research() {
 }
 
 # ── Runtime Capability Grants ─────────────────────────────────────────────────
-# Capability files are Goldfish-owned policy data. Workers request capabilities;
+# Capability files are g8ldfish-owned policy data. Workers request capabilities;
 # shell validates and records grants before they affect execution.
 _current_host_runtime() {
   local uname_s

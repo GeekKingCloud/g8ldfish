@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prompts.sh — worker prompt construction helpers for Goldfish agents
+# prompts.sh — worker prompt construction helpers for g8ldfish agents
 #
 # Stable role instructions live in prompts/*.md. These builders append only the
 # run-specific context that cannot be checked in: ticket data, project/spec
@@ -20,6 +20,33 @@ _prompt_append_project_context_metadata() {
   else
     printf '{}\n'
   fi
+}
+
+_prompt_append_reference_index() {
+  local heading="$1" index_file="$2"
+  [[ -s "$index_file" ]] || return 0
+  jq -e 'type == "array" and length > 0' "$index_file" > /dev/null 2>&1 || return 0
+  printf '\n\n## %s\n\n' "$heading"
+  jq -r '
+    .[]?
+    | select(type == "object")
+    | "- " + ((.label // .source_path // .url // "Reference") | tostring)
+      + (if (.kind // "") != "" then " (" + (.kind | tostring) + ")" else "" end)
+      + "\n  Summary: " + ((.summary // "No summary provided.") | tostring)
+      + (if (.copied_path // "") != "" then "\n  Copied path: `" + (.copied_path | tostring) + "`" else "" end)
+      + (if (.source_path // "") != "" then "\n  Source: `" + (.source_path | tostring) + "`" else "" end)
+      + (if (.url // "") != "" then "\n  URL: " + (.url | tostring) else "" end)
+      + (if ((.tags // []) | length) > 0 then "\n  Tags: " + ((.tags // []) | map(tostring) | join(", ")) else "" end)
+      + (if ((.disciplines // []) | length) > 0 then "\n  Disciplines: " + ((.disciplines // []) | map(tostring) | join(", ")) else "" end)
+  ' "$index_file"
+}
+
+_prompt_append_project_context_references() {
+  _prompt_append_reference_index 'Project Context References' "$(_shared_project_context_references_index_file)"
+}
+
+_prompt_append_spec_references() {
+  _prompt_append_reference_index 'Product Spec References' "$(_shared_spec_references_index_file)"
 }
 
 # ── Scratchpad Rendering ──────────────────────────────────────────────────────
@@ -83,7 +110,7 @@ _write_worker_prompt() {
   local adapter_runtime_config="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
   local adapter_runtime_notes=""
   local changelog_file lessons_file ticket_id
-  local is_research_ticket is_review_ticket ticket_scratchpad_dir ticket_temp_root ticket_gradle_user_home ticket_android_user_home runtime_lock_dir
+  local is_research_ticket ticket_scratchpad_dir ticket_temp_root ticket_gradle_user_home ticket_android_user_home runtime_lock_dir
   local verify_phase_instructions retry_instructions research_instructions completion_report_contract
 
   changelog_file="$(_shared_changelog_file)"
@@ -96,14 +123,9 @@ _write_worker_prompt() {
   ticket_android_user_home="$ticket_temp_root/android-home"
   runtime_lock_dir="$(_runtime_lock_root)"
   is_research_ticket="$(_ticket_is_research "$ticket_file")"
-  is_review_ticket="$(jq -r 'if ((.type // "") | ascii_downcase) == "review" then "true" else "false" end' "$ticket_file")"
 
   _prompt_write_base_file "$prompt_file" 'prompts/worker/WORKER.md'
   _prompt_append_repository_instructions "$prompt_file"
-  if [[ "$is_review_ticket" == "true" ]]; then
-    printf '\n\n' >> "$prompt_file"
-    _prompt_append_file "$prompt_file" 'prompts/worker/REVIEW.md'
-  fi
   {
     printf '## Ticket\n\n'
     jq -r '"ID: \(.id)\nTitle: \(.title)\nPriority: \(.priority)\nSize: \(.size)\n\nDescription:\n\(.description)"' "$ticket_file"
@@ -137,12 +159,14 @@ _write_worker_prompt() {
     printf '\n## Project Context\n\n'
     cat "$context_file"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$spec_file" ]]; then
       cat "$spec_file"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     printf '\n\n## Research Context\n\n'
     if [[ -s "$research_file" ]]; then
       cat "$research_file"
@@ -231,12 +255,14 @@ _write_synthesis_prompt() {
     printf '\n\n## Project Context\n\n'
     cat "$(_shared_project_context_current_file)"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$(_shared_spec_file)" ]]; then
       cat "$(_shared_spec_file)"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     printf '\n\n## Research Context\n\n'
     if [[ -s "$(_shared_research_file)" ]]; then
       cat "$(_shared_research_file)"
@@ -263,12 +289,14 @@ _write_verify_prompt() {
     printf '\n\n## Project Context\n\n'
     cat "$(_shared_project_context_current_file)"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$(_shared_spec_file)" ]]; then
       cat "$(_shared_spec_file)"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     if [[ -s "$(_run_synthesis_file)" ]]; then
       printf '\n\n## Synthesis Brief\n\n'
       cat "$(_run_synthesis_file)"
@@ -309,12 +337,14 @@ _write_spec_reevaluation_prompt() {
     printf '\n## Project Context\n\n'
     cat "$(_shared_project_context_current_file)"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$(_shared_spec_file)" ]]; then
       cat "$(_shared_spec_file)"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     if [[ -s "$(_run_synthesis_file)" ]]; then
       printf '\n\n## Synthesis Brief\n\n'
       cat "$(_run_synthesis_file)"
@@ -353,12 +383,14 @@ _write_batch_assessment_prompt() {
     printf '\n\n## Project Context\n\n'
     cat "$(_shared_project_context_current_file)"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$(_shared_spec_file)" ]]; then
       cat "$(_shared_spec_file)"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     printf '\n\n## Current Run State\n\n'
     if [[ -s "$(_run_state_file)" ]]; then
       cat "$(_run_state_file)"
@@ -398,12 +430,14 @@ _write_recovery_prompt() {
     printf '\n\n## Project Context\n\n'
     cat "$(_shared_project_context_current_file)"
     _prompt_append_project_context_metadata
+    _prompt_append_project_context_references
     printf '\n\n## Product Spec\n\n'
     if [[ -s "$(_shared_spec_file)" ]]; then
       cat "$(_shared_spec_file)"
     else
       printf '_No shared spec file yet._\n'
     fi
+    _prompt_append_spec_references
     if [[ -s "$(_run_synthesis_file)" ]]; then
       printf '\n\n## Synthesis Brief\n\n'
       cat "$(_run_synthesis_file)"

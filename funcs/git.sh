@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# git.sh — git, branch, and worktree helpers for Goldfish
+# git.sh — git, branch, and worktree helpers for g8ldfish
 
 # ── Repository And Branch Resolution ──────────────────────────────────────────
 _require_git_repo() {
@@ -18,7 +18,7 @@ _base_ref() {
 
 _integration_branch_name() {
   : "${1:-}"
-  printf '%s' "${GOLDFISH_BRANCH:-goldfish}"
+  printf '%s' "${G8LDFISH_BRANCH:-g8ldfish}"
 }
 
 _branch_exists() {
@@ -194,7 +194,7 @@ _remove_directory_with_retries() {
     fi
   done
 
-  _error "Could not remove Goldfish $label after waiting for filesystem handles to release: $target. Close terminals, editors, or tools using that path and retry."
+  _error "Could not remove g8ldfish $label after waiting for filesystem handles to release: $target. Close terminals, editors, or tools using that path and retry."
 }
 
 _linked_worktree_admin_dir_from_path() {
@@ -253,7 +253,7 @@ _delete_branch_if_allowed() {
 
   [[ -n "$branch" ]] || return 0
   [[ "$branch" == "$BASE_BRANCH" ]] && return 0
-  [[ "$branch" == "${GOLDFISH_BRANCH:-goldfish}" ]] && return 0
+  [[ "$branch" == "${G8LDFISH_BRANCH:-g8ldfish}" ]] && return 0
   _branch_exists "$branch" || return 0
   git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1 || true
 }
@@ -500,14 +500,15 @@ _prepare_integration_worktree() {
 
 _prepare_worker_worktree() {
   local run_id="$1" ticket_id="$2" title="$3" base_sha="$4" attempt="${5:-1}"
-  local slug suffix branch dir
+  local slug safe_ticket_id suffix branch dir
   slug="$(_ticket_slug "$title")"
+  safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix=''
   if [[ "$attempt" -gt 1 ]]; then
     suffix="-r${attempt}"
   fi
-  branch="worker/${ticket_id}-${slug}${suffix}"
-  dir="$(_orchestrator_worktrees_root)/$run_id/${ticket_id}-${slug}${suffix}"
+  branch="worker/${safe_ticket_id}-${slug}${suffix}"
+  dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
   _remove_existing_branch_worktree "$branch" "$dir"
   if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
     git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true
@@ -522,14 +523,15 @@ _prepare_worker_worktree() {
 
 _prepare_verifier_worktree() {
   local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}"
-  local slug suffix branch dir
+  local slug safe_ticket_id suffix branch dir
   slug="$(_ticket_slug "$title")"
+  safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix="-verify"
   if [[ "$attempt" -gt 1 ]]; then
     suffix="${suffix}-r${attempt}"
   fi
-  branch="worker/${ticket_id}-${slug}${suffix}"
-  dir="$(_orchestrator_worktrees_root)/$run_id/${ticket_id}-${slug}${suffix}"
+  branch="worker/${safe_ticket_id}-${slug}${suffix}"
+  dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
   _remove_existing_branch_worktree "$branch" "$dir"
   if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
     git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true
@@ -578,7 +580,7 @@ _integrate_worker_commit() {
   local worktree="$1" commit_sha="$2"
   local base_sha replay_commit
 
-  # The integration worktree is Goldfish-owned. Advisory agents and verification
+  # The integration worktree is g8ldfish-owned. Advisory agents and verification
   # helpers must not leave it dirty or mid-operation, but reset here as the
   # final safety boundary before cherry-picking a worker commit.
   _abort_in_progress_git_operation "$worktree"

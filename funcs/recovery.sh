@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# recovery.sh — recovery planning and follow-up helpers for Goldfish runs
+# recovery.sh — recovery planning and follow-up helpers for g8ldfish runs
 
 if [[ -n "${_ORCHESTRATOR_RECOVERY_SH_LOADED:-}" ]]; then
   return 0

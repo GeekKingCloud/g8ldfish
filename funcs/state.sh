@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# state.sh — run-state ledger helpers for Goldfish orchestration
+# state.sh — run-state ledger helpers for g8ldfish orchestration
 
 # ── Run Paths ─────────────────────────────────────────────────────────────────
 _run_state_file() {

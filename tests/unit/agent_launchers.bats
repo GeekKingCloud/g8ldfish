@@ -183,7 +183,7 @@ SCRIPT
       cat "$TEST_ROOT/progress.err"
     '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"[goldfish] Worker ticket #7 progress [implement/running]: editing files | next: run tests"* ]]
+  [[ "$output" == *"[g8ldfish] Worker ticket #7 progress [implement/running]: editing files | next: run tests"* ]]
 }
 
 @test "_progress_marker_log_line still accepts legacy kind markers" {
@@ -198,7 +198,7 @@ SCRIPT
       cat "$TEST_ROOT/progress.err"
     '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"[goldfish] Worker ticket #7 progress [implement/running]: editing files"* ]]
+  [[ "$output" == *"[g8ldfish] Worker ticket #7 progress [implement/running]: editing files"* ]]
 }
 
 @test "_progress_marker_log_line skips incomplete markers" {

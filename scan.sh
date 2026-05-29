@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# scan.sh — Create worker-facing project context for Goldfish
+# scan.sh — Create worker-facing project context for g8ldfish
 #
 # Usage:
-#   goldfish scan [options] [project-path]
+#   g8ldfish scan [options] [project-path]
+#
+# Aliases: snoop, probe
 #
 # Options:
-#   --from <path>  Use a file or folder as context source material
+#   --from <path>  Use a file or folder as context source material; repeat for multiple sources
 #   --form <path>  Alias for --from
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -19,14 +21,13 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
-context_source_input=''
+context_source_inputs=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from|--form)
       [[ $# -ge 2 && "${2:-}" != --* ]] || _error "Missing value for $1"
-      [[ -z "$context_source_input" ]] || _error 'Only one scan source may be provided.'
-      context_source_input="$2"
+      context_source_inputs+=("$2")
       shift 2 ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
@@ -60,8 +61,12 @@ project_context_target="$(_shared_project_context_file)"
 project_context_bundle_dir="$(_shared_project_context_dir)"
 project_context_analysis_target="$(_shared_project_context_analysis_file)"
 project_context_metadata_target="$(_shared_project_context_metadata_file)"
+project_context_references_dir="$(_shared_project_context_references_dir)"
+project_context_references_index_file="$(_shared_project_context_references_index_file)"
 spec_target="$(_shared_spec_file)"
 project_context_source=''
+project_context_sources_json='[]'
+scan_reference_sources_json='[]'
 scan_report_dir=''
 scan_project_context_file=''
 scan_metadata_file=''
@@ -72,6 +77,20 @@ scan_sufficiency_report_dir=''
 _require_readable_source() {
   local path="$1" label="$2"
   [[ -f "$path" || -d "$path" ]] || _error "Missing $label: $path"
+}
+
+_absolute_source_path() {
+  local path="$1" dir
+  if [[ -d "$path" ]]; then
+    (cd "$path" && pwd -P)
+  else
+    dir="$(cd "$(dirname "$path")" && pwd -P)"
+    printf '%s/%s\n' "$dir" "$(basename "$path")"
+  fi
+}
+
+_json_array_from_lines() {
+  jq -Rcs 'split("\n") | map(select(length > 0))'
 }
 
 _scan_context_section_body() {
@@ -171,6 +190,43 @@ _write_scan_metadata() {
     }' > "$output_file"
 }
 
+_scan_output_metadata_is_valid() {
+  local output_json="$1"
+
+  printf '%s\n' "$output_json" | jq -e '
+    (.metadata // null) as $metadata
+    | ($metadata | type) == "object"
+    and (
+      $metadata.classification == "greenfield"
+      or $metadata.classification == "existing prototype"
+      or $metadata.classification == "mature existing system"
+    )
+    and (($metadata.evidence // []) | type == "array")
+    and (($metadata.key_files // []) | type == "array")
+    and (($metadata.missing_foundations // []) | type == "array")
+    and (($metadata.constraints // []) | type == "array")
+    and (($metadata.verification_commands // []) | type == "array")
+    and all(($metadata.evidence // [])[]; type == "string")
+    and all(($metadata.key_files // [])[]; type == "string")
+    and all(($metadata.missing_foundations // [])[]; type == "string")
+    and all(($metadata.constraints // [])[]; type == "string")
+    and all(($metadata.verification_commands // [])[]; type == "string")
+  ' > /dev/null 2>&1
+}
+
+_scan_write_output_metadata() {
+  local output_json="$1" output_file="$2"
+
+  printf '%s\n' "$output_json" | jq '{
+    classification: .metadata.classification,
+    evidence: (.metadata.evidence // []),
+    key_files: (.metadata.key_files // []),
+    missing_foundations: (.metadata.missing_foundations // []),
+    constraints: (.metadata.constraints // []),
+    verification_commands: (.metadata.verification_commands // [])
+  }' > "$output_file"
+}
+
 # ── Generate project context ──────────────────────────────────────────────────
 _scan_next_report_dir() {
   local root next_id
@@ -205,7 +261,8 @@ _scan_output_json() {
       (.ok == true
        and ((.project_context // "") | type == "string")
        and ((.project_context // "") | length > 0)
-       and ((.summary // "") | type == "string"))
+       and ((.summary // "") | type == "string")
+       and (((.references // []) | type) == "array"))
     )
   ' "$output_file" > /dev/null 2>&1; then
     jq -nc '{ok:false,error:"Scan wrote invalid output JSON."}'
@@ -226,7 +283,11 @@ _write_scanned_context() {
   scan_metadata_file="$report_bundle_dir/metadata.json"
   printf '%s\n' "$output_json" | jq -r '.project_context' > "$temp_context_file"
   mv "$temp_context_file" "$scan_project_context_file"
-  _write_scan_metadata "$scan_project_context_file" "$scan_metadata_file"
+  if _scan_output_metadata_is_valid "$output_json"; then
+    _scan_write_output_metadata "$output_json" "$scan_metadata_file"
+  else
+    _write_scan_metadata "$scan_project_context_file" "$scan_metadata_file"
+  fi
 
   cp "$scan_project_context_file" "$temp_target_file"
   mv "$temp_target_file" "$project_context_target"
@@ -236,6 +297,7 @@ _write_scanned_context() {
   mv "$temp_metadata_file" "$project_context_metadata_target"
   cp "$scan_project_context_file" "$report_dir/project_context.md"
   cp "$scan_metadata_file" "$report_dir/metadata.json"
+  _merge_reference_index_from_output "$output_json" "$project_context_references_index_file" "$project_context_references_dir" "$scan_reference_sources_json"
 
   scan_summary="$(printf '%s\n' "$output_json" | jq -r '.summary')"
   project_context_source="$scan_project_context_file"
@@ -252,6 +314,7 @@ _run_project_scan() {
   scan_project_context_file="$report_dir/project-context/analysis.md"
   scan_metadata_file="$report_dir/project-context/metadata.json"
   scan_report_dir="$report_dir"
+  scan_reference_sources_json="$(jq -nc --arg project_root "$PROJECT_ROOT" '[$project_root]')"
 
   jq -n \
     --arg project_root "$PROJECT_ROOT" \
@@ -260,6 +323,8 @@ _run_project_scan() {
     --arg project_context_dir "$project_context_bundle_dir" \
     --arg current_analysis_file "$project_context_analysis_target" \
     --arg current_metadata_file "$project_context_metadata_target" \
+    --arg reference_dir "$project_context_references_dir" \
+    --arg reference_index_file "$project_context_references_index_file" \
     '{
       task: "project_scan",
       project_root: $project_root,
@@ -268,10 +333,14 @@ _run_project_scan() {
       project_context_dir: $project_context_dir,
       current_analysis_file: $current_analysis_file,
       current_metadata_file: $current_metadata_file,
+      reference_dir: $reference_dir,
+      reference_index_file: $reference_index_file,
       output_contract: {
         ok: "boolean",
         project_context: "markdown string when ok is true",
+        metadata: "object with classification and supporting arrays when ok is true",
         summary: "string when ok is true",
+        references: "optional array of source material to preserve by path/url",
         error: "string when ok is false"
       }
     }' > "$request_file"
@@ -292,14 +361,16 @@ _run_project_scan() {
   _write_scanned_context "$output_json" "$report_dir"
 }
 
-_scan_from_source() {
-  local source_path="$1"
-  _require_readable_source "$source_path" 'context source'
-  _run_source_scan "$source_path"
+_scan_from_sources() {
+  local source_path
+  for source_path in "${context_source_inputs[@]}"; do
+    _require_readable_source "$source_path" 'context source'
+  done
+  _run_source_scan
 }
 
 _run_source_scan() {
-  local source_path="$1" report_dir request_file output_file prompt_file log_file output_json source_workdir source_abs source_analysis_file source_metadata_file
+  local report_dir request_file output_file prompt_file log_file output_json source_workdir source_path source_abs source_analysis_file source_metadata_file source source_lines reference_source_lines first_source_abs
   report_dir="$(_scan_next_report_dir)"
   mkdir -p "$report_dir"
   request_file="$report_dir/request.json"
@@ -307,6 +378,18 @@ _run_source_scan() {
   prompt_file="$report_dir/prompt.md"
   log_file="$report_dir/agent.log"
   scan_report_dir="$report_dir"
+  source_lines=''
+  reference_source_lines=''
+  for source in "${context_source_inputs[@]}"; do
+    source_abs="$(_absolute_source_path "$source")"
+    source_lines+="${source_abs}"$'\n'
+    reference_source_lines+="${source_abs}"$'\n'
+    reference_source_lines+="${source}"$'\n'
+    [[ -n "${first_source_abs:-}" ]] || first_source_abs="$source_abs"
+  done
+  project_context_sources_json="$(printf '%s' "$source_lines" | _json_array_from_lines)"
+  scan_reference_sources_json="$(printf '%s' "$reference_source_lines" | _json_array_from_lines)"
+  source_path="$first_source_abs"
   if [[ -d "$source_path" ]]; then
     source_abs="$(cd "$source_path" && pwd -P)"
     source_workdir="$source_abs"
@@ -329,17 +412,31 @@ _run_source_scan() {
     --arg source_path "$source_abs" \
     --arg source_analysis_file "$source_analysis_file" \
     --arg source_metadata_file "$source_metadata_file" \
+    --arg current_project_context_file "$project_context_target" \
+    --arg current_analysis_file "$project_context_analysis_target" \
+    --arg current_metadata_file "$project_context_metadata_target" \
+    --arg reference_dir "$project_context_references_dir" \
+    --arg reference_index_file "$project_context_references_index_file" \
+    --argjson source_paths "$project_context_sources_json" \
     '{
       task: "scan_source",
       project_root: $project_root,
       config_root: $config_root,
       source_path: $source_path,
+      source_paths: $source_paths,
       source_analysis_file: $source_analysis_file,
       source_metadata_file: $source_metadata_file,
+      existing_project_context_file: $current_project_context_file,
+      existing_analysis_file: $current_analysis_file,
+      existing_metadata_file: $current_metadata_file,
+      reference_dir: $reference_dir,
+      reference_index_file: $reference_index_file,
       output_contract: {
         ok: "boolean",
         project_context: "markdown string when ok is true",
+        metadata: "object with classification and supporting arrays when ok is true",
         summary: "string when ok is true",
+        references: "optional array of source material to preserve by path/url",
         error: "string when ok is false"
       }
     }' > "$request_file"
@@ -360,8 +457,8 @@ _run_source_scan() {
   project_context_source="$source_abs"
 }
 
-if [[ -n "$context_source_input" ]]; then
-  _scan_from_source "$context_source_input"
+if [[ "${#context_source_inputs[@]}" -gt 0 ]]; then
+  _scan_from_sources
 else
   _run_project_scan
 fi
@@ -420,6 +517,8 @@ _run_scan_sufficiency_review() {
     --arg project_context_dir "$project_context_bundle_dir" \
     --arg project_context_analysis_file "$project_context_analysis_target" \
     --arg project_context_metadata_file "$project_context_metadata_target" \
+    --arg project_context_reference_dir "$project_context_references_dir" \
+    --arg project_context_reference_index_file "$project_context_references_index_file" \
     --arg spec_file "$spec_target" \
     --argjson tickets "$tickets_json" \
     '{
@@ -430,6 +529,8 @@ _run_scan_sufficiency_review() {
       project_context_dir: $project_context_dir,
       project_context_analysis_file: $project_context_analysis_file,
       project_context_metadata_file: $project_context_metadata_file,
+      project_context_reference_dir: $project_context_reference_dir,
+      project_context_reference_index_file: $project_context_reference_index_file,
       legacy_project_context_file: $project_context_file,
       spec_file: $spec_file,
       tickets: $tickets,
@@ -473,6 +574,8 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
     --arg project_context_dir "$project_context_bundle_dir" \
     --arg project_context_analysis_file "$project_context_analysis_target" \
     --arg project_context_metadata_file "$project_context_metadata_target" \
+    --arg project_context_reference_dir "$project_context_references_dir" \
+    --arg project_context_reference_index_file "$project_context_references_index_file" \
     --arg spec_file "$spec_target" \
     --arg project_context_source "$project_context_source" \
     --arg scan_report_dir "$scan_report_dir" \
@@ -480,6 +583,7 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
     --arg scan_metadata_file "$scan_metadata_file" \
     --arg scan_summary "$scan_summary" \
     --arg scan_sufficiency_report_dir "$scan_sufficiency_report_dir" \
+    --argjson project_context_sources "$project_context_sources_json" \
     --argjson scan_sufficiency "$scan_sufficiency_json" \
     '{
       ok: true,
@@ -489,9 +593,12 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
       project_context_dir: $project_context_dir,
       project_context_analysis_file: $project_context_analysis_file,
       project_context_metadata_file: $project_context_metadata_file,
+      project_context_reference_dir: $project_context_reference_dir,
+      project_context_reference_index_file: $project_context_reference_index_file,
       legacy_project_context_file: $legacy_project_context_file,
       spec_file: $spec_file,
       project_context_source: (if $project_context_source == "" then null else $project_context_source end),
+      project_context_sources: $project_context_sources,
       scan: (if $scan_report_dir == "" then null else {
         report_dir: $scan_report_dir,
         project_context_file: $scan_project_context_file,
@@ -504,7 +611,7 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
       end)
     }'
 else
-  print_banner 'Goldfish scan'
+  print_banner 'g8ldfish scan'
   print_field 'Project root' "$PROJECT_ROOT"
   print_field 'Project context' "$project_context_analysis_target"
   print_field 'Legacy context copy' "$project_context_target"
@@ -533,6 +640,6 @@ else
   fi
   if [[ -z "$project_context_source" && -z "$scan_report_dir" ]]; then
     printf '\n'
-    _out '  No project context was updated. Run goldfish scan or pass --from PATH.'
+    _out '  No project context was updated. Run g8ldfish scan or pass --from PATH.'
   fi
 fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retry_prep.sh — retry scope selection and launch prep helpers for Goldfish runs
+# retry_prep.sh — retry scope selection and launch prep helpers for g8ldfish runs
 
 # ── Retry Scope Parsing ───────────────────────────────────────────────────────
 _retry_run_selector() {

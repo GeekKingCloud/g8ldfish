@@ -13,7 +13,7 @@ setup() {
     set -euo pipefail
     cd "$1"
     find . \
-      \( -path "./.git" -o -path "./.goldfish" -o -path "./.goldfish.example/internal" \) -prune \
+      \( -path "./.git" -o -path "./.g8ldfish" -o -path "./.g8ldfish.example/internal" \) -prune \
       -o \( -name "*.sh" -o -name "*.bash" \) -type f -print |
       while IFS= read -r file; do
         awk "
@@ -42,7 +42,7 @@ setup() {
     set -euo pipefail
     cd "$1"
     find . \
-      \( -path "./.git" -o -path "./.goldfish" -o -path "./.goldfish.example/internal" \) -prune \
+      \( -path "./.git" -o -path "./.g8ldfish" -o -path "./.g8ldfish.example/internal" \) -prune \
       -o \( -name "*.sh" -o -name "*.bash" \) -type f -print |
       while IFS= read -r file; do
         awk "

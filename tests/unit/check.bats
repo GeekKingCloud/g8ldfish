@@ -81,13 +81,28 @@ JSON
 JSON
 }
 
+write_active_run() {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results" "$ORCHESTRATOR_ROOT/runs/001/logs" "$ORCHESTRATOR_ROOT/runs/001/notes"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/summary.json" <<'JSON'
+{
+  "status": "active",
+  "run_id": "001",
+  "run_dir": "RUN_DIR",
+  "state_file": "STATE_FILE",
+  "ready_for_pr": false,
+  "issues": [],
+  "backlog_complete": false
+}
+JSON
+}
+
 write_check_worker() {
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
   check)
     cat > "$ORCHESTRATOR_RUN_DIR/check_reports/001/report.md" <<'REPORT'
-# Goldfish Check Report
+# g8ldfish Check Report
 
 - Status: diagnosed
 - Summary: test coding-agent check report created.
@@ -96,11 +111,11 @@ REPORT
     ;;
   check_fix)
     cat > "$ORCHESTRATOR_RUN_DIR/check_reports/001/fix.md" <<'REPORT'
-# Goldfish Check Fix
+# g8ldfish Check Fix
 
 - Status: attempted
 - Summary: test coding-agent fix path executed.
-- Next: rerun goldfish check.
+- Next: rerun g8ldfish check.
 REPORT
     ;;
 esac
@@ -114,15 +129,15 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Goldfish check"* ]]
+  [[ "$output" == *"g8ldfish check"* ]]
   [[ "$output" == *"Run                 001"* ]]
   [[ "$output" == *"Status              partial_failure"* ]]
   [[ "$output" == *"Check report"* ]]
   [[ "$output" == *"Ticket 14 (failed)"* ]]
   [[ "$output" == *"Reason: agent_timed_out"* ]]
   [[ "$output" == *"Exit: 124"* ]]
-  [[ "$output" == *"Ticket 14: goldfish retry 001 --tickets 14 --scale"* ]]
-  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then goldfish run 001"* ]]
+  [[ "$output" == *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
+  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then g8ldfish run 001"* ]]
 }
 
 @test "check json reports issues and next steps" {
@@ -137,7 +152,21 @@ SCRIPT
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
   [ "$(jq -r '.issues[0].id' <<< "$output")" = "14" ]
-  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "goldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
+}
+
+@test "check json reports active run continuation next step" {
+  write_active_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "true" ]
+  [ "$(jq -r '.status' <<< "$output")" = "active" ]
+  [ "$(jq -r '.next_steps[0].reason' <<< "$output")" = "active" ]
+  [ "$(jq -r '.next_steps[0].recommended_next_step' <<< "$output")" = "continue_run" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish run 001" ]
 }
 
 @test "check report prompt includes file-backed role and repository instructions" {
@@ -149,7 +178,7 @@ SCRIPT
   [ "$status" -eq 0 ]
   prompt_file="$(dirname "$(jq -r '.check_report.report_file' <<< "$output")")/prompt.md"
   [ -f "$prompt_file" ]
-  grep -F 'Task kind: goldfish_check_report' "$prompt_file"
+  grep -F 'Task kind: g8ldfish_check_report' "$prompt_file"
   grep -F '## Repository Instructions' "$prompt_file"
   grep -F 'Discover and read every project-owned `AGENTS.md` file' "$prompt_file"
 }
@@ -176,7 +205,7 @@ SCRIPT
   [ "$(jq -r '.ticket_id' <<< "$output")" = "14" ]
   [ "$(jq -r '.issues | length' <<< "$output")" -eq 1 ]
   [ "$(jq -r '.issues[0].reason' <<< "$output")" = "agent_timed_out" ]
-  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "goldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
 }
@@ -197,7 +226,7 @@ SCRIPT
   [ "$(jq -r '.fix.fix_file | endswith("/check_reports/001/fix.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.fix.fix_file' <<< "$output")" ]
   fix_prompt="$(dirname "$(jq -r '.fix.fix_file' <<< "$output")")/fix-prompt.md"
-  grep -F 'Task kind: goldfish_check_fix' "$fix_prompt"
+  grep -F 'Task kind: g8ldfish_check_fix' "$fix_prompt"
   grep -F '## Repository Instructions' "$fix_prompt"
 }
 

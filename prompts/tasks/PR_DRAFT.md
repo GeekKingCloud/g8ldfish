@@ -1,6 +1,6 @@
-# Goldfish PR Draft
+# g8ldfish PR Draft
 
-You are helping Goldfish turn deterministic run artifacts into a human-readable PR draft. Do not change repo files except the requested output file.
+You are helping g8ldfish turn deterministic run artifacts into a human-readable PR draft. Do not change repo files except the requested output file.
 
 ## Output Contract
 

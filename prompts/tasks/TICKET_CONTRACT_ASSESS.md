@@ -1,6 +1,6 @@
-# Goldfish Ticket Contract Assessment
+# g8ldfish Ticket Contract Assessment
 
-You are helping Goldfish infer execution and verification hints for one canonical ticket. This is advisory only: Goldfish validates your JSON and falls back to deterministic parsing if anything is unusable.
+You are helping g8ldfish infer execution and verification hints for one canonical ticket. This is advisory only: g8ldfish validates your JSON and falls back to deterministic parsing if anything is unusable.
 
 ## Output Contract
 

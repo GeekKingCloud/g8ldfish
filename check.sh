@@ -2,7 +2,9 @@
 # check.sh — Agent-assisted run diagnosis, issues, and recommended next steps
 #
 # Usage:
-#   goldfish check [latest|RUN_ID] [options]
+#   g8ldfish check [latest|RUN_ID] [options]
+#
+# Aliases: peek, ping
 #
 # Options:
 #   --json|-j          — Emit machine-readable output
@@ -45,10 +47,10 @@ while [[ $# -gt 0 ]]; do
       exit 0 ;;
     *)
       if [[ "$run_selector_seen" == "true" ]]; then
-        _error "Only one run id may be provided. Use: goldfish check [latest|RUN_ID]."
+        _error "Only one run id may be provided. Use: g8ldfish check [latest|RUN_ID]."
       fi
       if ! run_requested="$(_check_normalize_run_selector "$1")"; then
-        _error "Unknown run id: $1. Use 'goldfish check', 'goldfish check latest', or 'goldfish check RUN_ID'."
+        _error "Unknown run id: $1. Use 'g8ldfish check', 'g8ldfish check latest', or 'g8ldfish check RUN_ID'."
       fi
       run_selector_seen=true
       shift ;;

@@ -1,5 +1,5 @@
 This is a retry attempt. Start by reading the previous result summary, completion
-report, log tail, ticket scratchpad, changelog, and lessons that Goldfish included in
+report, log tail, ticket scratchpad, changelog, and lessons that g8ldfish included in
 the prompt.
 
 Retry discipline:

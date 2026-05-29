@@ -271,7 +271,7 @@ _clean_prepare_ticket_json() {
   approval_pending_action='not_pending'
   if [[ "$(_approval_pending_has_id "$ticket_id")" == 'true' ]]; then
     _approval_pending_remove "$ticket_id"
-    _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; Goldfish cleared the awaiting-approval worker hold before rerun."
+    _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun."
     approval_pending_action='cleared'
     _run_logf 'Cleared approval hold for ticket #%s.' "$ticket_id"
   fi
@@ -464,7 +464,7 @@ _clean_remove_archive_source() {
   local source_path="$1" err_file="$2" attempt max_attempts=6
 
   if ! _clean_archive_source_allowed "$source_path"; then
-    printf 'Refusing to remove path outside Goldfish archive sources: %s\n' "$source_path" > "$err_file"
+    printf 'Refusing to remove path outside g8ldfish archive sources: %s\n' "$source_path" > "$err_file"
     return 1
   fi
 
@@ -485,7 +485,7 @@ _clean_remove_archive_source_except_tmp() {
   local source_path="$1" err_file="$2" entry base
 
   if ! _clean_archive_source_allowed "$source_path"; then
-    printf 'Refusing to remove path outside Goldfish archive sources: %s\n' "$source_path" > "$err_file"
+    printf 'Refusing to remove path outside g8ldfish archive sources: %s\n' "$source_path" > "$err_file"
     return 1
   fi
 
@@ -547,7 +547,7 @@ _clean_stage_archive_copy() {
       cp -a "$entry" "$staged_dest_path/"
     done
     if [[ "$omitted_tmp" == 'true' ]]; then
-      printf 'Goldfish clean omitted run tmp artifacts from this fallback archive copy.\n' > "$staged_dest_path/tmp.omitted.txt"
+      printf 'g8ldfish clean omitted run tmp artifacts from this fallback archive copy.\n' > "$staged_dest_path/tmp.omitted.txt"
     fi
   )
 }
@@ -560,7 +560,7 @@ _clean_omit_archive_tmp_json() {
     return 0
   fi
 
-  err_file="$(_goldfish_temp_file clean-omit-err)"
+  err_file="$(_g8ldfish_temp_file clean-omit-err)"
   omitted_path="${dest_path}.tmp.omitted.$$"
   if mv "$source_path/tmp" "$omitted_path" 2>"$err_file"; then
     rm -f "$err_file" 2>/dev/null || true
@@ -582,9 +582,9 @@ _clean_archive_path_json() {
   local source_path="$1" dest_path="$2" artifact="$3" err_file copy_err_file remove_err_file move_error='' copy_error='' remove_error='' cleanup_count=0
   local staged_dest_path='' finalize_error='' staging_cleanup_error='' omitted_tmp_json omitted_tmp_path=''
 
-  err_file="$(_goldfish_temp_file clean-move-err)"
-  copy_err_file="$(_goldfish_temp_file clean-copy-err)"
-  remove_err_file="$(_goldfish_temp_file clean-remove-err)"
+  err_file="$(_g8ldfish_temp_file clean-move-err)"
+  copy_err_file="$(_g8ldfish_temp_file clean-copy-err)"
+  remove_err_file="$(_g8ldfish_temp_file clean-remove-err)"
 
   if ! _clean_archive_source_allowed "$source_path" || ! _clean_archive_dest_allowed "$dest_path"; then
     rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
@@ -592,7 +592,7 @@ _clean_archive_path_json() {
       --arg artifact "$artifact" \
       --arg source "$source_path" \
       --arg dest "$dest_path" \
-      '{ok:false, artifact:$artifact, source:$source, dest:$dest, action:"unsafe_archive_path", error:"Refusing to archive paths outside Goldfish runtime archive boundaries."}'
+      '{ok:false, artifact:$artifact, source:$source, dest:$dest, action:"unsafe_archive_path", error:"Refusing to archive paths outside g8ldfish runtime archive boundaries."}'
     return 0
   fi
 
@@ -892,7 +892,7 @@ _clean_prepare_runs_json() {
 
   unregistered_processes_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
   unregistered_processes_count="$(printf '%s\n' "$unregistered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed")] | length')"
-  _run_logf 'Stopped %s unregistered Goldfish runtime process(es).' "$unregistered_processes_count"
+  _run_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
   stopped_processes_json="$(jq -nc \
     --argjson registered "$registered_processes_json" \
     --argjson unregistered "$unregistered_processes_json" \

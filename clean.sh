@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# clean.sh — Prepare a project for a fresh Goldfish run without launching workers
+# clean.sh — Prepare a project for a fresh g8ldfish run without launching workers
 #
 # Usage:
-#   goldfish clean [options]
+#   g8ldfish clean [options]
+#
+# Aliases: scavenge, sweep
 #
 # Options:
 #   --backlog    — Move all Backlog tickets back to Ready
@@ -69,7 +71,7 @@ _require_git_repo
 
 if [[ "$dangerous_mode" != 'true' ]]; then
   if _clean_prompt_allowed; then
-    _clean_prompt_yes_no "Clean Goldfish run history for $PROJECT_ROOT and remove unused Goldfish branches?" 'n' || _error 'Clean cancelled.'
+    _clean_prompt_yes_no "Clean g8ldfish run history for $PROJECT_ROOT and remove unused g8ldfish branches?" 'n' || _error 'Clean cancelled.'
   else
     _error 'clean requires --dangerous in non-interactive mode.'
   fi
@@ -118,7 +120,7 @@ CLEAN_SUMMARY_JSON="$(jq -n \
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   printf '%s\n' "$CLEAN_SUMMARY_JSON"
 else
-  print_banner 'Goldfish clean'
+  print_banner 'g8ldfish clean'
   print_field 'Runs cleaned' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.run_ids | join(", ")')"
   print_field 'Tickets prepared' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.tickets | map(.id) | join(", ")')"
   print_field 'Archived runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.archived_runs_count')"

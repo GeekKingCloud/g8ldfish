@@ -1,0 +1,87 @@
+{
+  "id": "2",
+  "title": "Add verification smoke test",
+  "status": "success",
+  "reason": "",
+  "agent_id": "001-2",
+  "branch": "worker/2-add-verification-smoke-test",
+  "worktree": ".g8ldfish/internal/orchestrator/worktrees/001/2-add-verification-smoke-test",
+  "commit_sha": "2222222222222222222222222222222222222222",
+  "log_file": ".g8ldfish/internal/orchestrator/runs/001/logs/2.attempt-1.log",
+  "agent_changelog_file": ".g8ldfish/internal/worker/temp/001-2_CHANGELOG.md",
+  "agent_lessons_file": ".g8ldfish/internal/worker/temp/001-2_LESSONS_LEARNED.md",
+  "completion_report_file": ".g8ldfish/internal/orchestrator/runs/001/notes/2.attempt-1.completion.json",
+  "phase": "implement",
+  "attempt": 1,
+  "summary": "Added a deterministic sample verification command.",
+  "evidence": {
+    "log_file": ".g8ldfish/internal/orchestrator/runs/001/logs/2.attempt-1.log",
+    "prompt_file": ".g8ldfish/internal/orchestrator/runs/001/tickets/2.attempt-1.prompt.md",
+    "agent_changelog_file": ".g8ldfish/internal/worker/temp/001-2_CHANGELOG.md",
+    "agent_lessons_file": ".g8ldfish/internal/worker/temp/001-2_LESSONS_LEARNED.md",
+    "completion_report_file": ".g8ldfish/internal/orchestrator/runs/001/notes/2.attempt-1.completion.json",
+    "worker_exit_code": 0,
+    "worker_base_timeout_seconds": 300,
+    "worker_timeout_fail_buffer_seconds": 0,
+    "worker_timeout_retry_count": 0,
+    "worker_timeout_seconds": 300,
+    "coding_agent": "codex",
+    "coding_agent_model": "",
+    "coding_agent_route": {
+      "adapter": "codex",
+      "model": "",
+      "agent_source": "default",
+      "model_source": "default",
+      "matched_disciplines": []
+    }
+  },
+  "recommended_next_step": "integrate",
+  "retry_mode": "fresh",
+  "completion_verdict": "complete",
+  "unmet_acceptance": [],
+  "unmet_proof": [],
+  "proof_status": "passed",
+  "implementation_status": "complete",
+  "local_verification_status": "passed",
+  "cleanup_status": "complete",
+  "block_classification": "unknown",
+  "commit_candidate": true,
+  "provisional_integration": false,
+  "verification_contract": {
+    "required": false,
+    "section_present": false,
+    "inferred": false,
+    "completion_mode": "local_only",
+    "target_runtime": "",
+    "required_proof": [],
+    "disallowed_substitutions": []
+  },
+  "completion_report": {
+    "verdict": "complete",
+    "acceptance": [
+      {
+        "criterion": "Sample project exposes an offline smoke verification command.",
+        "status": "passed",
+        "evidence": "package.json and src/check.js provide a deterministic node src/check.js path."
+      }
+    ],
+    "proof": [
+      {
+        "requirement": "Run deterministic sample verification.",
+        "status": "passed",
+        "evidence": "node src/check.js printed sample-project-ok."
+      }
+    ],
+    "remaining_gaps": [],
+    "requires_manual_follow_up": false,
+    "phases": {
+      "implementation": "complete",
+      "local_verification": "passed",
+      "proof": "passed",
+      "cleanup": "complete"
+    },
+    "block_classification": "unknown"
+  },
+  "archived_changelog_file": ".g8ldfish/internal/orchestrator/runs/001/notes/001-2_CHANGELOG.md",
+  "archived_lessons_file": ".g8ldfish/internal/orchestrator/runs/001/notes/001-2_LESSONS_LEARNED.md"
+}

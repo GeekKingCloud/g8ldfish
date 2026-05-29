@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# launchers.sh — coding-agent launcher helpers for Goldfish workers
+# launchers.sh — coding-agent launcher helpers for g8ldfish workers
 #
 # This module owns process launch, progress streaming, timeout steering, and
 # timeout evidence harvest for coding-agent adapters. Prompt content is prepared
@@ -9,7 +9,7 @@
 # Timeout handling, managed-launcher plumbing, and agent execution helpers.
 
 # ── Timeout Wrapper ───────────────────────────────────────────────────────────
-# Goldfish cannot rely on every agent launcher to implement time budgets. This
+# g8ldfish cannot rely on every agent launcher to implement time budgets. This
 # wrapper enforces the outer wall clock and then gives process trees a short
 # graceful stop before hard termination.
 _timeout_is_positive_integer() {
@@ -108,7 +108,7 @@ _truncate_text_for_json_arg() {
     return 0
   fi
 
-  printf '[goldfish truncated text to last %s bytes]\n' "$limit"
+  printf '[g8ldfish truncated text to last %s bytes]\n' "$limit"
   printf '%s' "$text" | tail -c "$limit"
 }
 
@@ -189,7 +189,7 @@ _any_nonempty_file() {
 
 # ── Process Registry ──────────────────────────────────────────────────────────
 # Registered processes are what cancel/clean/retry can stop later. Keep entries
-# scoped to Goldfish runtime paths so project cancellation does not leak outward.
+# scoped to g8ldfish runtime paths so project cancellation does not leak outward.
 _process_registry_root() {
   printf '%s/runtime/processes' "$ORCHESTRATOR_ROOT"
 }
@@ -393,7 +393,7 @@ _wait_for_background_command() {
 }
 
 # ── Progress Marker Streaming ─────────────────────────────────────────────────
-# Workers write structured markers to stdout; Goldfish streams the summaries to the
+# Workers write structured markers to stdout; g8ldfish streams the summaries to the
 # operator while preserving full logs for debugging.
 _extract_progress_markers_json() {
   local log_file="$1"
@@ -993,7 +993,7 @@ _run_worker_agent() {
   temp_root="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.temp_root // empty')"
   execution_mode="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.execution_mode // "approval-aware"')"
 
-  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
   mkdir -p "$ticket_scratchpad_dir"
 
   (
@@ -1059,7 +1059,7 @@ _run_synthesis_agent() {
   ticket_id=$(_jq_text '.id' "$ticket_file")
   ticket_title=$(_jq_text '.title' "$ticket_file")
 
-  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
   mkdir -p "$(_run_scratchpad_dir)"
 
   (
@@ -1094,7 +1094,7 @@ _run_verifier_agent() {
   ticket_title=$(_jq_text '.title' "$ticket_file")
   timeout_seconds="$(_ticket_worker_timeout_seconds "$ticket_file")"
 
-  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
     _load_coding_agent_for_ticket "$ticket_file"
@@ -1125,7 +1125,7 @@ _run_verifier_agent() {
 _run_reevaluation_agent() {
   local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6"
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
@@ -1152,7 +1152,7 @@ _run_reevaluation_agent() {
 _run_recovery_agent() {
   local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" recovery_json_file="$5" recovery_plan_file="$6"
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
@@ -1178,7 +1178,7 @@ _run_recovery_agent() {
 _run_batch_assessment_agent() {
   local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" candidates_file="$5" assessment_json_file="$6"
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"

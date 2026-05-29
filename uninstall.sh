@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# uninstall.sh — Remove a local Goldfish install
+# uninstall.sh — Remove a local g8ldfish install
 #
 # Usage:
-#   goldfish uninstall
+#   g8ldfish uninstall
+#
+# Aliases: flush, purge
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-INSTALL_DIR="$HOME/.goldfish"
+INSTALL_DIR="$HOME/.g8ldfish"
 BIN_DIR="$HOME/.local/bin"
 
 # ── Confirmation ──────────────────────────────────────────────────────────────
 confirmation_response() {
   local prompt="$1"
-  local response="${GOLDFISH_UNINSTALL_CONFIRM_RESPONSE:-}"
+  local response="${G8LDFISH_UNINSTALL_CONFIRM_RESPONSE:-}"
 
   if [[ -n "$response" ]]; then
     printf '%s\n' "$response"
@@ -29,12 +31,12 @@ confirmation_response() {
 
 printf '\n'
 printf '+--------------------------------------------------+\n'
-printf '|               Goldfish — uninstall                   |\n'
+printf '|               g8ldfish — uninstall                   |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
 
 # ── Remove Launchers ──────────────────────────────────────────────────────────
-for _bin in goldfish gf; do
+for _bin in g8ldfish goldfish gf g8; do
   if [[ -e "$BIN_DIR/$_bin" ]]; then
     rm "$BIN_DIR/$_bin"
     printf '  [REMOVED]  %s/%s\n' "$BIN_DIR" "$_bin"
@@ -50,9 +52,9 @@ for _bin in goldfish gf; do
 done
 
 # ── Remove Install Tree ───────────────────────────────────────────────────────
-# Project .goldfish folders are runtime data for user projects and are deliberately
+# Project .g8ldfish folders are runtime data for user projects and are deliberately
 # left untouched by uninstall.
-confirm="$(confirmation_response "Remove Goldfish install at $INSTALL_DIR? [y/N]: ")"
+confirm="$(confirmation_response "Remove g8ldfish install at $INSTALL_DIR? [y/N]: ")"
 case "${confirm:-n}" in
   y|Y|yes|YES)
     rm -rf -- "$INSTALL_DIR"
@@ -63,5 +65,5 @@ case "${confirm:-n}" in
     ;;
 esac
 
-printf '\n  Goldfish uninstalled.\n'
-printf '  Your project .goldfish/ folders are untouched.\n\n'
+printf '\n  g8ldfish uninstalled.\n'
+printf '  Your project .g8ldfish/ folders are untouched.\n\n'

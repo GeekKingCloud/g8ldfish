@@ -2,7 +2,9 @@
 # run.sh — Orchestrate ready tickets with short-lived workers
 #
 # Usage:
-#   goldfish run [latest|RUN_ID] [options]
+#   g8ldfish run [latest|RUN_ID] [options]
+#
+# Aliases: swim, execute
 #
 # Options:
 #   --parallel <n>     — Maximum concurrent workers (1-5)
@@ -75,10 +77,10 @@ while [[ $# -gt 0 ]]; do
       exit 0 ;;
     *)
       if [[ -n "$run_requested" ]]; then
-        _error "Only one run id may be provided. Use: goldfish run [latest|RUN_ID]."
+        _error "Only one run id may be provided. Use: g8ldfish run [latest|RUN_ID]."
       fi
       if ! run_requested="$(normalize_run_selector "$1")"; then
-        _error "Unknown run id: $1. Use 'goldfish run', 'goldfish run latest', or 'goldfish run RUN_ID'."
+        _error "Unknown run id: $1. Use 'g8ldfish run', 'g8ldfish run latest', or 'g8ldfish run RUN_ID'."
       fi
       shift ;;
   esac
@@ -147,7 +149,7 @@ _run_logf 'Finished orchestration with status %s.' "$(printf '%s\n' "$SUMMARY_JS
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   printf '%s\n' "$SUMMARY_JSON"
 else
-  print_banner 'Goldfish run'
+  print_banner 'g8ldfish run'
   print_field 'Run' "$RUN_ID"
   print_field 'Status' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status')"
   print_field 'Processed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.processed | join(", ")')"

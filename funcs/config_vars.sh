@@ -1,4 +1,4 @@
-# Goldfish default project config values. This is sourced as inert assignment data
+# g8ldfish default project config values. This is sourced as inert assignment data
 # by config helpers and intentionally has no shebang or executable logic.
 #
 # Keep this file declarative: no command substitution, host-specific launchers,
@@ -10,8 +10,8 @@ CODING_AGENT_DEFAULT=
 CODING_AGENT_MODEL_DEFAULT=
 BASE_BRANCH=dev
 BASE_REMOTE=origin
-GOLDFISH_BRANCH=goldfish
-GOLDFISH_TIMEZONE="UTC"
+G8LDFISH_BRANCH=g8ldfish
+TIMEZONE="UTC"
 VERIFY_CMD="true"
 WORKER_TIMEOUT_XS=300
 WORKER_TIMEOUT_S=600

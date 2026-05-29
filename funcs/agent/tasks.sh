@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tasks.sh — reusable non-ticket coding-agent task helpers for Goldfish
+# tasks.sh — reusable non-ticket coding-agent task helpers for g8ldfish
 
 # ── Task Artifacts ────────────────────────────────────────────────────────────
 # Agent tasks are advisory/non-ticket jobs. Each task gets its own request,
@@ -37,30 +37,71 @@ _agent_task_write_prompt() {
     printf '\n\n## Task Files\n\n'
     printf -- '- Request JSON: `%s`\n' "$request_file"
     printf -- '- Output JSON: `%s`\n' "$output_file"
-    printf '\nRead the request JSON exactly as written. Write exactly one JSON object to the output file. Do not mutate Goldfish state files, adapter state, git branches, or run lifecycle artifacts unless this prompt explicitly names a writable output file.\n'
+    printf '\nRead the request JSON exactly as written. Write exactly one JSON object to the output file. Do not mutate g8ldfish state files, adapter state, git branches, or run lifecycle artifacts unless this prompt explicitly names a writable output file.\n'
   } >> "$prompt_file"
 }
 
 # ── Agent Launch ──────────────────────────────────────────────────────────────
 # The coding agent may draft or assess, but it must write only the requested
-# output JSON. Goldfish core remains responsible for state, git, and lifecycle
+# output JSON. g8ldfish core remains responsible for state, git, and lifecycle
 # decisions after validation.
+_agent_task_git_status_snapshot() {
+  local worktree="$1"
+  shift || true
+  local ignored_path rel_path status_line status_path
+  local -a ignored_exact=() ignored_dirs=()
+
+  for ignored_path in "${@}"; do
+    [[ -n "$ignored_path" ]] || continue
+    case "$ignored_path" in
+      "$worktree")
+        ignored_dirs+=('.')
+        ;;
+      "$worktree"/*)
+        rel_path="${ignored_path#"$worktree"/}"
+        if [[ -d "$ignored_path" ]]; then
+          ignored_dirs+=("$rel_path")
+        else
+          ignored_exact+=("$rel_path")
+        fi
+        ;;
+    esac
+  done
+
+  git -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null \
+    | while IFS= read -r status_line; do
+        status_path="${status_line:3}"
+        for rel_path in "${ignored_exact[@]}"; do
+          [[ "$status_path" == "$rel_path" ]] && continue 2
+        done
+        for rel_path in "${ignored_dirs[@]}"; do
+          [[ "$rel_path" == '.' || "$status_path" == "$rel_path" || "$status_path" == "$rel_path"/* ]] && continue 2
+        done
+        printf '%s\n' "$status_line"
+      done \
+    | sort
+}
+
 _agent_task_run() {
   local task_name="$1" prompt_asset="$2" request_file="$3" output_file="$4" prompt_file="$5" log_file="$6" worktree="$7" timeout_seconds="${8:-${SYNTHESIS_TIMEOUT:-300}}"
-  local agent_id cleanup_worktree='false' rc=0
+  local agent_id cleanup_worktree='false' mutation_guard='false' status_before='' status_after='' rc=0
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute coding-agent tasks.'
+  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute coding-agent tasks.'
   mkdir -p "$(dirname "$output_file")" "$(dirname "$prompt_file")" "$(dirname "$log_file")"
   : > "$output_file"
   _agent_task_write_prompt "$prompt_file" "$prompt_asset" "$request_file" "$output_file"
-  GOLDFISH_AGENT_TASK_SEQUENCE="${GOLDFISH_AGENT_TASK_SEQUENCE:-0}"
-  GOLDFISH_AGENT_TASK_SEQUENCE=$((GOLDFISH_AGENT_TASK_SEQUENCE + 1))
-  agent_id="agent-task-${task_name}-${GOLDFISH_AGENT_TASK_SEQUENCE}-$$"
+  G8LDFISH_AGENT_TASK_SEQUENCE="${G8LDFISH_AGENT_TASK_SEQUENCE:-0}"
+  G8LDFISH_AGENT_TASK_SEQUENCE=$((G8LDFISH_AGENT_TASK_SEQUENCE + 1))
+  agent_id="agent-task-${task_name}-${G8LDFISH_AGENT_TASK_SEQUENCE}-$$"
   case "$worktree" in
     "$ORCHESTRATOR_ROOT"/worktrees/*/integration)
       cleanup_worktree='true'
       ;;
   esac
+  if [[ "$cleanup_worktree" != 'true' ]] && git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    mutation_guard='true'
+    status_before="$(_agent_task_git_status_snapshot "$worktree" "${CONFIG_ROOT:-}" "$request_file" "$output_file" "$prompt_file" "$log_file")"
+  fi
 
   (
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
@@ -92,6 +133,13 @@ _agent_task_run() {
     if [[ "$cleanup_worktree" == 'true' && ( -d .git || -f .git ) ]]; then
       git reset --hard HEAD > /dev/null 2>&1 || true
       git clean -fd > /dev/null 2>&1 || true
+    fi
+    if [[ "$mutation_guard" == 'true' ]]; then
+      status_after="$(_agent_task_git_status_snapshot "$worktree" "${CONFIG_ROOT:-}" "$request_file" "$output_file" "$prompt_file" "$log_file")"
+      if [[ "$status_after" != "$status_before" ]]; then
+        printf 'Error: coding-agent task %s mutated non-disposable worktree files.\n' "$task_name" >&2
+        rc=1
+      fi
     fi
     exit "$rc"
   )

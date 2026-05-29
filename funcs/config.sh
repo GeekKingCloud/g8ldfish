@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# config.sh — config, runtime path, and project bootstrap helpers for Goldfish
+# config.sh — config, runtime path, and project bootstrap helpers for g8ldfish
 
-# ── Goldfish Runtime Paths ────────────────────────────────────────────────────────
-_goldfish_root() {
-  printf '%s/.goldfish' "$PROJECT_ROOT"
+# ── g8ldfish Runtime Paths ────────────────────────────────────────────────────────
+_g8ldfish_root() {
+  printf '%s/.g8ldfish' "$PROJECT_ROOT"
 }
 
 _config_root() {
-  printf '%s' "$(_goldfish_root)"
+  printf '%s' "$(_g8ldfish_root)"
 }
 
 _internal_root() {
-  printf '%s/internal' "$(_goldfish_root)"
+  printf '%s/internal' "$(_g8ldfish_root)"
 }
 
 _legacy_orchestrator_root() {
-  printf '%s/orchestrator' "$(_goldfish_root)"
+  printf '%s/orchestrator' "$(_g8ldfish_root)"
 }
 
 _orchestrator_root() {
@@ -23,7 +23,7 @@ _orchestrator_root() {
 }
 
 _legacy_worker_root() {
-  printf '%s/worker' "$(_goldfish_root)"
+  printf '%s/worker' "$(_g8ldfish_root)"
 }
 
 _worker_root() {
@@ -39,12 +39,12 @@ _orchestrator_worktrees_root() {
 }
 
 _config_file() {
-  printf '%s/config.env' "$(_goldfish_root)"
+  printf '%s/config.env' "$(_g8ldfish_root)"
 }
 
 # ── Ticket-Manager Adapter Selection ──────────────────────────────────────────
 # ADAPTER maps directly to a packaged adapter folder name. Project overrides
-# live under .goldfish/internal, with legacy paths read only for migration support.
+# live under .g8ldfish/internal, with legacy paths read only for migration support.
 _adapter_root() {
   printf '%s\n' "${ORCHESTRATOR_ADAPTER_ROOT:-$ORCHESTRATOR_DIR/adapters/ticket_managers}"
 }
@@ -91,7 +91,7 @@ _validate_adapter() {
 _require_selected_adapter_name() {
   local selected
   selected="$(_selected_adapter_name)"
-  [[ -n "$selected" ]] || _error "No adapter configured. Set ADAPTER in .goldfish/config.env."
+  [[ -n "$selected" ]] || _error "No adapter configured. Set ADAPTER in .g8ldfish/config.env."
   printf '%s\n' "$selected"
 }
 
@@ -238,7 +238,7 @@ _coding_agent_selection_for_ticket_json() {
   local agent_source="default" model_source="default" matched_json='[]'
 
   [[ -f "$ticket_file" ]] || _error "Missing ticket file for coding-agent routing: $ticket_file"
-  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   while IFS= read -r discipline || [[ -n "$discipline" ]]; do
     discipline="${discipline//$'\r'/}"
@@ -301,7 +301,7 @@ _coding_agent_selection_for_ticket_json() {
   elif [[ "$model_source" == "default" ]]; then
     selected_model=""
   fi
-  [[ -n "$selected_agent" ]] || _error 'Set CODING_AGENT_DEFAULT in .goldfish/config.env to execute workers.'
+  [[ -n "$selected_agent" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   if [[ -n "$model_effective_agent" && "$model_effective_agent" != "$selected_agent" ]]; then
     _error "Ticket has conflicting coding-agent adapter/model discipline routes: $agent_source and $model_source."
@@ -398,6 +398,14 @@ _shared_project_context_metadata_file() {
   printf '%s/metadata.json' "$(_shared_project_context_dir)"
 }
 
+_shared_project_context_references_dir() {
+  printf '%s/references' "$(_shared_project_context_dir)"
+}
+
+_shared_project_context_references_index_file() {
+  printf '%s/references.json' "$(_shared_project_context_dir)"
+}
+
 _shared_project_context_current_file() {
   local legacy_file analysis_file
   legacy_file="$(_shared_project_context_file)"
@@ -429,6 +437,22 @@ _shared_research_file() {
 }
 
 _shared_spec_file() {
+  printf '%s/spec.md' "$(_shared_spec_dir)"
+}
+
+_shared_spec_dir() {
+  printf '%s/spec' "$CONFIG_ROOT"
+}
+
+_shared_spec_references_dir() {
+  printf '%s/references' "$(_shared_spec_dir)"
+}
+
+_shared_spec_references_index_file() {
+  printf '%s/references.json' "$(_shared_spec_dir)"
+}
+
+_legacy_shared_spec_file() {
   printf '%s/spec.md' "$CONFIG_ROOT"
 }
 
@@ -456,21 +480,21 @@ _agent_temp_root() {
   printf '%s/temp' "$WORKER_ROOT"
 }
 
-_goldfish_temp_root() {
+_g8ldfish_temp_root() {
   if [[ -n "${ORCHESTRATOR_TEMP_ROOT:-}" ]]; then
     printf '%s\n' "$ORCHESTRATOR_TEMP_ROOT"
   elif [[ -n "${WORKER_ROOT:-}" ]]; then
     _agent_temp_root
   elif [[ -n "${PROJECT_ROOT:-}" ]]; then
-    printf '%s/.goldfish/internal/worker/temp\n' "$PROJECT_ROOT"
+    printf '%s/.g8ldfish/internal/worker/temp\n' "$PROJECT_ROOT"
   else
-    _error 'Cannot create Goldfish temp files before PROJECT_ROOT is set.'
+    _error 'Cannot create g8ldfish temp files before PROJECT_ROOT is set.'
   fi
 }
 
-_goldfish_temp_file() {
-  local prefix="${1:-goldfish}" root
-  root="$(_goldfish_temp_root)"
+_g8ldfish_temp_file() {
+  local prefix="${1:-g8ldfish}" root
+  root="$(_g8ldfish_temp_root)"
   mkdir -p "$root"
   mktemp "$root/${prefix}.XXXXXX"
 }
@@ -507,7 +531,7 @@ _export_git_safe_directories() {
 
 # ── Bootstrap Defaults ────────────────────────────────────────────────────────
 _example_root() {
-  printf '%s/.goldfish.example' "$ORCHESTRATOR_DIR"
+  printf '%s/.g8ldfish.example' "$ORCHESTRATOR_DIR"
 }
 
 _write_default_config() {
@@ -534,7 +558,120 @@ _write_default_research_file() {
 }
 
 _write_default_spec_file() {
-  cp "$(_example_root)/spec.md" "$1"
+  mkdir -p "$(dirname "$1")"
+  cp "$(_example_root)/spec/spec.md" "$1"
+}
+
+_ensure_json_array_file() {
+  local file="$1"
+  mkdir -p "$(dirname "$file")"
+  if [[ ! -s "$file" ]] || ! jq -e 'type == "array"' "$file" > /dev/null 2>&1; then
+    printf '[]\n' > "$file"
+  fi
+}
+
+_migrate_shared_spec_file() {
+  local legacy_file spec_file
+  legacy_file="$(_legacy_shared_spec_file)"
+  spec_file="$(_shared_spec_file)"
+  mkdir -p "$(_shared_spec_dir)" "$(_shared_spec_references_dir)"
+
+  if [[ -f "$legacy_file" && ! -f "$spec_file" ]]; then
+    mv "$legacy_file" "$spec_file"
+    return 0
+  fi
+  if [[ -f "$legacy_file" && -f "$spec_file" ]] && cmp -s "$legacy_file" "$spec_file"; then
+    rm -f "$legacy_file"
+  fi
+}
+
+_reference_slug() {
+  local value="$1"
+  value="$(basename "$value")"
+  value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+  [[ -n "$value" ]] || value='reference'
+  printf '%s\n' "$value"
+}
+
+_copy_reference_material() {
+  local source_path="$1" destination_dir="$2" slug destination
+  [[ -e "$source_path" ]] || return 1
+  mkdir -p "$destination_dir"
+  slug="$(_reference_slug "$source_path")"
+  destination="$destination_dir/$slug"
+  if [[ -e "$destination" ]]; then
+    destination="$destination_dir/$(date +%s)-$slug"
+  fi
+  if [[ -d "$source_path" ]]; then
+    cp -R "$source_path" "$destination"
+  else
+    cp "$source_path" "$destination"
+  fi
+  printf '%s\n' "$destination"
+}
+
+_physical_existing_path() {
+  local path="$1" dir
+  if [[ -d "$path" ]]; then
+    (cd "$path" && pwd -P)
+  elif [[ -e "$path" ]]; then
+    dir="$(cd "$(dirname "$path")" && pwd -P)"
+    printf '%s/%s\n' "$dir" "$(basename "$path")"
+  else
+    printf '%s\n' "$path"
+  fi
+}
+
+_path_is_allowed_reference_source() {
+  local source_path="$1" allowed_sources_json="${2:-[]}" count i allowed source_real allowed_real
+  source_real="$(_physical_existing_path "$source_path")"
+  count="$(printf '%s\n' "$allowed_sources_json" | jq 'if type == "array" then length else 0 end' 2>/dev/null || printf '0')"
+  i=0
+  while (( i < count )); do
+    allowed="$(printf '%s\n' "$allowed_sources_json" | jq -r --argjson i "$i" '.[$i] // empty')"
+    if [[ -n "$allowed" ]]; then
+      allowed_real="$(_physical_existing_path "$allowed")"
+      if [[ -e "$source_path" && -e "$allowed" && "$source_path" -ef "$allowed" ]]; then
+        return 0
+      fi
+      if [[ "$source_path" == "$allowed" || "$source_path" == "$allowed"/* || "$source_real" == "$allowed_real" || "$source_real" == "$allowed_real"/* ]]; then
+        return 0
+      fi
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+_merge_reference_index_from_output() {
+  local output_json="$1" index_file="$2" references_dir="$3" allowed_sources_json="${4:-[]}" temp_file new_file new_refs indexed_refs count i source_path copied_path
+  mkdir -p "$references_dir"
+  _ensure_json_array_file "$index_file"
+  temp_file="${index_file}.tmp.$$"
+  new_file="${index_file}.new.$$"
+  new_refs="$(printf '%s\n' "$output_json" | jq -c '(.references // []) | if type == "array" then map(select(type == "object")) else [] end')"
+  indexed_refs='[]'
+  count="$(printf '%s\n' "$new_refs" | jq 'length')"
+  i=0
+  while (( i < count )); do
+    source_path="$(printf '%s\n' "$new_refs" | jq -r --argjson i "$i" '.[$i].source_path // .[$i].path // empty')"
+    copied_path="$(printf '%s\n' "$new_refs" | jq -r --argjson i "$i" '.[$i].copied_path // empty')"
+    if [[ -z "$copied_path" && -n "$source_path" && -e "$source_path" ]] && _path_is_allowed_reference_source "$source_path" "$allowed_sources_json"; then
+      copied_path="$(_copy_reference_material "$source_path" "$references_dir" 2>/dev/null || true)"
+    fi
+    indexed_refs="$(printf '%s\n' "$new_refs" | jq -c \
+      --argjson existing "$indexed_refs" \
+      --argjson i "$i" \
+      --arg copied_path "$copied_path" \
+      '$existing + [(.[$i] + {
+        copied_path: (if $copied_path == "" then (.[$i].copied_path // null) else $copied_path end)
+      })]')"
+    i=$((i + 1))
+  done
+  printf '%s\n' "$indexed_refs" > "$new_file"
+  jq -s '.[0] + .[1]' "$index_file" "$new_file" > "$temp_file"
+  rm -f "$new_file"
+  mv "$temp_file" "$index_file"
 }
 
 # ── Inert Config Parsing ──────────────────────────────────────────────────────
@@ -752,7 +889,7 @@ _migrate_legacy_internal_layout() {
 
   pairs="$(_legacy_orchestrator_root)|$(_orchestrator_root)
 $(_legacy_worker_root)|$(_worker_root)
-$(_goldfish_root)/adapters|$(_internal_root)/adapters"
+$(_g8ldfish_root)/adapters|$(_internal_root)/adapters"
 
   while IFS='|' read -r legacy_path new_path; do
     [[ -n "$legacy_path" && -d "$legacy_path" ]] || continue
@@ -801,11 +938,11 @@ _config_template() {
   example_research_agent="$(printf '%s\n' "$coding_agents" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^custom$' | sed -n '2p')"
 
   cat <<EOF
-# .goldfish/config.env - Goldfish project configuration
+# .g8ldfish/config.env - g8ldfish project configuration
 #
 # This file is local project config. Keep it out of git when it contains
 # machine-specific adapter selections or secrets. Shared worker/runtime
-# internal artifacts live under .goldfish/internal/ and can be reviewed separately.
+# internal artifacts live under .g8ldfish/internal/ and can be reviewed separately.
 
 # -- Adapters ------------------------------------------------------------------
 # Ticket-manager adapter folder name.
@@ -825,22 +962,22 @@ CODING_AGENT_MODEL_DEFAULT=$(_config_default_value CODING_AGENT_MODEL_DEFAULT)
 # CODING_AGENT_MODEL_FOR_FRONTEND=sonnet
 # CODING_AGENT_FOR_RESEARCH=${example_research_agent:-adapter-folder}
 # CODING_AGENT_MODEL_FOR_RESEARCH=gpt-5.2
-# Workers always run on the same machine and OS as Goldfish.
+# Workers always run on the same machine and OS as g8ldfish.
 # When a ticket needs proof on another runtime, use runtime grants instead of a worker-runtime override.
 
 # -- Git branches --------------------------------------------------------------
-# Branch Goldfish starts integration work from when BASE_BRANCH exists locally or on
+# Branch g8ldfish starts integration work from when BASE_BRANCH exists locally or on
 # BASE_REMOTE.
 BASE_BRANCH=$(_config_default_value BASE_BRANCH)
 # Remote consulted only when BASE_BRANCH is not available locally.
 BASE_REMOTE=$(_config_default_value BASE_REMOTE)
 # Durable branch that receives integrated ticket commits and can be used as the PR source.
-GOLDFISH_BRANCH=$(_config_default_value GOLDFISH_BRANCH)
+G8LDFISH_BRANCH=$(_config_default_value G8LDFISH_BRANCH)
 
 # -- Timestamps ----------------------------------------------------------------
-# Controls Goldfish-created runtime timestamps and human progress log timestamps.
+# Controls g8ldfish-created runtime timestamps and human progress log timestamps.
 # Use UTC, MEXICO, or an IANA name such as America/Mexico_City.
-GOLDFISH_TIMEZONE=$(_config_default_value GOLDFISH_TIMEZONE)
+TIMEZONE=$(_config_default_value TIMEZONE)
 
 # -- Verification --------------------------------------------------------------
 # Runs inside worker worktrees, verifier worktrees, and the integration worktree. Set to true to disable executable verification.
@@ -861,11 +998,11 @@ WORKER_TIMEOUT_XL=$(_config_default_value WORKER_TIMEOUT_XL)
 WORKER_TIMEOUT_FAIL_BUFFER=$(_config_default_value WORKER_TIMEOUT_FAIL_BUFFER)
 # Shared wrap-up window after a coding-agent worker hits its soft timeout.
 WORKER_WRAPUP_TIMEOUT=$(_config_default_value WORKER_WRAPUP_TIMEOUT)
-# Maximum failed attempts for a ticket before Goldfish stops retrying it in the same run.
+# Maximum failed attempts for a ticket before g8ldfish stops retrying it in the same run.
 MAX_FAILURES=$(_config_default_value MAX_FAILURES)
 
 # -- Coordinator features ------------------------------------------------------
-# When enabled, Goldfish may launch a fresh verifier worker on retries or higher-risk tickets before integration.
+# When enabled, g8ldfish may launch a fresh verifier worker on retries or higher-risk tickets before integration.
 ENABLE_INDEPENDENT_VERIFY=$(_config_default_value ENABLE_INDEPENDENT_VERIFY)
 # Time budget for adapter-operation turns, in seconds.
 ADAPTER_TIMEOUT=$(_config_default_value ADAPTER_TIMEOUT)
@@ -917,7 +1054,7 @@ print(datetime.now(timezone.utc).astimezone(ZoneInfo(sys.argv[1])).isoformat(tim
   if command -v pwsh >/dev/null 2>&1; then
     pwsh -NoProfile -Command '$tz=[System.TimeZoneInfo]::FindSystemTimeZoneById($args[0]); $dt=[System.TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow,$tz); $dt.ToString("yyyy-MM-ddTHH:mm:sszzz")' "$timezone" 2>/dev/null && return
   fi
-  printf 'goldfish: GOLDFISH_TIMEZONE="%s" requires IANA timezone support from system date, python, or pwsh\n' "$timezone" >&2
+  printf 'g8ldfish: TIMEZONE="%s" requires IANA timezone support from system date, python, or pwsh\n' "$timezone" >&2
   return 1
 }
 
@@ -937,12 +1074,12 @@ print(datetime.fromtimestamp(int(sys.argv[2]), timezone.utc).astimezone(ZoneInfo
   if command -v pwsh >/dev/null 2>&1; then
     pwsh -NoProfile -Command '$tz=[System.TimeZoneInfo]::FindSystemTimeZoneById($args[0]); $dt=[System.DateTimeOffset]::FromUnixTimeSeconds([int64]$args[1]); $local=[System.TimeZoneInfo]::ConvertTime($dt,$tz); $local.ToString("yyyy-MM-ddTHH:mm:sszzz")' "$timezone" "$epoch" 2>/dev/null && return
   fi
-  printf 'goldfish: GOLDFISH_TIMEZONE="%s" requires IANA timezone support from system date, python, or pwsh\n' "$timezone" >&2
+  printf 'g8ldfish: TIMEZONE="%s" requires IANA timezone support from system date, python, or pwsh\n' "$timezone" >&2
   return 1
 }
 
 _timestamp_at_epoch() {
-  local epoch="$1" timezone="${GOLDFISH_TIMEZONE:-UTC}"
+  local epoch="$1" timezone="${TIMEZONE:-UTC}"
   case "$(printf '%s' "$timezone" | tr '[:upper:]' '[:lower:]')" in
     utc|z|etc/utc)
       _timestamp_format_utc_at_epoch "$epoch"
@@ -961,7 +1098,7 @@ _timestamp_at_epoch() {
 }
 
 _timestamp() {
-  local timezone="${GOLDFISH_TIMEZONE:-UTC}"
+  local timezone="${TIMEZONE:-UTC}"
   case "$(printf '%s' "$timezone" | tr '[:upper:]' '[:lower:]')" in
     utc|z|etc/utc)
       date -u +"%Y-%m-%dT%H:%M:%SZ"
@@ -1002,7 +1139,7 @@ _sync_config_vars() {
     [[ -z "$key" ]] && continue
 
     if ! _config_file_has_key "$file" "$key"; then
-      printf '\n# Added by goldfish update from funcs/config_vars.sh\n%s\n' "$line" >> "$file"
+      printf '\n# Added by g8ldfish update from funcs/config_vars.sh\n%s\n' "$line" >> "$file"
     fi
   done < <(_config_defaults)
 }
@@ -1031,6 +1168,38 @@ _migrate_coding_agent_config_key() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^[[:space:]]*CODING_AGENT[[:space:]]*= ]]; then
       printf '%s\n' "$(_format_env_assignment "CODING_AGENT_DEFAULT" "$legacy_value")"
+      continue
+    fi
+    printf '%s\n' "$line"
+  done < "$file" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+_migrate_timezone_config_key() {
+  local file="$1" legacy_value="" tmp line
+  [[ -f "$file" ]] || return 0
+
+  if ! _config_file_defines_key "$file" 'G8LDFISH_TIMEZONE'; then
+    return 0
+  fi
+
+  if _config_file_defines_key "$file" 'TIMEZONE'; then
+    _remove_config_key "$file" 'G8LDFISH_TIMEZONE' >/dev/null 2>&1 || true
+    return 0
+  fi
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*G8LDFISH_TIMEZONE[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    if ! _config_parse_value_into legacy_value "${BASH_REMATCH[1]}"; then
+      _error "Invalid config value for G8LDFISH_TIMEZONE in $file. Use a plain KEY=value assignment or quote the value."
+    fi
+    break
+  done < "$file"
+
+  tmp="${file}.tmp.$$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*G8LDFISH_TIMEZONE[[:space:]]*= ]]; then
+      printf '%s\n' "$(_format_env_assignment "TIMEZONE" "$legacy_value")"
       continue
     fi
     printf '%s\n' "$line"
@@ -1067,7 +1236,7 @@ _ensure_config() {
   export CONFIG_ROOT ORCHESTRATOR_ROOT WORKER_ROOT
   _migrate_legacy_internal_layout
   mkdir -p \
-    "$(_goldfish_root)" \
+    "$(_g8ldfish_root)" \
     "$CONFIG_ROOT" \
     "$(_internal_root)" \
     "$ORCHESTRATOR_ROOT" \
@@ -1075,16 +1244,23 @@ _ensure_config() {
     "$(_orchestrator_worktrees_root)" \
     "$ORCHESTRATOR_ROOT/runtime/processes" \
     "$(_shared_project_context_dir)" \
+    "$(_shared_project_context_references_dir)" \
+    "$(_shared_spec_dir)" \
+    "$(_shared_spec_references_dir)" \
     "$WORKER_ROOT" \
     "$(_shared_research_dir)" \
     "$(_agent_temp_root)"
   _migrate_worker_context_files
+  _migrate_shared_spec_file
   [[ -s "$(_config_file)" ]] || _write_default_config "$(_config_file)"
   _migrate_coding_agent_config_key "$(_config_file)"
+  _migrate_timezone_config_key "$(_config_file)"
   _sync_config_vars "$(_config_file)"
   [[ -f "$(_shared_project_context_file)" ]] || _write_default_project_context "$(_shared_project_context_file)"
   [[ -f "$(_shared_project_context_analysis_file)" ]] || cp "$(_shared_project_context_file)" "$(_shared_project_context_analysis_file)"
   [[ -f "$(_shared_project_context_metadata_file)" ]] || jq -n '{classification:"existing prototype", evidence:[], key_files:[], missing_foundations:[], constraints:[], verification_commands:[]}' > "$(_shared_project_context_metadata_file)"
+  _ensure_json_array_file "$(_shared_project_context_references_index_file)"
+  _ensure_json_array_file "$(_shared_spec_references_index_file)"
   [[ -f "$(_shared_changelog_file)" ]] || _write_default_changelog "$(_shared_changelog_file)"
   [[ -f "$(_shared_lessons_file)" ]] || _write_default_lessons "$(_shared_lessons_file)"
   [[ -f "$(_shared_research_file)" ]] || _write_default_research_file "$(_shared_research_file)"
@@ -1103,7 +1279,7 @@ _reject_deprecated_project_config_keys() {
   local file="$1"
 
   if _config_file_defines_key "$file" 'PROJECT_NAME'; then
-    _error "PROJECT_NAME is no longer supported. Remove it; Goldfish already knows the project from the repo path."
+    _error "PROJECT_NAME is no longer supported. Remove it; g8ldfish already knows the project from the repo path."
   fi
   if _config_file_defines_key "$file" 'CODING_AGENT'; then
     _error "CODING_AGENT is no longer supported. Rename it to CODING_AGENT_DEFAULT."
@@ -1112,13 +1288,13 @@ _reject_deprecated_project_config_keys() {
     _error "GIT_REMOTE is no longer supported. Rename it to BASE_REMOTE."
   fi
   if _config_file_defines_key "$file" 'WORKER_RUNTIME'; then
-    _error "WORKER_RUNTIME is no longer supported. Goldfish workers always run on the same OS as the Goldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
+    _error "WORKER_RUNTIME is no longer supported. g8ldfish workers always run on the same OS as the g8ldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
   fi
   if _config_file_defines_key "$file" 'WORKER_VERIFY_CMD'; then
-    _error "WORKER_VERIFY_CMD is no longer supported. Goldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
+    _error "WORKER_VERIFY_CMD is no longer supported. g8ldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
   fi
   if _config_file_defines_key "$file" 'PROOF_RUNTIME_CAPABILITIES'; then
-    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the Goldfish host runtime plus runtime grants."
+    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the g8ldfish host runtime plus runtime grants."
   fi
 }
 
@@ -1127,19 +1303,19 @@ _reject_deprecated_adapter_override_keys() {
   [[ -f "$file" ]] || return 0
 
   if _config_file_defines_key "$file" 'PROJECT_NAME'; then
-    _error "PROJECT_NAME is no longer supported in $file. Remove it; Goldfish already knows the project from the repo path."
+    _error "PROJECT_NAME is no longer supported in $file. Remove it; g8ldfish already knows the project from the repo path."
   fi
   if _config_file_defines_key "$file" 'GIT_REMOTE'; then
     _error "GIT_REMOTE is no longer supported in $file. Rename it to BASE_REMOTE."
   fi
   if _config_file_defines_key "$file" 'WORKER_RUNTIME'; then
-    _error "WORKER_RUNTIME is no longer supported in $file. Goldfish workers always run on the same OS as the Goldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
+    _error "WORKER_RUNTIME is no longer supported in $file. g8ldfish workers always run on the same OS as the g8ldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
   fi
   if _config_file_defines_key "$file" 'WORKER_VERIFY_CMD'; then
-    _error "WORKER_VERIFY_CMD is no longer supported in $file. Goldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
+    _error "WORKER_VERIFY_CMD is no longer supported in $file. g8ldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
   fi
   if _config_file_defines_key "$file" 'PROOF_RUNTIME_CAPABILITIES'; then
-    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported in $file. Remove it and rely on the Goldfish host runtime plus runtime grants."
+    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported in $file. Remove it and rely on the g8ldfish host runtime plus runtime grants."
   fi
 }
 
@@ -1193,7 +1369,7 @@ _load_config() {
   export CONFIG_ROOT ORCHESTRATOR_ROOT WORKER_ROOT
   local config_file
   config_file="$(_config_file)"
-  [[ -f "$config_file" ]] || _error "Missing $config_file. Run 'goldfish init' first."
+  [[ -f "$config_file" ]] || _error "Missing $config_file. Run 'g8ldfish init' first."
   _reject_deprecated_project_config_keys "$config_file"
   unset CODING_AGENT SELECTED_CODING_AGENT SELECTED_CODING_AGENT_DIR
   unset SELECTED_CODING_AGENT_CONFIG_TEMPLATE SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE
@@ -1209,7 +1385,7 @@ _load_config() {
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config
   _load_default_coding_agent
-  export ADAPTER BASE_BRANCH BASE_REMOTE GOLDFISH_BRANCH GOLDFISH_TIMEZONE VERIFY_CMD
+  export ADAPTER BASE_BRANCH BASE_REMOTE G8LDFISH_BRANCH TIMEZONE VERIFY_CMD
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
   export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT

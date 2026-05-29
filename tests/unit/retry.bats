@@ -55,10 +55,10 @@ JSON
   write_failed_run_summary 001 1
   setup_mock_command_path
   export REAL_BASH="$real_bash"
-  export GOLDFISH_RUN_SCRIPT="$ORCHESTRATOR_REPO/run.sh"
+  export G8LDFISH_RUN_SCRIPT="$ORCHESTRATOR_REPO/run.sh"
   write_mock_command bash <<EOF
 #!$real_bash
-if [[ "\${1:-}" == "\$GOLDFISH_RUN_SCRIPT" ]]; then
+if [[ "\${1:-}" == "\$G8LDFISH_RUN_SCRIPT" ]]; then
   printf 'wrong bash selected\n' >&2
   exit 97
 fi
@@ -84,7 +84,7 @@ JSON
   write_mock_command mv <<'SCRIPT'
 #!/usr/bin/env bash
 case "${1:-}" in
-  */.goldfish/internal/orchestrator/runs/001)
+  */.g8ldfish/internal/orchestrator/runs/001)
     printf 'mv: cannot move %s: Permission denied\n' "$1" >&2
     exit 1
     ;;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Neutral adapter-operation stub for Goldfish core tests.
+# Neutral adapter-operation stub for g8ldfish core tests.
 
 # ── Fixture Storage Paths ─────────────────────────────────────────────────────
 stub_adapter_store_file() {
@@ -25,7 +25,7 @@ stub_adapter_update_store() {
 }
 
 # ── Actor Normalization ───────────────────────────────────────────────────────
-# Goldfish may pass numeric worker ids, agent-N names, or the generic [agent]
+# g8ldfish may pass numeric worker ids, agent-N names, or the generic [agent]
 # sentinel. The stub mirrors adapter policy by preserving only numbered actors.
 stub_adapter_actor() {
   local actor="${1:-}"
@@ -54,7 +54,7 @@ stub_adapter_actor() {
 }
 
 # ── Adapter Operation Dispatcher ──────────────────────────────────────────────
-# This implements Goldfish's canonical adapter-operation contract against the
+# This implements g8ldfish's canonical adapter-operation contract against the
 # temporary fixture store used by core tests.
 run_test_adapter_operation() {
   local request_file="${ORCHESTRATOR_ADAPTER_REQUEST_FILE:?missing adapter request file}"
@@ -90,7 +90,7 @@ run_test_adapter_operation() {
       ' "$store_file" > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
       ;;
     ticket_policy)
-      jq -nc '{ok:true,complete_statuses:["Done"],integrated_success_status:"Done",ready_status:"Ready",backlog_status:"Backlog",in_progress_status:"In Progress",worker_notes:"Stub adapter for Goldfish core tests.",env:{}}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      jq -nc '{ok:true,complete_statuses:["Done"],integrated_success_status:"Done",ready_status:"Ready",backlog_status:"Backlog",in_progress_status:"In Progress",worker_notes:"Stub adapter for g8ldfish core tests.",env:{}}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
       ;;
     set_ticket_status)
       ticket_id="$(printf '%s\n' "$payload" | jq -r '.ticket_id')"
@@ -144,7 +144,7 @@ run_test_adapter_operation() {
       jq -nc --arg ticket_id "$ticket_id" '{ok:true,summary:("Posted ticket comment for " + $ticket_id + ".")}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
       ;;
     worker_adapter_context)
-      jq -nc '{ok:true,worker_notes:"Stub adapter context for Goldfish core tests.",env:{}}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      jq -nc '{ok:true,worker_notes:"Stub adapter context for g8ldfish core tests.",env:{}}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
       ;;
     *)
       jq -nc --arg operation "$operation" '{ok:false,error:("Unsupported stub adapter operation: " + $operation)}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"

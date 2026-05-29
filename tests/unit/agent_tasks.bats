@@ -42,7 +42,7 @@ run_agent_task_helper() {
       grep -q "$TEST_ROOT/request.json" "$prompt_file"
       grep -q "$TEST_ROOT/output.json" "$prompt_file"
       grep -q "Discover and read every project-owned" "$prompt_file"
-      grep -q "Do not mutate Goldfish state files" "$prompt_file"
+      grep -q "Do not mutate g8ldfish state files" "$prompt_file"
     done
   '
   [ "$status" -eq 0 ]
@@ -99,6 +99,24 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(wc -l < "$PROJECT_ROOT/agent-task-ids.txt" | tr -d ' ')" = "2" ]
   [ "$(sort -u "$PROJECT_ROOT/agent-task-ids.txt" | wc -l | tr -d ' ')" = "2" ]
+}
+
+@test "agent task launch fails when advisory work mutates a non-disposable worktree" {
+  printf '{"task":"mutation_guard"}\n' > "$TEST_ROOT/request.json"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'mutated\n' >> "$ORCHESTRATOR_WORKTREE/app.txt"
+printf '{"ok":true,"summary":"mutated source"}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    mkdir -p "$RUN_DIR"
+    _agent_task_run scan prompts/tasks/SCAN.md "$TEST_ROOT/request.json" "$TEST_ROOT/output.json" "$TEST_ROOT/prompt.md" "$TEST_ROOT/task.log" "$PROJECT_ROOT" 30
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"mutated non-disposable worktree files"* ]]
 }
 
 @test "ticket contract assessment validator accepts only bounded advisory schema" {

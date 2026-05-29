@@ -1,6 +1,6 @@
 ## Progress Markers
 
-Emit structured progress markers to stdout while you work so Goldfish can recover context on timeout.
+Emit structured progress markers to stdout while you work so g8ldfish can recover context on timeout.
 
 Use exactly this prefix, followed by one-line JSON:
 

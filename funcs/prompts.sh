@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prompts.sh — shared prompt file helpers for Goldfish workers
+# prompts.sh — shared prompt file helpers for g8ldfish workers
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 

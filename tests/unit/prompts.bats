@@ -21,7 +21,7 @@ setup() {
   run_test_bash '
     set -euo pipefail
     cd "$1"
-    ! grep -R -E -n "Task kind: goldfish_check_|# Goldfish Check|## Output Contract|Read the operation request JSON exactly as written|Discover and read every project-owned" \
+    ! grep -R -E -n "Task kind: g8ldfish_check_|# g8ldfish Check|## Output Contract|Read the operation request JSON exactly as written|Discover and read every project-owned" \
       funcs/check_reports.sh funcs/adapter_operations.sh funcs/agent/prompts.sh
   ' bash "$repo_root"
   [ "$status" -eq 0 ]
@@ -34,7 +34,7 @@ setup() {
   run_test_bash '
     set -euo pipefail
     cd "$1"
-    ! grep -R -E -n "Write structured JSON to|If Goldfish interrupts you because|Decide which dependency-ready|Include these sections exactly|Stop implementation now|Stop verification now|Start from the existing implementation candidate|Narrow the retry to the reported failure|Treat research context as read-only" \
+    ! grep -R -E -n "Write structured JSON to|If g8ldfish interrupts you because|Decide which dependency-ready|Include these sections exactly|Stop implementation now|Stop verification now|Start from the existing implementation candidate|Narrow the retry to the reported failure|Treat research context as read-only" \
       funcs/agent/prompts.sh funcs/agent/launchers.sh funcs/check_reports.sh
   ' bash "$repo_root"
   [ "$status" -eq 0 ]
@@ -48,7 +48,7 @@ setup() {
     set -euo pipefail
     cd "$1"
     grep -Fq "Use the deterministic check JSON as the source of truth" prompts/check/CHECK_REPORT_FOCUS.md
-    grep -Fq "end with concrete next steps that match Goldfish" prompts/check/CHECK_REPORT_FOCUS.md
+    grep -Fq "end with concrete next steps that match g8ldfish" prompts/check/CHECK_REPORT_FOCUS.md
     grep -Fq "append concise findings instead of rewriting the whole file" prompts/worker/WORKER_RESEARCH_WRITE.md
     grep -Fq "distinguish confirmed facts from open questions" prompts/worker/WORKER_RESEARCH_WRITE.md
     grep -Fq "Treat shared research context as read-only background context" prompts/worker/WORKER_RESEARCH_READ_ONLY.md

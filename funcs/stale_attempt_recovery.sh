@@ -177,7 +177,7 @@ _stale_attempt_result_commits_are_proven() {
   integrated_commit_sha="$(jq -r '.integrated_commit_sha // empty' "$result_file")"
   already_satisfied="$(jq -r '.already_satisfied // false' "$result_file")"
   integration_branch="$(jq -r '.integration_branch // empty' "$result_file")"
-  [[ -n "$integration_branch" ]] || integration_branch="${INTEGRATION_BRANCH:-${GOLDFISH_BRANCH:-goldfish}}"
+  [[ -n "$integration_branch" ]] || integration_branch="${INTEGRATION_BRANCH:-${G8LDFISH_BRANCH:-g8ldfish}}"
 
   _stale_attempt_commit_exists "$commit_sha" || return 1
   if [[ "$already_satisfied" == 'true' && -z "$integrated_commit_sha" ]]; then
@@ -216,7 +216,7 @@ _stale_attempt_mark_recovered_success() {
   [[ -n "$record_json" ]] || record_json='{}'
   _result_update "$result_file" \
     --arg phase 'completed' \
-    --arg summary 'Recovered completed worker attempt after stale Goldfish process cleanup.' \
+    --arg summary 'Recovered completed worker attempt after stale g8ldfish process cleanup.' \
     --arg recommended_next_step 'done' \
     --arg recovery_source "$recovery_source" \
     --arg completion_report_file "$completion_report_file" \
@@ -241,11 +241,11 @@ _stale_attempt_mark_recovered_success() {
   actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
   _adapter_operation_clear_ticket_failures "$ticket_id"
   _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_integrated_success_status)" "$actor"
-  _adapter_operation_post_ticket_comment "$ticket_id" "Recovered completed worker attempt from stale Goldfish process state during run $RUN_ID." "$actor"
+  _adapter_operation_post_ticket_comment "$ticket_id" "Recovered completed worker attempt from stale g8ldfish process state during run $RUN_ID." "$actor"
   _state_record_worker "$ticket_id" 'completed' 'done' "$result_file"
   _state_record_verification "$ticket_id" 'integration' 'passed' '' 'done'
   _state_mark_ticket_phase "$ticket_id" 'completed' 'done'
-  _state_record_recovery "$ticket_id" 'success' 'stale_process_completed_attempt' 'Recovered completed worker attempt after stale Goldfish process cleanup.' "$commit_sha" "$integrated_commit_sha"
+  _state_record_recovery "$ticket_id" 'success' 'stale_process_completed_attempt' 'Recovered completed worker attempt after stale g8ldfish process cleanup.' "$commit_sha" "$integrated_commit_sha"
   _state_sync_result_metadata "$ticket_id" "$result_file"
 }
 
@@ -264,7 +264,7 @@ _stale_attempt_write_failure_result() {
   phase="$(_state_get_ticket_field "$ticket_id" phase 2>/dev/null || true)"
   [[ -n "$phase" ]] || phase='recover'
   mkdir -p "$(dirname "$result_file")"
-  result_tmp="$(_goldfish_temp_file stale-result)"
+  result_tmp="$(_g8ldfish_temp_file stale-result)"
   jq -n \
     --arg id "$ticket_id" \
     --arg title "$ticket_title" \
@@ -473,7 +473,7 @@ _stale_attempt_recover_records_json() {
 
   while IFS= read -r record_json; do
     [[ -n "$record_json" ]] || continue
-    recovery_stderr="$(_goldfish_temp_file stale-recovery-stderr)"
+    recovery_stderr="$(_g8ldfish_temp_file stale-recovery-stderr)"
     recovery_rc=0
     if recovery_json="$(_stale_attempt_recover_record_json "$record_json" 2>"$recovery_stderr")"; then
       recovered_json="$(jq -nc --argjson existing "$recovered_json" --argjson recovery "$recovery_json" '$existing + [$recovery]')"

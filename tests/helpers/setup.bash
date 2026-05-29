@@ -1,4 +1,4 @@
-# setup.bash — shared Bats fixture helpers for Goldfish unit tests
+# setup.bash — shared Bats fixture helpers for g8ldfish unit tests
 
 # ── Temporary Roots ───────────────────────────────────────────────────────────
 setup_temp_test_root() {
@@ -51,15 +51,15 @@ normalize_logged_path() {
 
 # ── Uninstall Confirmation Control ────────────────────────────────────────────
 set_uninstall_confirmation_response() {
-  export GOLDFISH_UNINSTALL_CONFIRM_RESPONSE="$1"
+  export G8LDFISH_UNINSTALL_CONFIRM_RESPONSE="$1"
 }
 
 clear_uninstall_confirmation_response() {
-  unset GOLDFISH_UNINSTALL_CONFIRM_RESPONSE
+  unset G8LDFISH_UNINSTALL_CONFIRM_RESPONSE
 }
 
 # ── Fixture Project Bootstrap ─────────────────────────────────────────────────
-# The default fixture is a real git project with Goldfish initialized against stub
+# The default fixture is a real git project with g8ldfish initialized against stub
 # ticket-manager and coding-agent adapters. Individual tests can replace the
 # worker body while preserving the same project/runtime layout.
 setup_test_repo() {
@@ -71,26 +71,26 @@ setup_test_repo() {
   export ORCHESTRATOR_TEST_ADAPTER_BODY_FILE="$ORCHESTRATOR_REPO/tests/helpers/stub-adapter.bash"
   export ORCHESTRATOR_TEST_ADAPTER_STORE_FILE="$TEST_ROOT/stub-adapter/tickets.json"
   export ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG="$TEST_ROOT/stub-adapter/operations.jsonl"
-  export GOLDFISH_ROOT="$PROJECT_ROOT/.goldfish"
-  export CONFIG_ROOT="$GOLDFISH_ROOT"
-  export CONFIG_FILE="$GOLDFISH_ROOT/config.env"
-  export ORCHESTRATOR_ROOT="$GOLDFISH_ROOT/internal/orchestrator"
-  export WORKER_ROOT="$GOLDFISH_ROOT/internal/worker"
+  export G8LDFISH_ROOT="$PROJECT_ROOT/.g8ldfish"
+  export CONFIG_ROOT="$G8LDFISH_ROOT"
+  export CONFIG_FILE="$G8LDFISH_ROOT/config.env"
+  export ORCHESTRATOR_ROOT="$G8LDFISH_ROOT/internal/orchestrator"
+  export WORKER_ROOT="$G8LDFISH_ROOT/internal/worker"
   export AGENT_TEMP_ROOT="$WORKER_ROOT/temp"
   mkdir -p "$PROJECT_ROOT"
   mkdir -p "$ORCHESTRATOR_ADAPTER_ROOT/stub" "$(dirname "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")"
   mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub"
   cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/AGENTS.md" <<'EOF'
-# Goldfish Test Stub Adapter
+# g8ldfish Test Stub Adapter
 
-This adapter exists only for Goldfish core tests. It implements the adapter operation
+This adapter exists only for g8ldfish core tests. It implements the adapter operation
 contract against a temporary canonical-ticket fixture file.
 EOF
   printf '# test stub adapter config\n' > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env"
   mkdir -p "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a" "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-b"
-  printf '# Goldfish Test Scaffold Adapter\n\nScaffold-only adapter fixture for core tests.\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a/AGENTS.md"
+  printf '# g8ldfish Test Scaffold Adapter\n\nScaffold-only adapter fixture for core tests.\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a/AGENTS.md"
   printf '# test scaffold config\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a/config.env"
-  printf '# Goldfish Test Scaffold Adapter\n\nScaffold-only adapter fixture for core tests.\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-b/AGENTS.md"
+  printf '# g8ldfish Test Scaffold Adapter\n\nScaffold-only adapter fixture for core tests.\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-b/AGENTS.md"
   printf '# test scaffold config\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-b/config.env"
   cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -157,7 +157,7 @@ write_backlog() {
   local payload tickets_json
   payload="$(cat)"
   # Test fixtures can be concise, but the adapter-facing ticket list should
-  # mirror the canonical ticket schema that Goldfish consumes.
+  # mirror the canonical ticket schema that g8ldfish consumes.
   source "$ORCHESTRATOR_REPO/funcs/tickets.sh"
   tickets_json="$(printf '%s\n' "$payload" | jq -c '.tickets // []' | _normalize_ticket_json | _sort_ticket_array)"
   mkdir -p "$(dirname "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")"
@@ -181,7 +181,7 @@ adapter_ticket_comments_text() {
 }
 
 # ── Worker Shim ───────────────────────────────────────────────────────────────
-# Tests provide only the body that differs. The shim preserves Goldfish's phase
+# Tests provide only the body that differs. The shim preserves g8ldfish's phase
 # contracts by supplying default adapter, reevaluation, recovery, and completion
 # artifacts when a test does not explicitly own those phases.
 write_worker() {

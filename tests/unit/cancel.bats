@@ -88,7 +88,7 @@ write_command_lock_for_pid() {
   run bash "$ORCHESTRATOR_REPO/cancel.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Removed 1 stale Goldfish record(s)."* ]]
+  [[ "$output" == *"Removed 1 stale g8ldfish record(s)."* ]]
   [[ "$output" == *"Removed stale process record: recorded PID 999999 was not running."* ]]
   [[ "$output" == *"Run: 001"* ]]
   [[ "$output" == *"Command: sleep 30"* ]]
@@ -160,7 +160,7 @@ SCRIPT
   cat > "$TEST_BIN_ROOT/pwsh" <<'SCRIPT'
 #!/usr/bin/env bash
 cat <<'JSON'
-[{"kind":"unregistered_runtime","pid":12345,"parent_pid":null,"run_id":null,"match_reason":"runtime_path:node_runtime","command":"node .goldfish/internal/orchestrator/runtime/tmp/server.js","action":"stop_failed"}]
+[{"kind":"unregistered_runtime","pid":12345,"parent_pid":null,"run_id":null,"match_reason":"runtime_path:node_runtime","command":"node .g8ldfish/internal/orchestrator/runtime/tmp/server.js","action":"stop_failed"}]
 JSON
 SCRIPT
   chmod +x "$TEST_BIN_ROOT/uname" "$TEST_BIN_ROOT/pwsh"
@@ -186,7 +186,7 @@ SCRIPT
 }
 
 @test "dispatcher routes cancel" {
-  run bash "$ORCHESTRATOR_REPO/goldfish.sh" cancel --json
+  run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" cancel --json
 
   [ "$status" -eq 0 ]
   [ "$(jq -r '.ok' <<< "$output")" = "true" ]
