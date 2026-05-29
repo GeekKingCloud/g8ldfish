@@ -2,29 +2,29 @@
 # g8ldfish — Parallel coding orchestrator CLI
 #
 # Usage:
-#   g8ldfish <command> [options]                 Issue a g8ldfish command
-#   g8ldfish                                     Show interactive menu
+#   g8ldfish <command> [options]  Issue a g8ldfish command
+#   g8ldfish                      Show interactive menu
 #
 # Commands (simple, fish, cyberpunk):
 # Setup:
-#   install                             — Install g8ldfish locally
-#   uninstall  | flush     | purge      — Remove a local g8ldfish install
-#   init       | spawn     | boot       — Set up .g8ldfish runtime state for a project
-#   update     | migrate   | patch      — Update a local g8ldfish install
+#   install                              — Install g8ldfish locally
+#   uninstall  | flush      | purge      — Remove a local g8ldfish install
+#   init       | spawn      | boot       — Set up .g8ldfish runtime state for a project
+#   update     | migrate    | patch      — Update a local g8ldfish install
 # Usage:
-#   scan       | snoop     | probe      — Create or distill worker-facing project context
-#   spec       | case      | eval       — Import the future-state spec pointer
-#   run        | swim      | execute    — Orchestrate ready tickets with short-lived workers
-#   retry      | loop      | stim       — Prepare and rerun a failed run or selected tickets
-#   clean      | scavenge  | sweep      — Prepare a fresh run without launching workers
-#   check      | peek      | ping       — Report run status, issues, and next steps
-#   cancel     | forget    | terminate  — Stop live g8ldfish work recorded for this project
+#   scan       | snoop      | probe      — Create or distill worker-facing project context
+#   spec       | case       | eval       — Import the future-state spec pointer
+#   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
+#   retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets
+#   clean      | scavenge   | sweep      — Prepare a fresh run without launching workers
+#   check      | peek       | ping       — Report run status, issues, and next steps
+#   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
 # Help:
-#   help       | --help    | -h         — Print the command menu
-#   version    | --version | -v         — Print the g8ldfish version
+#   help       | --help     | -h         — Print the command menu
+#   version    | --version  | -v         — Print the g8ldfish version
 #
 # Global flags:
-#   --quiet | -q                                    — Suppress human-readable output
+#   --quiet    | -q                      — Suppress human-readable output
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -43,21 +43,21 @@ print_version() {
 show_help() {
   printf 'Usage: g8ldfish <command> [options]\n\n'
   printf 'Commands:\n'
-  printf '  init       | spawn     | boot       — Set up .g8ldfish runtime state for a project\n'
-  printf '  scan       | snoop     | probe      — Create or distill worker-facing project context\n'
-  printf '  spec       | case      | eval       — Import the future-state spec pointer\n'
-  printf '  run        | swim      | execute    — Orchestrate ready tickets with short-lived workers\n'
-  printf '  retry      | loop      | stim       — Prepare and rerun a failed run or selected tickets\n'
-  printf '  clean      | scavenge  | sweep      — Prepare a fresh run without launching workers\n'
-  printf '  check      | peek      | ping       — Report run status, issues, and next steps\n'
-  printf '  cancel     | forget    | terminate  — Stop live g8ldfish work recorded for this project\n'
-  printf '  install                             — Install g8ldfish locally\n'
-  printf '  update     | migrate   | patch      — Update a local g8ldfish install\n'
-  printf '  uninstall  | flush     | purge      — Remove a local g8ldfish install\n'
-  printf '  help       | --help    | -h         — Print the command menu\n'
-  printf '  version    | --version | -v         — Print the g8ldfish version\n'
+  printf '  init       | spawn      | boot       — Set up .g8ldfish runtime state for a project\n'
+  printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
+  printf '  spec       | case       | eval       — Import the future-state spec pointer\n'
+  printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
+  printf '  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets\n'
+  printf '  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers\n'
+  printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
+  printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
+  printf '  install                              — Install g8ldfish locally\n'
+  printf '  update     | migrate    | patch      — Update a local g8ldfish install\n'
+  printf '  uninstall  | flush      | purge      — Remove a local g8ldfish install\n'
+  printf '  help       | --help     | -h         — Print the command menu\n'
+  printf '  version    | --version  | -v         — Print the g8ldfish version\n'
   printf '\nGlobal flags:\n'
-  printf '  --quiet | -q                                    — Suppress human-readable output\n'
+  printf '  --quiet    | -q                      — Suppress human-readable output\n'
   printf '\nRun without arguments for an interactive menu.\n'
 }
 

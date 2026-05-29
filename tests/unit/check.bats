@@ -53,6 +53,23 @@ JSON
       "recommended_next_step": "retry_continue",
       "log_file": "run-log-14.log",
       "completion_report_file": "completion-14.json",
+      "quality_review": {
+        "status": "failed",
+        "highest_severity": "medium",
+        "report_file": "quality-review-14.json",
+        "findings": [
+          {
+            "severity": "medium",
+            "category": "verification",
+            "evidence": "The worker did not leave enough verification evidence."
+          },
+          {
+            "severity": "low",
+            "category": "cleanup",
+            "evidence": "The worker left a stale generated artifact note."
+          }
+        ]
+      },
       "evidence": {
         "worker_exit_code": 124,
         "worker_timeout_seconds": 1200
@@ -135,6 +152,11 @@ SCRIPT
   [[ "$output" == *"Check report"* ]]
   [[ "$output" == *"Ticket 14 (failed)"* ]]
   [[ "$output" == *"Reason: agent_timed_out"* ]]
+  [[ "$output" == *"Quality: failed (medium)"* ]]
+  [[ "$output" == *"Quality report: quality-review-14.json"* ]]
+  [[ "$output" == *"Findings:"* ]]
+  [[ "$output" == *"- [medium/verification] The worker did not leave enough verification evidence."* ]]
+  [[ "$output" == *"- [low/cleanup] The worker left a stale generated artifact note."* ]]
   [[ "$output" == *"Exit: 124"* ]]
   [[ "$output" == *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
   [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then g8ldfish run 001"* ]]

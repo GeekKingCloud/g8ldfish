@@ -84,7 +84,8 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      keys_unsorted == [\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"] and
+      keys_unsorted == [\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"quality_profile\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"] and
+      .quality_profile == \"balanced\" and
       .integration_dir == \".g8ldfish/internal/orchestrator/worktrees/001/integration\" and
       .state_file == \".g8ldfish/internal/orchestrator/runs/001/state.json\" and
       .pending_proof == [] and

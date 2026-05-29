@@ -18,6 +18,23 @@ g8ldfish owns execution only:
 
 Planning and ticket creation stay outside g8ldfish. g8ldfish consumes already-defined tickets through an adapter skill and does not call another tool to generate or recover a queue.
 
+## Operator Path
+
+The normal operator path is intentionally small: initialize/configure the project once, keep project context and the spec current when needed, then run `g8ldfish run`. A healthy project should not require the operator to understand every recovery command before useful work starts.
+
+| Situation | Command | Required input | Main output |
+|-----------|---------|----------------|-------------|
+| First setup | `g8ldfish init` | Project path plus adapter choices in `.g8ldfish/config.env` | `.g8ldfish/` runtime state and documented config |
+| Add or refresh current-state context | `g8ldfish scan [--from PATH]` | Repository or explicit source files/folders | `.g8ldfish/project-context/analysis.md` and scan review artifacts |
+| Add or refresh target-state spec | `g8ldfish spec --from PATH` | Product, design, architecture, or proof source files/folders | `.g8ldfish/spec/spec.md` and preserved references |
+| Happy path execution | `g8ldfish run` | Ready tickets from the selected adapter | Integrated worker commits, run state, progress logs, and `summary.json` |
+| Understand a problem | `g8ldfish check [RUN] [--ticket ID]` | Existing run artifacts | Human-readable report, issue details, evidence paths, and next-step commands |
+| Stop live work | `g8ldfish cancel` | Current project | Stops registered live g8ldfish processes without changing ticket queues |
+| Try failed work again | `g8ldfish retry [RUN]` | Failed, blocked, in-progress, or approval-pending run state | Archived failed-run evidence and a fresh launched run |
+| Reset abandoned state | `g8ldfish clean --dangerous` | Explicit danger acknowledgement | Archived run/worktree artifacts and cleaned temporary worker branches |
+
+`run` assumes initialization, adapter access, and a ready ticket queue already exist. If those are missing, use `init`, `scan`, `spec`, or the selected adapter workflow to supply the missing input rather than expecting g8ldfish core to plan or generate tickets.
+
 g8ldfish's shell baseline is `bash` 4.3 or newer, `git`, and `jq`. Project work still requires the external coding agent CLI configured in `.g8ldfish/config.env`.
 
 On macOS, the system `/bin/bash` is usually too old. Install modern Bash first:
@@ -165,6 +182,7 @@ Run the orchestrator against ready tickets.
 g8ldfish run
 g8ldfish run --parallel 4
 g8ldfish run --tickets 12,14
+g8ldfish run --quality strict
 g8ldfish run latest
 g8ldfish run 12
 g8ldfish run --dangerous
@@ -174,7 +192,9 @@ Set `CODING_AGENT_DEFAULT` in `.g8ldfish/config.env` to the coding-agent adapter
 
 g8ldfish exports ticket, prompt, run, worktree, and report file paths to each worker. Workers run on the same OS as the g8ldfish process. When a ticket needs proof on another runtime, g8ldfish records pending target proof instead of pretending that proof ran locally.
 
-For human operators, `g8ldfish run` prints progress logs while the run is moving unless `--quiet` is set. These logs announce queue loading, stale-ticket recovery, batch starts, ticket assignment, worker launch, worker progress markers, verification, integration, retries, blocked tickets, and final summary status. With `--json`, the final summary stays on stdout and progress logs go to stderr.
+For human operators, `g8ldfish run` prints progress logs while the run is moving unless `--quiet` is set. These logs announce queue loading, stale-ticket recovery, batch starts, ticket assignment, worker launch, worker progress markers, quality review, verification, integration, retries, blocked tickets, and final summary status. With `--json`, the final summary stays on stdout and progress logs go to stderr.
+
+`QUALITY_PROFILE` controls the post-worker quality gate before integration. The default `balanced` profile reviews higher-risk completed worker results; `fast` skips the extra review; `strict` reviews every non-Research worker success. Use `g8ldfish run --quality fast|balanced|strict` to override the project config for one run. The quality review is separate from independent verification: it checks security, correctness, evidence, tests, cleanup, docs, and maintainability risk, while independent verification re-runs behavior in a fresh verifier worktree when enabled for a selected ticket.
 
 Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env`. Coding-agent-specific project overrides live in `.g8ldfish/internal/adapters/coding_agents/<adapter>.env`. g8ldfish still reads legacy `.g8ldfish/adapters/...` override files when present. g8ldfish parses these files as inert `KEY=value` data and only loads documented keys from the selected adapter's template.
 
@@ -204,6 +224,7 @@ g8ldfish retry 12 --tickets 30
 g8ldfish retry --leave
 g8ldfish retry --backlog --scale
 g8ldfish retry --reset --dangerous
+g8ldfish retry --quality strict
 g8ldfish retry --tickets 30 --parallel 2 --json
 ```
 

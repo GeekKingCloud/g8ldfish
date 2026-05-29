@@ -13,7 +13,7 @@ setup() {
   export REAL_JQ="$(command -v jq)"
   export GIT_CALL_LOG="$TEST_ROOT/git-call.log"
   export TEST_HOME="$TEST_ROOT/home"
-  mkdir -p "$TEST_HOME/.g8ldfish/.git"
+  mkdir -p "$TEST_HOME/g8ldfish/.git"
 
   write_mock_command bash <<EOF
 #!$REAL_BASH
@@ -56,7 +56,7 @@ teardown() {
 
 @test "update pulls the home g8ldfish checkout" {
   mkdir -p "$TEST_HOME/.local/bin"
-  cat > "$TEST_HOME/.g8ldfish/g8ldfish.sh" <<'EOF'
+  cat > "$TEST_HOME/g8ldfish/g8ldfish.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
@@ -68,15 +68,15 @@ EOF
     bash "$ORCHESTRATOR_REPO/update.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/.g8ldfish pull --ff-only"* ]]
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
+  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/g8ldfish pull --ff-only"* ]]
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
 }
 
 @test "update does not execute a remote installer for non-git installs" {
-  rm -rf "$TEST_HOME/.g8ldfish/.git"
+  rm -rf "$TEST_HOME/g8ldfish/.git"
   : > "$GIT_CALL_LOG"
   write_mock_command curl <<'EOF'
 #!/usr/bin/env bash
@@ -154,6 +154,7 @@ EOF
   [ "$status" -eq 0 ]
   grep -q '^CODING_AGENT_DEFAULT=$' "$project/.g8ldfish/config.env"
   grep -q '^TIMEZONE="UTC"$' "$project/.g8ldfish/config.env"
+  grep -q '^QUALITY_PROFILE=balanced$' "$project/.g8ldfish/config.env"
   grep -q '^SYNTHESIS_TIMEOUT=300$' "$project/.g8ldfish/config.env"
 }
 

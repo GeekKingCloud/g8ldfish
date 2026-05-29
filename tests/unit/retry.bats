@@ -71,6 +71,21 @@ EOF
   [[ "$output" != *"wrong bash selected"* ]]
 }
 
+@test "retry passes quality profile through to launched run" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"latest failure","description":"one","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" --quality strict --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.quality_profile')" = "strict" ]
+  [ "$(jq -r '.quality_profile' "$ORCHESTRATOR_ROOT/runs/002/results/1.json")" = "strict" ]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/002/state.json")" = "passed" ]
+}
+
 @test "retry archives run through copy fallback when directory move is denied" {
   write_backlog <<'JSON'
 {"tickets":[

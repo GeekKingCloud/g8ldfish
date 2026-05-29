@@ -9,7 +9,7 @@
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-INSTALL_DIR="$HOME/.g8ldfish"
+INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
 
 # ── Confirmation ──────────────────────────────────────────────────────────────

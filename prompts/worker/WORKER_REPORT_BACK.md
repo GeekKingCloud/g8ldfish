@@ -7,6 +7,8 @@ Before stopping:
 - Start by writing an initial progress marker before you do real work.
 - Update `__AGENT_LESSONS_FILE__` early when blockers or environment constraints become clear; do not wait until the final minute.
 __VERIFY_PHASE_INSTRUCTIONS__- Run the configured verification commands in the worktree.
+- Recheck touched code and artifacts for security, cleanup, stale comments/docs,
+  and orphaned generated files before you claim the ticket is complete.
 - Write reusable lessons to `__AGENT_LESSONS_FILE__`
 - Write a concise summary of completed changes to `__AGENT_CHANGELOG_FILE__`
 - If the only blocker is missing permission, bootstrap, or runtime capability, write one JSON capability request into `__CAPABILITY_INBOX_DIR__` instead of marking the ticket for generic manual follow-up.

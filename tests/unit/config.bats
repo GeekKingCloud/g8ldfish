@@ -103,6 +103,7 @@ EOF
   [[ "$output" == *'TIMEZONE="UTC"'* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
+  [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
 }
@@ -489,7 +490,34 @@ EOF
   [[ "$output" == *'TIMEZONE="UTC"'* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
+  [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
+}
+
+@test "_load_config normalizes and rejects quality profiles" {
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+BASE_BRANCH=main
+CODING_AGENT_DEFAULT=stub
+QUALITY_PROFILE=STRICT
+EOF
+
+  run_config_helper '
+    _load_config
+    printf "quality=%s\n" "$QUALITY_PROFILE"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"quality=strict"* ]]
+
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+BASE_BRANCH=main
+CODING_AGENT_DEFAULT=stub
+QUALITY_PROFILE=heroic
+EOF
+  run_config_helper '_load_config'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Invalid QUALITY_PROFILE: heroic. Use fast, balanced, or strict."* ]]
 }
 
 @test ".g8ldfish.example config stays aligned with generated template" {

@@ -6,6 +6,7 @@
   "scratchpad_dir": ".g8ldfish/internal/orchestrator/runs/001/scratchpad",
   "config": {
     "synthesis_step": true,
+    "quality_profile": "balanced",
     "enable_independent_verify": true,
     "scratchpad": true
   },

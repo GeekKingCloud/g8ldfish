@@ -419,7 +419,7 @@ _adapter_operation_worker_context_env_lines() {
   adapter_prefix="$(_adapter_operation_env_prefix_for_adapter)"
   printf '%s\n' "$context_json" | jq -r --arg adapter_prefix "$adapter_prefix" '
     def reserved_key:
-      test("^(ORCHESTRATOR_|G8LDFISH_|GOLDFISH_|CODING_AGENT_|GIT_|LD_|DYLD_)")
+      test("^(ORCHESTRATOR_|G8LDFISH_|CODING_AGENT_|GIT_|LD_|DYLD_)")
       or test("^(PATH|HOME|SHELL|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|IFS|CDPATH|PWD|OLDPWD)$")
       or test("^(PROJECT_ROOT|CONFIG_ROOT|RUN_ID|RUN_DIR)$")
       or test("^(TMPDIR|TMP|TEMP|GRADLE_USER_HOME|ANDROID_USER_HOME)$")

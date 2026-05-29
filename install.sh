@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="https://github.com/GeekKingCloud/g8ldfish.git"
-INSTALL_DIR="$HOME/.g8ldfish"
+INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
 
 require_modern_bash() {

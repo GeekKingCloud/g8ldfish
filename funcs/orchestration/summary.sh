@@ -357,6 +357,8 @@ _summary_issue_detail_for_id() {
             recommended_next_step: ($result.recommended_next_step // $ticket.next_action // last_history($ticket).recommended_next_step // ""),
             log_file: ($result.log_file // $result.evidence.log_file // null),
             completion_report_file: ($result.completion_report_file // $ticket.completion_report_file // null),
+            quality_profile: ($result.quality_profile // $ticket.quality_profile // null),
+            quality_review: ($result.quality_review // $ticket.quality_review // null),
             branch: ($result.branch // $ticket.worker.branch // null),
             worktree: ($result.worktree // $ticket.worker.worktree // null),
             evidence: ($result.evidence // {})
@@ -388,6 +390,8 @@ _summary_issue_detail_for_id() {
             recommended_next_step: ($ticket.next_action // last_history($ticket).recommended_next_step // ""),
             log_file: null,
             completion_report_file: ($ticket.completion_report_file // null),
+            quality_profile: ($ticket.quality_profile // null),
+            quality_review: ($ticket.quality_review // null),
             branch: ($ticket.worker.branch // null),
             worktree: ($ticket.worker.worktree // null),
             evidence: {}
@@ -451,6 +455,7 @@ _write_run_summary() {
     --arg integration_branch "${INTEGRATION_BRANCH:-}" \
     --arg integration_dir "${INTEGRATION_DIR:-}" \
     --arg state_file "$(_run_state_file)" \
+    --arg quality_profile "${QUALITY_PROFILE:-balanced}" \
     --arg rolled_up_branch "$rolled_up_branch" \
     --arg pr_message_file "${RUN_PR_MESSAGE_FILE:-}" \
     --arg goal_status "${RUN_GOAL_STATUS:-not_accomplished}" \
@@ -471,6 +476,7 @@ _write_run_summary() {
       integration_branch:(if $integration_branch == "" then null else $integration_branch end),
       integration_dir:(if $integration_dir == "" then null else $integration_dir end),
       state_file:$state_file,
+      quality_profile:$quality_profile,
       goal_status:$goal_status,
       ready_for_pr:$ready_for_pr,
       processed:$processed,

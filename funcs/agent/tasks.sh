@@ -5,13 +5,18 @@
 # Agent tasks are advisory/non-ticket jobs. Each task gets its own request,
 # prompt, output, and log artifacts so shell can validate or fall back safely.
 _agent_task_root() {
-  printf '%s/agent_tasks\n' "$ORCHESTRATOR_ROOT"
+  if [[ -n "${ORCHESTRATOR_AGENT_TASK_ROOT:-}" ]]; then
+    printf '%s\n' "$ORCHESTRATOR_AGENT_TASK_ROOT"
+  else
+    printf '%s/agent_tasks\n' "$ORCHESTRATOR_ROOT"
+  fi
 }
 
 _agent_task_next_dir() {
   local task_name="$1"
-  local root next_id
-  root="$(_agent_task_root)/$task_name"
+  local root="${2:-}" next_id
+  [[ -n "$root" ]] || root="$(_agent_task_root)"
+  root="$root/$task_name"
   mkdir -p "$root"
   next_id="$(
     find "$root" -maxdepth 1 -mindepth 1 -type d -name '[0-9][0-9][0-9]' 2>/dev/null \
@@ -84,6 +89,7 @@ _agent_task_git_status_snapshot() {
 
 _agent_task_run() {
   local task_name="$1" prompt_asset="$2" request_file="$3" output_file="$4" prompt_file="$5" log_file="$6" worktree="$7" timeout_seconds="${8:-${SYNTHESIS_TIMEOUT:-300}}"
+  local task_ticket_file="${9:-}"
   local agent_id cleanup_worktree='false' mutation_guard='false' status_before='' status_after='' rc=0
 
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute coding-agent tasks.'
@@ -104,6 +110,9 @@ _agent_task_run() {
   fi
 
   (
+    if [[ -n "$task_ticket_file" ]]; then
+      _load_coding_agent_for_ticket "$task_ticket_file"
+    fi
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="${RUN_ID:-}"
@@ -258,6 +267,77 @@ _agent_task_validate_completion_assessment() {
   jq -c '.' "$output_file"
 }
 
+# ── Quality Review Validation ─────────────────────────────────────────────────
+_agent_task_quality_review_default_json() {
+  jq -nc '{
+    ok:false,
+    status:"failed",
+    error:"Quality review unavailable.",
+    highest_severity:"none",
+    findings:[],
+    summary:"Quality review did not produce a usable result.",
+    cap_reason:"review_unavailable",
+    recommended_next_step:"retry_fresh"
+  }'
+}
+
+_agent_task_validate_quality_review() {
+  local output_file="$1"
+  if [[ ! -s "$output_file" ]]; then
+    _agent_task_quality_review_default_json
+    return 0
+  fi
+  if ! jq -e '
+    type == "object"
+    and ((.ok // false) | type == "boolean")
+    and (
+      (.ok == false and ((.error // "") | type == "string"))
+      or
+      (.ok == true
+       and ((.status // "") as $status | ($status == "passed" or $status == "failed" or $status == "blocked"))
+       and ((.highest_severity // "none") as $severity | (
+          $severity == "none" or $severity == "critical" or $severity == "high" or
+          $severity == "medium" or $severity == "low" or $severity == "nit"
+       ))
+       and ((.findings // []) | type == "array")
+       and all(.findings[]?;
+          type == "object"
+          and ((.severity // "") as $severity | (
+            $severity == "critical" or $severity == "high" or $severity == "medium" or
+            $severity == "low" or $severity == "nit"
+          ))
+          and ((.category // "") as $category | (
+            $category == "security" or $category == "correctness" or $category == "verification" or
+            $category == "tests" or $category == "cleanup" or $category == "docs" or
+            $category == "maintainability"
+          ))
+          and ((.evidence // "") | type == "string")
+          and ((.impact // "") | type == "string")
+          and ((.fix // "") | type == "string")
+       )
+       and ((.summary // "") | type == "string")
+       and ((.cap_reason // "") | type == "string")
+       and ((.recommended_next_step // "") as $next | (
+          $next == "integrate" or $next == "retry_continue" or $next == "retry_fresh" or
+          $next == "await_target_runtime" or $next == "await_approval" or
+          $next == "await_bootstrap" or $next == "await_runtime" or
+          $next == "manual_target_proof" or $next == "manual_review"
+       )))
+    )
+  ' "$output_file" > /dev/null 2>&1; then
+    _agent_task_quality_review_default_json
+    return 0
+  fi
+  jq -c '. + {
+    status: (.status // "failed"),
+    highest_severity: (.highest_severity // "none"),
+    findings: (.findings // []),
+    summary: (.summary // ""),
+    cap_reason: (.cap_reason // ""),
+    recommended_next_step: (.recommended_next_step // "retry_fresh")
+  }' "$output_file"
+}
+
 # ── Scan Sufficiency Review Validation ────────────────────────────────────
 _agent_task_scan_sufficiency_default_json() {
   jq -nc '{
@@ -344,6 +424,10 @@ _agent_task_ticket_contract_prompt_asset() {
 
 _agent_task_completion_prompt_asset() {
   printf '%s\n' 'prompts/tasks/COMPLETION_ASSESS.md'
+}
+
+_agent_task_quality_review_prompt_asset() {
+  printf '%s\n' 'prompts/tasks/QUALITY_REVIEW.md'
 }
 
 _agent_task_scan_sufficiency_prompt_asset() {

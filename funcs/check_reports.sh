@@ -143,6 +143,7 @@ _check_report_json() {
       status: ($summary.status // "unknown"),
       goal_status: ($summary.goal_status // null),
       ready_for_pr: ($summary.ready_for_pr // false),
+      quality_profile: ($summary.quality_profile // null),
       processed: ($summary.processed // []),
       failed: ($summary.failed // []),
       blocked: ($summary.blocked // []),
@@ -257,6 +258,8 @@ _check_ticket_report_json() {
       recommended_next_step:$recommended_next_step,
       log_file:$log_file,
       completion_report_file:$completion_report_file,
+      quality_profile: ($result.quality_profile // $state.quality_profile // null),
+      quality_review: ($result.quality_review // $state.quality_review // null),
       evidence: ($result.evidence // {})
     }')"
   next_steps_json="$(jq -nc --argjson issue "$issue_json" --arg command "$(_check_issue_next_step "$run_id" "$issue_json")" '[{
@@ -298,6 +301,7 @@ _check_ticket_report_json() {
       status: ($issue.status // "unknown"),
       goal_status: null,
       ready_for_pr: false,
+      quality_profile: ($summary.quality_profile // null),
       processed: [],
       failed: (if $issue.category == "failed" then [$ticket_id] else [] end),
       blocked: (if $issue.category == "blocked" then [$ticket_id] else [] end),
@@ -539,6 +543,17 @@ _print_check_issues() {
         + "\n    Reason: " + ((.reason // "") | if . == "" then "unknown" else . end)
         + "\n    Summary: " + ((.summary // "") | if . == "" then "No summary captured." else . end)
         + (if ((.recommended_next_step // "") != "") then "\n    Next: " + .recommended_next_step else "" end)
+        + (if ((.quality_review.status // "") != "") then
+            "\n    Quality: " + (.quality_review.status // "unknown")
+            + (if ((.quality_review.highest_severity // "") != "") then " (" + (.quality_review.highest_severity // "") + ")" else "" end)
+            + (if ((.quality_review.report_file // "") != "") then "\n    Quality report: " + .quality_review.report_file else "" end)
+            + (if (((.quality_review.findings // []) | length) > 0) then
+                "\n    Findings:"
+                + ((.quality_review.findings // [])
+                  | map("\n      - [" + (.severity // "unknown") + "/" + (.category // "unknown") + "] " + (.evidence // ""))
+                  | join(""))
+              else "" end)
+          else "" end)
         + (if ((.log_file // "") != "") then "\n    Log: " + .log_file else "" end)
         + (if (.evidence.worker_exit_code? != null) then "\n    Exit: " + (.evidence.worker_exit_code | tostring) else "" end)
         + (if ((.completion_report_file // "") != "") then "\n    Completion: " + .completion_report_file else "" end)

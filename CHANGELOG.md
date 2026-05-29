@@ -2,19 +2,21 @@
 
 ## [Unreleased]
 
-- Renamed the product and primary CLI from `goldfish` to `g8ldfish`; `goldfish` remains as a compatibility alias.
 - Added `g8` as an installed CLI alias alongside `g8ldfish` and `gf`.
 - Added fish and cyberpunk subcommand aliases for the main g8ldfish command surface.
 - Changed `g8ldfish spec` from flat import-only `.g8ldfish/spec.md` updates to coding-agent aggregation into `.g8ldfish/spec/spec.md`, with migration from the legacy flat file.
 - Added repeated `--from` support for `g8ldfish scan` and `g8ldfish spec`; both commands now accept files or folders and pass existing canonical output back into the aggregation task for rerunnable merges.
 - Added `project-context/references.json` and `spec/references.json` so scan/spec can preserve summarized paths, URLs, images, diagrams, schemas, and other non-mergeable source material without inlining binary content into worker prompts.
 - Added `WORKER_TIMEOUT_FAIL_BUFFER` so in-run retries after `agent_timed_out` increase the worker soft timeout without changing ticket size.
+- Added `QUALITY_PROFILE=balanced` plus `run/retry --quality fast|balanced|strict` so post-worker quality review can be skipped, risk-balanced, or required for every non-Research success before integration.
+- Documented the operator happy path around `g8ldfish run`, with setup/context commands separated from recovery and maintenance commands.
 - Changed the generated `BASE_BRANCH` default to `dev`.
 - Changed `.g8ldfish/config.env` and adapter override loading to parse inert key/value assignments instead of executing config files as shell scripts.
 - Changed malformed values for documented config keys to fail fast instead of silently falling back to defaults.
 - Changed adapter-operation and worker prompts to redact project adapter override values while still showing documented override keys.
 - Changed `g8ldfish update` to stop executing remote installer scripts automatically when the install is not a git checkout.
 - Changed `install.sh` to reject stray flags/arguments and use the same sparse git install shape as adjacent tools.
+- Changed the default CLI install checkout from `~/.g8ldfish` to `~/g8ldfish`.
 - Hardened stale worker recovery so already-integrated success results can repair state, while pre-integration worker success must recover through completion-report integration before a ticket is marked done.
 - Added structured visibility for unexpected stale-attempt recovery errors.
 - `g8ldfish clean` preserves non-temp failed-run evidence even when disposable `run/tmp` is locked and must be retained outside the archive.
@@ -80,6 +82,6 @@ g8ldfish v1.0.0 is the first release baseline for the standalone execution orche
 
 ### Compatibility Notes
 
-- `g8ldfish` and the short alias `gf` are the supported CLI names.
+- `g8ldfish`, `goldfish`, `gf`, and `g8` are the supported CLI names.
 - Legacy project-path flags on `run` are not part of the v1 contract; run g8ldfish from the target project root or pass project paths only to commands that document them.
 - g8ldfish does not create queues, decompose tickets, bridge across operating systems, or hardcode external planning-tool runtime state into core.

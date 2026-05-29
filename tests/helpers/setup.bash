@@ -225,6 +225,9 @@ elif [[ "\$phase" == "ticket_contract_assessment" && "\${ORCHESTRATOR_TEST_RUN_T
 elif [[ "\$phase" == "completion_assessment" && "\${ORCHESTRATOR_TEST_RUN_COMPLETION_ASSESSMENT_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
   printf '{"ok":false,"error":"No test agent-task body configured for %s."}\n' "\$phase" > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
   worker_status=0
+elif [[ "\$phase" == "quality_review" && "\${ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
+  printf '{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Default test quality review passed.","cap_reason":"","recommended_next_step":"integrate"}\n' > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+  worker_status=0
 elif [[ "\$phase" == "batch_assess" && "\${ORCHESTRATOR_TEST_RUN_BATCH_ASSESSMENT_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_BATCH_ASSESSMENT_JSON_FILE:-}" ]]; then
   printf '{"tickets":[]}\n' > "\$ORCHESTRATOR_BATCH_ASSESSMENT_JSON_FILE"
   worker_status=0

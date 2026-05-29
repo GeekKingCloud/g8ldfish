@@ -425,6 +425,21 @@ JSON
   [[ "$output" != *"STUB_MULTILINE"* ]]
 }
 
+@test "_adapter_operation_worker_context_env_lines rejects legacy goldfish environment keys" {
+  run_test_bash '
+    set -euo pipefail
+    ADAPTER=goldfish
+    source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
+    payload=$(cat <<'"'"'JSON'"'"'
+{"env":{"GOLDFISH_LEGACY":"bad"}}
+JSON
+)
+    _adapter_operation_worker_context_env_lines "$payload"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"GOLDFISH_LEGACY"* ]]
+}
+
 @test "_adapter_operation_tickets_have_runtime_safe_ids rejects path-unsafe ids" {
   run_test_bash '
     set -euo pipefail

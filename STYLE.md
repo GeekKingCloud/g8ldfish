@@ -26,6 +26,8 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
   - `g8ldfish.sh`
   - `bin/g8ldfish`
   - `bin/goldfish`
+  - `bin/gf`
+  - `bin/g8`
   - command file headers
   - `README.md`
   - `AGENTS.md`

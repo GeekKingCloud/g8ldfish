@@ -153,6 +153,251 @@ JSON
   [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-failed.json" "fresh")" = "implement" ]
 }
 
+@test "quality review policy supports fast balanced and strict profiles" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets" "$RUN_DIR/results"
+  cat > "$RUN_DIR/tickets/low.json" <<'JSON'
+{"id":"1","title":"Rename helper","description":"Rename one internal helper.","status":"Ready","priority":"P2","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/high.json" <<'JSON'
+{"id":"2","title":"Fix runtime auth config","description":"Touch token handling and runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+JSON
+  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/low.json"
+  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/high.json"
+
+  QUALITY_PROFILE=balanced
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "false" ]
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "true" ]
+  [[ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
+
+  QUALITY_PROFILE=fast
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "false" ]
+
+  QUALITY_PROFILE=strict
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "true" ]
+}
+
+@test "run records skipped quality gate for fast profile" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"security config change","description":"Touch token runtime config.","status":"Ready","priority":"P0","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'change\n' > security-config.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quality fast --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.quality_profile' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "fast" ]
+  [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "skipped" ]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
+}
+
+@test "balanced quality review can block integration with evidence" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend auth config","description":"Update UI token handling and config.","status":"Ready","priority":"P1","size":"L","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "failed",
+  "highest_severity": "medium",
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "security",
+      "evidence": "auth-config.txt stores a token-shaped value without validation evidence.",
+      "impact": "The integration could normalize unsafe credential handling.",
+      "fix": "Validate token handling and document the proof in the completion report."
+    }
+  ],
+  "summary": "Security evidence is not good enough to integrate.",
+  "cap_reason": "",
+  "recommended_next_step": "retry_fresh"
+}
+JSON
+    ;;
+  *)
+    printf 'token=unsafe\n' > auth-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [ "$(jq -r '.quality_review.findings[0].category' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "security" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  [ -f "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
+  [ "$(jq -r '.tickets["1"].verification.worker.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:auth-config.txt >/dev/null 2>&1
+}
+
+@test "quality review uses ticket coding-agent route" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend"
+  cp "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend/adapter.sh"
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+CODING_AGENT_FOR_FRONTEND=frontend
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend runtime config","description":"Update UI runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    jq -nc --arg agent "${ORCHESTRATOR_CODING_AGENT:-}" '{
+      ok:true,
+      status:"passed",
+      highest_severity:"none",
+      findings:[],
+      summary:("reviewed by " + $agent),
+      cap_reason:"",
+      recommended_next_step:"integrate"
+    }' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    ;;
+  *)
+    printf 'frontend=true\n' > frontend-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.quality_review.summary' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "reviewed by frontend" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+}
+
+@test "blocked quality review goes to manual follow-up instead of proof handling" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"runtime auth config","description":"Update token runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "blocked",
+  "highest_severity": "medium",
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "verification",
+      "evidence": "The quality reviewer could not inspect the runtime evidence path.",
+      "impact": "The integration readiness decision is inconclusive.",
+      "fix": "Inspect the review log and rerun the ticket with complete evidence."
+    }
+  ],
+  "summary": "Quality review could not inspect enough evidence.",
+  "cap_reason": "review_evidence_missing",
+  "recommended_next_step": "manual_review"
+}
+JSON
+    ;;
+  *)
+    printf 'token=true\n' > runtime-auth-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "blocked" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_blocked" ]
+  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
+  [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "manual_review" ]
+  [ "$(jq -r '.tickets[0].status' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" = "Backlog" ]
+  [[ "$(jq -r '.tickets[0].comments[-1].text' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" == *"quality review could not verify integration readiness"* ]]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-auth-config.txt >/dev/null 2>&1
+}
+
+@test "quality review runner failure cannot pass integration with a passing payload" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"runtime config path","description":"Touch runtime config cleanup.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "passed",
+  "highest_severity": "none",
+  "findings": [],
+  "summary": "Looks fine.",
+  "cap_reason": "",
+  "recommended_next_step": "integrate"
+}
+JSON
+    exit 7
+    ;;
+  *)
+    printf 'runtime=true\n' > runtime-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.quality_review.raw_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
+  [ "$(jq -r '.quality_review.agent_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "7" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-config.txt >/dev/null 2>&1
+}
+
 @test "run prints actionable issue details for agent failures" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"

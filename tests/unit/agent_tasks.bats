@@ -32,6 +32,7 @@ run_agent_task_helper() {
       "$(_agent_task_scan_sufficiency_prompt_asset)" \
       "$(_agent_task_ticket_contract_prompt_asset)" \
       "$(_agent_task_completion_prompt_asset)" \
+      "$(_agent_task_quality_review_prompt_asset)" \
       "$(_agent_task_pr_draft_prompt_asset)" \
       "$(_agent_task_follow_up_comment_prompt_asset)"
     do
@@ -219,6 +220,39 @@ JSON
   run_agent_task_helper '_agent_task_validate_markdown_result "$TEST_ROOT/comment.json" comment'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+}
+
+@test "quality review validator accepts bounded schema and falls back conservatively" {
+  cat > "$TEST_ROOT/quality-review.json" <<'JSON'
+{
+  "ok": true,
+  "status": "failed",
+  "highest_severity": "medium",
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "verification",
+      "evidence": "results/1.json lacks proof for changed behavior.",
+      "impact": "The ticket could integrate without real evidence.",
+      "fix": "Add and run a focused verification command."
+    }
+  ],
+  "summary": "Verification evidence is incomplete.",
+  "cap_reason": "",
+  "recommended_next_step": "retry_fresh"
+}
+JSON
+
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.findings[0].category')" = "verification" ]
+
+  printf '{"ok":true,"status":"passed","highest_severity":"critical","findings":[],"summary":"bad","recommended_next_step":"ship"}\n' > "$TEST_ROOT/quality-review.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Quality review did not produce a usable result."* ]]
 }
 
 @test "scan sufficiency validator accepts bounded review schema" {

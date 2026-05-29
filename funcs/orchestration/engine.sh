@@ -899,6 +899,12 @@ _handle_worker_failure() {
     printf 'terminal\n'
     return 0
   fi
+  if [[ "$reason" == 'quality_review_blocked' ]]; then
+    _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
+    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $backlog_status for manual follow-up."
+    printf 'terminal\n'
+    return 0
+  fi
   fail_count=$(_adapter_operation_increment_ticket_failures "$ticket_id")
   if (( fail_count >= MAX_FAILURES )); then
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
@@ -1323,27 +1329,117 @@ _run_orchestration() {
     # Result fold-in is deliberately serialized: verification records, adapter
     # status mutations, and integration branch changes must happen in order.
     for result_file in "${result_files[@]}"; do
-      local good_sha commit_sha failure_action failure_reason verify_json verify_status verify_report_file verify_rc
+      local good_sha commit_sha failure_action failure_reason verify_json verify_status verify_report_file verify_rc worker_result_status
       ticket_id="$(basename "$result_file" .json)"
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       _ensure_worker_result_file "$result_file" "$ticket_file"
       ticket_id=$(_jq_text '.id' "$result_file")
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       worker_actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
+      worker_result_status="$(jq -r '.status' "$result_file")"
       _run_logf 'Processing ticket #%s worker result: %s%s.' \
         "$ticket_id" \
-        "$(jq -r '.status' "$result_file")" \
+        "$worker_result_status" \
         "$(if [[ "$(jq -r '.reason // empty' "$result_file")" != '' ]]; then printf ' (%s)' "$(jq -r '.reason // empty' "$result_file")"; fi)"
       pending_json="$(_pending_remove_id "$pending_json" "$ticket_id")"
       _state_record_worker "$ticket_id" "$(jq -r '.phase // "implement"' "$result_file")" "$(jq -r '.recommended_next_step // "manual_review"' "$result_file")" "$result_file"
       _state_record_request_from_result "$ticket_id" "$result_file"
       _apply_result_capability_decision "$result_file"
 
-      if [[ "$(jq -r '.status' "$result_file")" == 'success' ]]; then
+      if [[ "$worker_result_status" == 'success' ]]; then
         # Worker success is only a candidate. g8ldfish still runs an independent
-        # verifier before a commit is allowed onto the integration branch.
+        # quality gate and optional verifier before a commit is allowed onto the
+        # integration branch.
         _state_record_verification "$ticket_id" 'worker' 'passed' "$(jq -r '.log_file' "$result_file")" 'verify'
-        _run_logf 'Ticket #%s worker passed; starting independent verification.' "$ticket_id"
+        local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence
+        _run_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
+        if quality_json="$(_run_quality_review "$ticket_file" "$result_file")"; then
+          quality_rc=0
+        else
+          quality_rc=$?
+        fi
+        quality_status="$(printf '%s\n' "$quality_json" | jq -r '.status // "failed"')"
+        quality_report_file="$(printf '%s\n' "$quality_json" | jq -r '.report_file // .json_file // empty')"
+        quality_evidence="$(printf '%s\n' "$quality_json" | jq -c '{
+          profile:(.profile // null),
+          required:(.required // false),
+          reasons:(.reasons // []),
+          status:(.status // "failed"),
+          highest_severity:(.highest_severity // null),
+          findings:(.findings // []),
+          summary:(.summary // ""),
+          cap_reason:(.cap_reason // ""),
+          error:(.error // ""),
+          report_file:(.report_file // null),
+          json_file:(.json_file // null),
+          prompt_file:(.prompt_file // null),
+          log_file:(.log_file // null)
+        }')"
+        _run_logf 'Ticket #%s quality review finished: %s.' "$ticket_id" "$quality_status"
+        if [[ "$quality_status" == 'failed' || "$quality_status" == 'blocked' || "$quality_rc" -ne 0 ]]; then
+          quality_reason="$(printf '%s\n' "$quality_json" | jq -r '.reason // empty')"
+          if [[ -z "$quality_reason" ]]; then
+            if [[ "$quality_rc" -eq 124 ]]; then
+              quality_reason='quality_review_timed_out'
+            elif [[ "$quality_status" == 'blocked' ]]; then
+              quality_reason='quality_review_blocked'
+            else
+              quality_reason='quality_review_failed'
+            fi
+          fi
+          quality_result_status="$quality_status"
+          if [[ "$quality_result_status" != 'failed' && "$quality_result_status" != 'blocked' ]]; then
+            quality_result_status='failed'
+          fi
+          if [[ "$quality_rc" -ne 0 && "$quality_status" == 'passed' ]]; then
+            quality_summary="$(_result_summary_for_reason "$quality_reason" 'quality')"
+          else
+            quality_summary="$(printf '%s\n' "$quality_json" | jq -r '.summary // empty')"
+            [[ -n "$quality_summary" ]] || quality_summary="$(_result_summary_for_reason "$quality_reason" 'quality')"
+          fi
+          quality_next_step="$(printf '%s\n' "$quality_json" | jq -r '.recommended_next_step // empty')"
+          [[ -n "$quality_next_step" ]] || quality_next_step="$(_recommended_next_step_for_reason "$quality_reason")"
+          _state_record_verification "$ticket_id" 'quality' "$quality_result_status" "$quality_report_file" "$quality_next_step"
+          _result_update "$result_file" \
+            --arg status "$quality_result_status" \
+            --arg reason "$quality_reason" \
+            --arg phase "$(if [[ "$quality_result_status" == 'blocked' ]]; then printf 'blocked'; else printf 'verify'; fi)" \
+            --arg summary "$quality_summary" \
+            --arg recommended_next_step "$quality_next_step" \
+            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --argjson quality_review "$quality_json" \
+            --argjson quality_evidence "$quality_evidence" \
+            '.status = $status
+             | .reason = $reason
+             | .phase = $phase
+             | .summary = $summary
+             | .recommended_next_step = $recommended_next_step
+             | .quality_profile = $quality_profile
+             | .quality_review = $quality_review
+             | .evidence.quality_review = $quality_evidence'
+        elif [[ "$quality_status" == 'passed' ]]; then
+          _state_record_verification "$ticket_id" 'quality' 'passed' "$quality_report_file" 'verify'
+          _result_update "$result_file" \
+            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --argjson quality_review "$quality_json" \
+            --argjson quality_evidence "$quality_evidence" \
+            '.quality_profile = $quality_profile
+             | .quality_review = $quality_review
+             | .evidence.quality_review = $quality_evidence'
+        else
+          _state_record_verification "$ticket_id" 'quality' 'skipped' '' 'verify'
+          _result_update "$result_file" \
+            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --argjson quality_review "$quality_json" \
+            --argjson quality_evidence "$quality_evidence" \
+            '.quality_profile = $quality_profile
+             | .quality_review = $quality_review
+             | .evidence.quality_review = $quality_evidence'
+        fi
+      fi
+
+      if [[ "$(jq -r '.status' "$result_file")" == 'success' ]]; then
+        _run_logf 'Ticket #%s quality gate passed; starting independent verification.' "$ticket_id"
         if verify_json="$(_run_independent_verify "$ticket_file" "$result_file")"; then
           verify_rc=0
         else
@@ -1398,9 +1494,11 @@ _run_orchestration() {
         else
           _state_record_verification "$ticket_id" 'independent' 'skipped' '' 'integrate'
         fi
-      elif [[ "$(jq -r '.status' "$result_file")" == 'blocked' ]]; then
+      fi
+
+      if [[ "$worker_result_status" == 'blocked' ]]; then
         _state_record_verification "$ticket_id" 'worker' 'skipped' "$(jq -r '.completion_report_file // empty' "$result_file")" "$(jq -r '.recommended_next_step // "await_target_runtime"' "$result_file")"
-      else
+      elif [[ "$worker_result_status" != 'success' ]]; then
         _state_record_verification "$ticket_id" 'worker' 'failed' "$(jq -r '.log_file' "$result_file")" "$(jq -r '.recommended_next_step' "$result_file")"
       fi
 
@@ -1547,7 +1645,14 @@ _run_orchestration() {
 
       _state_sync_result_metadata "$ticket_id" "$result_file"
 
-      if [[ "$(jq -r '.status' "$result_file")" == 'blocked' ]]; then
+      if [[ "$(jq -r '.status' "$result_file")" == 'blocked' && "$(jq -r '.reason // empty' "$result_file")" == 'quality_review_blocked' ]]; then
+        _collect_worker_reports "$result_file" false
+        _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_backlog_status)" "$worker_actor"
+        _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $(_adapter_operation_backlog_status) for manual follow-up."
+        blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" '. + [$id]')
+        _state_mark_ticket_phase "$ticket_id" 'blocked' 'manual_review'
+        _run_logf 'Ticket #%s blocked by quality review%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+      elif [[ "$(jq -r '.status' "$result_file")" == 'blocked' ]]; then
         # Blocked tickets can still carry useful implementation commits. Only
         # policy-approved proof/runtime blockers are allowed through as
         # provisional or pending-proof integration.

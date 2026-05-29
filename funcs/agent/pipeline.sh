@@ -17,6 +17,9 @@ _result_summary_for_reason() {
     external_blocker) printf 'Implementation finished, but an external blocker prevented target-runtime proof from completing.' ;;
     worker_verify_failed) printf 'Local verification ran against the current implementation candidate and failed.' ;;
     worker_verify_timed_out) printf 'Local verification ran against the current implementation candidate but timed out.' ;;
+    quality_review_failed) printf 'Implementation finished, but the quality review found unresolved integration risk.' ;;
+    quality_review_blocked) printf 'Implementation finished, but the quality review could not verify integration readiness.' ;;
+    quality_review_timed_out) printf 'Implementation finished, but the quality review timed out before integration readiness was clear.' ;;
     independent_verify_failed) printf 'Implementation finished, but the fresh verification pass failed.' ;;
     independent_verify_timed_out) printf 'Implementation finished, but the fresh verification pass timed out.' ;;
     integration_verify_failed) printf 'Implementation finished, but integration verification failed.' ;;
@@ -41,6 +44,8 @@ _recommended_next_step_for_reason() {
     proof_harness_failure|proof_inconclusive) printf 'retry_continue' ;;
     product_behavior_failed|external_blocker) printf 'manual_review' ;;
     worker_verify_failed) printf 'retry_fresh' ;;
+    quality_review_failed|quality_review_timed_out) printf 'retry_fresh' ;;
+    quality_review_blocked) printf 'manual_review' ;;
     agent_failed|agent_timed_out) printf 'retry_continue' ;;
     already_satisfied) printf 'done' ;;
     independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|no_changes) printf 'retry_fresh' ;;
@@ -135,6 +140,203 @@ _run_integration_verify() {
     )
     return $?
   fi
+}
+
+# ── Quality Review ────────────────────────────────────────────────────────────
+_quality_review_add_reason_json() {
+  local reasons_json="$1" reason="$2"
+  jq -nc --argjson reasons "$reasons_json" --arg reason "$reason" '$reasons + [$reason] | unique'
+}
+
+_quality_review_balanced_reasons_json() {
+  local ticket_file="$1" result_file="$2"
+  local size priority labels disciplines combined_text attempt verification_contract_json reasons_json='[]'
+
+  size="$(jq -r '.size // "M"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
+  priority="$(jq -r '.priority // "P2"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
+  labels="$(jq -r '((.labels // []) | map(tostring | ascii_downcase) | join(" "))' "$ticket_file")"
+  disciplines="$(jq -r '((.disciplines // []) | map(tostring | ascii_downcase) | join(" "))' "$ticket_file")"
+  combined_text="$(jq -r '(.title // "") + "\n" + (.description // "")' "$ticket_file" | tr '[:upper:]' '[:lower:]')"
+  attempt="$(jq -r '.attempt // 1' "$result_file")"
+  [[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
+  verification_contract_json="$(jq -c '.verification_contract // {}' "$result_file" 2>/dev/null || printf '{}')"
+
+  if [[ "$attempt" -gt 1 ]]; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'retry_attempt')"
+  fi
+  if [[ "$size" == 'L' || "$size" == 'XL' ]]; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" "size:${size}")"
+  fi
+  if [[ "$priority" == 'P0' ]]; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'priority:P0')"
+  fi
+  if [[ "$labels" == *'risk:high'* || "$labels" == *'verify:independent'* || "$labels" == *'security'* ]]; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'risk_label')"
+  fi
+  if printf '%s\n' "$verification_contract_json" | jq -e '(.required // false) or ((.completion_mode // "") == "target_runtime_required") or (((.required_proof // []) | length) > 0)' >/dev/null 2>&1; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'verification_contract')"
+  fi
+  if printf '%s\n' "$disciplines" | grep -Eqi '(^| )(frontend|ui|ux|security|qa|review|ops|devops|platform|runtime|infra|infrastructure)($| )'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'discipline_risk')"
+  fi
+  if printf '%s\n' "$combined_text" | grep -Eqi '(frontend|front-end|ui|user interface|css|layout|responsive|component|button|form|modal|screen|view)'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'ui_surface')"
+  fi
+  if printf '%s\n' "$combined_text" | grep -Eqi '(shell|bash|powershell|cmd\.exe|command|delete|remove|cleanup|clean|rm -rf|chmod|chown|archive|process|pid|signal)'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'shell_or_cleanup_surface')"
+  fi
+  if printf '%s\n' "$combined_text" | grep -Eqi '(auth|token|secret|credential|permission|session|env|config|dependency|package|lockfile|install|network|webhook|cors|csrf|xss|sql|injection|path traversal|ssrf|redirect|deserial|eval)'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'security_or_config_surface')"
+  fi
+  if printf '%s\n' "$combined_text" | grep -Eqi '(browser|device|server|runtime|android|ios|windows|macos|linux|daemon|service|background|desktop|mobile|electron|chrome|firefox)'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'runtime_surface')"
+  fi
+
+  printf '%s\n' "$reasons_json"
+}
+
+_quality_review_decision_json() {
+  local ticket_file="$1" result_file="$2"
+  local profile reasons_json required='false'
+
+  profile="$(_normalize_quality_profile "${QUALITY_PROFILE:-balanced}" 2>/dev/null || printf 'balanced')"
+  if [[ "$profile" == 'fast' ]]; then
+    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["profile:fast"]}'
+    return 0
+  fi
+  if [[ "$(_ticket_is_research "$ticket_file")" == 'true' ]]; then
+    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["research_ticket"]}'
+    return 0
+  fi
+  if [[ "$profile" == 'strict' ]]; then
+    jq -nc --arg profile "$profile" '{profile:$profile,required:true,reasons:["profile:strict"]}'
+    return 0
+  fi
+
+  reasons_json="$(_quality_review_balanced_reasons_json "$ticket_file" "$result_file")"
+  if [[ "$(printf '%s\n' "$reasons_json" | jq 'length')" -gt 0 ]]; then
+    required='true'
+  fi
+  jq -nc --arg profile "$profile" --argjson required "$required" --argjson reasons "$reasons_json" \
+    '{profile:$profile,required:$required,reasons:$reasons}'
+}
+
+_run_quality_review() {
+  local ticket_file="$1" result_file="$2"
+  local decision_json profile required reasons_json review_worktree completion_report_file completion_report_json verification_contract_json
+  local report_dir request_file output_file prompt_file log_file task_root review_json review_rc=0 reason
+
+  decision_json="$(_quality_review_decision_json "$ticket_file" "$result_file")"
+  profile="$(printf '%s\n' "$decision_json" | jq -r '.profile')"
+  required="$(printf '%s\n' "$decision_json" | jq -r '.required')"
+  reasons_json="$(printf '%s\n' "$decision_json" | jq -c '.reasons // []')"
+
+  if [[ "$required" != 'true' ]]; then
+    jq -nc \
+      --arg profile "$profile" \
+      --argjson reasons "$reasons_json" \
+      '{ok:true,status:"skipped",profile:$profile,required:false,reasons:$reasons,summary:"Quality review was not required for this ticket."}'
+    return 0
+  fi
+
+  task_root="${RUN_DIR:-$ORCHESTRATOR_ROOT}/agent_tasks"
+  report_dir="$(_agent_task_next_dir 'quality_review' "$task_root")"
+  request_file="$report_dir/request.json"
+  output_file="$report_dir/output.json"
+  prompt_file="$report_dir/prompt.md"
+  log_file="$report_dir/agent.log"
+  review_worktree="$(jq -r '.worktree // empty' "$result_file")"
+  [[ -n "$review_worktree" && -d "$review_worktree" ]] || review_worktree="${INTEGRATION_DIR:-$PROJECT_ROOT}"
+  completion_report_file="$(jq -r '.completion_report_file // empty' "$result_file")"
+  if [[ -n "$completion_report_file" && -f "$completion_report_file" ]]; then
+    completion_report_json="$(_read_completion_report_json "$completion_report_file")"
+  else
+    completion_report_json="$(jq -c '.completion_report // {}' "$result_file" 2>/dev/null || printf '{}')"
+  fi
+  verification_contract_json="$(jq -c '.verification_contract // {}' "$result_file" 2>/dev/null || printf '{}')"
+
+  mkdir -p "$report_dir"
+  jq -n \
+    --slurpfile ticket "$ticket_file" \
+    --slurpfile result "$result_file" \
+    --arg project_root "$PROJECT_ROOT" \
+    --arg worktree "$review_worktree" \
+    --arg result_file "$result_file" \
+    --arg completion_report_file "$completion_report_file" \
+    --arg quality_profile "$profile" \
+    --arg project_context_file "$(_shared_project_context_current_file)" \
+    --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
+    --arg spec_file "$(_shared_spec_file)" \
+    --arg research_context_file "$(_shared_research_file)" \
+    --arg adapter_guide_file "${SELECTED_ADAPTER_GUIDE_FILE:-}" \
+    --argjson reasons "$reasons_json" \
+    --argjson verification_contract "$verification_contract_json" \
+    --argjson completion_report "$completion_report_json" \
+    '{
+      task:"quality_review",
+      project_root:$project_root,
+      worktree:$worktree,
+      result_file:$result_file,
+      completion_report_file:$completion_report_file,
+      project_context_file:$project_context_file,
+      project_context_metadata_file:$project_context_metadata_file,
+      spec_file:$spec_file,
+      research_context_file:$research_context_file,
+      adapter_guide_file:$adapter_guide_file,
+      quality_profile:$quality_profile,
+      trigger_reasons:$reasons,
+      ticket:$ticket[0],
+      result:$result[0],
+      verification_contract:$verification_contract,
+      completion_report:$completion_report
+    }' > "$request_file"
+
+  if _agent_task_run \
+    'quality_review' \
+    "$(_agent_task_quality_review_prompt_asset)" \
+    "$request_file" "$output_file" "$prompt_file" "$log_file" "$review_worktree" "${SYNTHESIS_TIMEOUT:-300}" "$ticket_file"; then
+    review_rc=0
+  else
+    review_rc=$?
+  fi
+
+  review_json="$(_agent_task_validate_quality_review "$output_file")"
+  reason='quality_review_failed'
+  if [[ "$review_rc" -eq 124 ]]; then
+    reason='quality_review_timed_out'
+  elif [[ "$(printf '%s\n' "$review_json" | jq -r '.status // "failed"')" == 'blocked' ]]; then
+    reason='quality_review_blocked'
+  fi
+
+  jq -nc \
+    --arg profile "$profile" \
+    --arg reason "$reason" \
+    --arg report_file "$output_file" \
+    --arg json_file "$output_file" \
+    --arg prompt_file "$prompt_file" \
+    --arg log_file "$log_file" \
+    --argjson required true \
+    --argjson reasons "$reasons_json" \
+    --argjson agent_exit_code "$review_rc" \
+    --argjson review "$review_json" \
+    '$review
+    | .raw_status = ($review.status // "failed")
+    | .status = (if ($agent_exit_code != 0 and (($review.status // "") == "passed")) then "failed" else ($review.status // "failed") end)
+    | .summary = (if ($agent_exit_code != 0 and (($review.status // "") == "passed")) then "Quality review runner exited unsuccessfully after writing a passing result." else (.summary // "") end)
+    | . + {
+      profile:$profile,
+      required:$required,
+      reasons:$reasons,
+      agent_exit_code:$agent_exit_code,
+      reason:(if ((.status // "") == "passed" and $agent_exit_code == 0) then "" else $reason end),
+      report_file:$report_file,
+      json_file:$json_file,
+      prompt_file:$prompt_file,
+      log_file:$log_file
+    }'
+  local emit_rc=$?
+  [[ "$emit_rc" -eq 0 ]] || return "$emit_rc"
+  return "$review_rc"
 }
 
 # ── Independent Verification ──────────────────────────────────────────────────

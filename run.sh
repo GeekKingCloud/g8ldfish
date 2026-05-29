@@ -9,6 +9,7 @@
 # Options:
 #   --parallel <n>     — Maximum concurrent workers (1-5)
 #   --tickets <ids>    — Comma-separated ticket ids to run
+#   --quality <profile> — Quality gate profile: fast, balanced, or strict
 #   --dangerous        — Auto-accept worker actions by forcing dangerous worker policy mode for this run
 #   --json|-j          — Emit machine-readable output
 #   --quiet|-q         — Suppress human-readable output
@@ -24,6 +25,7 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 run_requested=''
 tickets_csv=''
 max_parallel=''
+quality_profile_override=''
 dangerous_mode='false'
 stale_process_records_json='[]'
 stale_command_locks_json='[]'
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --only)
       _error 'Unknown option for run: --only. Use --tickets instead.' ;;
+    --quality)
+      [[ $# -lt 2 ]] && _error '--quality requires a profile: fast, balanced, or strict.'
+      quality_profile_override="$2"
+      shift 2 ;;
     --dangerous)
       dangerous_mode='true'
       shift ;;
@@ -95,6 +101,10 @@ stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
 _acquire_project_command_lock run
 _load_config
+if [[ -n "$quality_profile_override" ]]; then
+  QUALITY_PROFILE="$(_validate_quality_profile "$quality_profile_override" '--quality')"
+  export QUALITY_PROFILE
+fi
 _require_git_repo
 
 # Startup repair runs before scheduling so stale records can become real result
@@ -131,7 +141,7 @@ if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_para
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
-_run_logf 'Starting orchestration (parallel=%s, selected=%s).' "$max_parallel" "${tickets_csv:-all ready tickets}"
+_run_logf 'Starting orchestration (parallel=%s, quality=%s, selected=%s).' "$max_parallel" "$QUALITY_PROFILE" "${tickets_csv:-all ready tickets}"
 _run_orchestration "$tickets_csv" "$max_parallel"
 SUMMARY_JSON="$(jq -c \
   --argjson stale_recovery "$stale_recovered_attempts_json" \
@@ -157,6 +167,7 @@ else
   print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.blocked | join(", ")')"
   print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pending_proof | join(", ")')"
   print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.approval_needed | join(", ")')"
+  print_field 'Quality profile' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.quality_profile // ""')"
   print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // ""')"
   print_field 'Spec goal' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.status // ""')"
   print_field 'Goal status' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.goal_status // ""')"

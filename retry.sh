@@ -13,6 +13,7 @@
 #   --reset             Stop registered live work, archive all run folders/worktrees, and remove unused g8ldfish branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
+#   --quality <profile> Quality gate profile for the launched run: fast, balanced, or strict
 #   --dangerous         Auto-accept worker actions for the launched run
 #   --json|-j           Emit machine-readable output
 #   --quiet|-q          Suppress human-readable output
@@ -33,6 +34,7 @@ retry_leave_seen='false'
 retry_reset='false'
 retry_scale='false'
 max_parallel=''
+quality_profile_override=''
 dangerous_mode='false'
 
 while [[ $# -gt 0 ]]; do
@@ -62,6 +64,10 @@ while [[ $# -gt 0 ]]; do
     --parallel)
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"
+      shift 2 ;;
+    --quality)
+      [[ $# -lt 2 ]] && _error '--quality requires a profile: fast, balanced, or strict.'
+      quality_profile_override="$2"
       shift 2 ;;
     --dangerous)
       dangerous_mode='true'
@@ -114,6 +120,10 @@ _setup
 _ensure_config
 _acquire_project_command_lock retry
 _load_config
+if [[ -n "$quality_profile_override" ]]; then
+  QUALITY_PROFILE="$(_validate_quality_profile "$quality_profile_override" '--quality')"
+  export QUALITY_PROFILE
+fi
 _require_git_repo
 
 if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
@@ -154,6 +164,9 @@ if [[ -n "$retry_tickets_csv" ]]; then
 fi
 if [[ -n "$max_parallel" ]]; then
   run_args+=(--parallel "$max_parallel")
+fi
+if [[ -n "$quality_profile_override" ]]; then
+  run_args+=(--quality "$QUALITY_PROFILE")
 fi
 if [[ "$dangerous_mode" == 'true' ]]; then
   run_args+=(--dangerous)

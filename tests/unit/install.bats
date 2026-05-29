@@ -94,14 +94,14 @@ teardown() {
   [[ -f "$TEST_HOME/.local/bin/gf.cmd" ]]
   [[ -f "$TEST_HOME/.local/bin/g8" ]]
   [[ -f "$TEST_HOME/.local/bin/g8.cmd" ]]
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
 }
 
 @test "install quotes generated launchers for special home paths" {
@@ -149,7 +149,7 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$(cat "$GIT_CALL_LOG")" == *"clone --filter=blob:none --sparse https://github.com/GeekKingCloud/g8ldfish.git $TEST_HOME/.g8ldfish"* ]]
+  [[ "$(cat "$GIT_CALL_LOG")" == *"clone --filter=blob:none --sparse https://github.com/GeekKingCloud/g8ldfish.git $TEST_HOME/g8ldfish"* ]]
 }
 
 @test "install rejects json flags" {
@@ -171,12 +171,12 @@ teardown() {
 }
 
 @test "install updates an existing checkout and refreshes g8ldfish wrappers" {
-  mkdir -p "$TEST_HOME/.g8ldfish/.git" "$TEST_HOME/.local/bin"
-  cat > "$TEST_HOME/.g8ldfish/g8ldfish.sh" <<'EOF'
+  mkdir -p "$TEST_HOME/g8ldfish/.git" "$TEST_HOME/.local/bin"
+  cat > "$TEST_HOME/g8ldfish/g8ldfish.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-  chmod +x "$TEST_HOME/.g8ldfish/g8ldfish.sh"
+  chmod +x "$TEST_HOME/g8ldfish/g8ldfish.sh"
   printf 'old wrapper\n' > "$TEST_HOME/.local/bin/g8ldfish"
   printf 'old wrapper\n' > "$TEST_HOME/.local/bin/goldfish"
   printf 'old wrapper\n' > "$TEST_HOME/.local/bin/gf"
@@ -188,15 +188,15 @@ EOF
     bash "$ORCHESTRATOR_REPO/install.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/.g8ldfish pull --ff-only"* ]]
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
-  grep -q "$TEST_HOME/.g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
+  [[ "$(cat "$GIT_CALL_LOG")" == *"-C $TEST_HOME/g8ldfish pull --ff-only"* ]]
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8ldfish.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/goldfish.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/gf.cmd"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8"
+  grep -q "$TEST_HOME/g8ldfish/g8ldfish.sh" "$TEST_HOME/.local/bin/g8.cmd"
 }
 
 @test "install fails clearly when jq is unavailable" {

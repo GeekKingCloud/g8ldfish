@@ -1002,6 +1002,9 @@ WORKER_WRAPUP_TIMEOUT=$(_config_default_value WORKER_WRAPUP_TIMEOUT)
 MAX_FAILURES=$(_config_default_value MAX_FAILURES)
 
 # -- Coordinator features ------------------------------------------------------
+# Quality profile for post-worker gates: fast skips the extra review, balanced
+# reviews higher-risk work, and strict reviews every non-research success.
+QUALITY_PROFILE=$(_config_default_value QUALITY_PROFILE)
 # When enabled, g8ldfish may launch a fresh verifier worker on retries or higher-risk tickets before integration.
 ENABLE_INDEPENDENT_VERIFY=$(_config_default_value ENABLE_INDEPENDENT_VERIFY)
 # Time budget for adapter-operation turns, in seconds.
@@ -1362,6 +1365,27 @@ _validate_coding_agent_routing_config() {
   done < <(_coding_agent_routing_keys)
 }
 
+_normalize_quality_profile() {
+  local profile="${1:-balanced}"
+  profile="$(printf '%s' "$profile" | tr '[:upper:]' '[:lower:]')"
+  case "$profile" in
+    fast|balanced|strict)
+      printf '%s\n' "$profile"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+_validate_quality_profile() {
+  local profile="${1:-balanced}" label="${2:-QUALITY_PROFILE}" normalized
+  if ! normalized="$(_normalize_quality_profile "$profile")"; then
+    _error "Invalid $label: $profile. Use fast, balanced, or strict."
+  fi
+  printf '%s\n' "$normalized"
+}
+
 _load_config() {
   CONFIG_ROOT="$(_config_root)"
   ORCHESTRATOR_ROOT="$(_orchestrator_root)"
@@ -1381,6 +1405,7 @@ _load_config() {
   source "$ORCHESTRATOR_DIR/funcs/config_vars.sh"
   _clear_coding_agent_routing_env
   _load_config_file "$config_file"
+  QUALITY_PROFILE="$(_validate_quality_profile "${QUALITY_PROFILE:-balanced}")"
 
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config
@@ -1389,6 +1414,6 @@ _load_config() {
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
   export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
-  export MAX_FAILURES ENABLE_INDEPENDENT_VERIFY
+  export MAX_FAILURES QUALITY_PROFILE ENABLE_INDEPENDENT_VERIFY
   export CODING_AGENT_DEFAULT CODING_AGENT_MODEL_DEFAULT
 }

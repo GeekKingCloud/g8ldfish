@@ -14,7 +14,7 @@
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="$HOME/.g8ldfish"
+INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
 INSTALLER_URL="https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh"
 # shellcheck source=funcs/helpers.sh

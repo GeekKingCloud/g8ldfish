@@ -5,6 +5,7 @@
   "integration_branch": "g8ldfish",
   "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
   "state_file": ".g8ldfish/internal/orchestrator/runs/001/state.json",
+  "quality_profile": "balanced",
   "goal_status": "accomplished",
   "ready_for_pr": true,
   "processed": [
