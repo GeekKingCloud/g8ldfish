@@ -11,6 +11,40 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - Shared adapter fixtures, such as the common coding-agent prompt fixture, may live one level above concrete adapter folders when every adapter test uses the same file.
 - `tests/fixtures/` contains durable example data, including the sample project and `.g8ldfish.example` run fixtures.
 
+## Unit Test Ownership
+
+- **`unit/adapter_boundaries.bats`** — adapter namespace isolation and public adapter contract boundaries.
+- **`unit/adapter_operations.bats`** — ticket-manager adapter operation request/response files, environment filtering, and prompt dispatch.
+- **`unit/agent_capabilities.bats`** — coding-agent capability probing and capability contract parsing.
+- **`unit/agent_contracts.bats`** — worker completion reports, prompt contracts, and required worker output shapes.
+- **`unit/agent_launchers.bats`** — worker launch setup, environment exports, timeouts, and resume/session behavior.
+- **`unit/agent_prompts.bats`** — worker prompt assembly and injected context.
+- **`unit/agent_tasks.bats`** — run-level coding-agent tasks such as scan/spec aggregation, reports, and non-ticket agent work.
+- **`unit/cancel.bats`** — project-scoped cancellation and live process cleanup.
+- **`unit/check.bats`** — check reports, next-step generation, and optional repair paths.
+- **`unit/clean.bats`** — retry/reset preparation, archive cleanup, backlog handling, and dangerous-mode guards.
+- **`unit/command_lock.bats`** — project command-lock acquisition, stale-lock cleanup, and lock ownership reporting.
+- **`unit/config.bats`** — config parsing, generated config templates, adapter/coding-agent routing, and timestamp settings.
+- **`unit/dispatch.bats`** — top-level `g8ldfish.sh` command routing, aliases, version/help output, and wrappers.
+- **`unit/example_layout.bats`** — checked-in `.g8ldfish.example` runtime layout and example artifact shape.
+- **`unit/git.bats`** — branch/worktree helpers and integration-branch behavior.
+- **`unit/init.bats`** — project initialization, config/example syncing, and migrated runtime files.
+- **`unit/install.bats`** — installer behavior, wrappers, dependency checks, and package-managed install guards.
+- **`unit/package.bats`** — npm-compatible package metadata, tarball contents, and package launcher dispatch.
+- **`unit/prompts.bats`** — prompt asset presence and static prompt-library expectations.
+- **`unit/recovery.bats`** — recovery analysis, repair prompts, and broken run-state handling.
+- **`unit/retry.bats`** — retry selection, failed-run archiving, queue reset, and relaunch behavior.
+- **`unit/run.bats`** — main orchestration loop, scheduling, worker results, verification, integration, and summaries.
+- **`unit/runtime_cleanup.bats`** — runtime temp/process residue cleanup.
+- **`unit/scan.bats`** — project-context scan command behavior and source reference preservation.
+- **`unit/spec.bats`** — future-state spec aggregation and preserved spec references.
+- **`unit/stale_attempt_recovery.bats`** — stale worker attempt recovery before scheduling.
+- **`unit/state.bats`** — run-state JSON helpers and state mutation safety.
+- **`unit/style.bats`** — shell section-banner style checks.
+- **`unit/tickets.bats`** — canonical ticket schema, filtering, dependency ordering, and ticket-policy helpers.
+- **`unit/uninstall.bats`** — uninstall behavior and command-wrapper removal.
+- **`unit/update.bats`** — git/package update paths, project sync, config migration, and install metadata.
+
 ## Common Commands
 
 On Unix-like shells:

@@ -6,9 +6,10 @@
 #
 # Aliases: forget, terminate
 #
-# Options:
+# Options (Output):
 #   --json|-j   — Emit machine-readable output
 #   --quiet|-q  — Suppress human-readable output
+#   --help|-h   — Show cancel usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

@@ -9,8 +9,10 @@
 # Options:
 #   --from <path>  Use a file or folder as future-state source material
 #   --form <path>  Alias for --from
+# Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
+#   --help|-h      Show spec usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

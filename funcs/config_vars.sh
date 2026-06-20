@@ -1,5 +1,5 @@
-# g8ldfish default project config values. This is sourced as inert assignment data
-# by config helpers and intentionally has no shebang or executable logic.
+#!/usr/bin/env bash
+# Project config default values for g8ldfish.
 #
 # Keep this file declarative: no command substitution, host-specific launchers,
 # or hidden override behavior belongs in tracked config defaults.

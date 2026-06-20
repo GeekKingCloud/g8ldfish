@@ -15,8 +15,10 @@
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
 #   --quality <profile> Quality gate profile for the launched run: fast, balanced, or strict
 #   --dangerous         Auto-accept worker actions for the launched run
+# Options (Output):
 #   --json|-j           Emit machine-readable output
 #   --quiet|-q          Suppress human-readable output
+#   --help|-h           Show retry usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

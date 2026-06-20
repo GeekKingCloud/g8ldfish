@@ -9,8 +9,10 @@
 # Options:
 #   --from <path>  Use a file or folder as context source material; repeat for multiple sources
 #   --form <path>  Alias for --from
+# Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
+#   --help|-h      Show scan usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

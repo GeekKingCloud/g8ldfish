@@ -7,7 +7,7 @@
 # Aliases: migrate, patch
 #
 # Options:
-#   --walk      — Search parent directories for a project .g8ldfish/ folder
+#   --walk       — Search parent directories for a project .g8ldfish/ folder
 #   --help|-h   — Show update usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────

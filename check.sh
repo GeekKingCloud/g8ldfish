@@ -7,10 +7,12 @@
 # Aliases: peek, ping
 #
 # Options:
-#   --json|-j      — Emit machine-readable output
-#   --quiet|-q     — Suppress human-readable output
 #   --ticket <id>  — Diagnose one ticket within the selected run
 #   --fix          — Allow the coding agent to attempt safe repairs after writing the check report
+# Options (Output):
+#   --json|-j      — Emit machine-readable output
+#   --quiet|-q     — Suppress human-readable output
+#   --help|-h      — Show check usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

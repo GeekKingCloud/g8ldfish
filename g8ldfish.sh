@@ -131,6 +131,7 @@ while [[ ${#PARSED_ARGS[@]} -gt 0 ]]; do
   fi
 done
 
+# ── Extract command and passthrough args ──────────────────────────────────────
 CMD="${PARSED_ARGS[0]:-}"
 if [[ ${#PARSED_ARGS[@]} -gt 0 ]]; then
   PARSED_ARGS=("${PARSED_ARGS[@]:1}")
@@ -143,6 +144,7 @@ else
   PASSTHROUGH_ARGS=()
 fi
 
+# ── Passthrough global flags ──────────────────────────────────────────────────
 while [[ ${#PASSTHROUGH_ARGS[@]} -gt 0 ]]; do
   if parse_global_flag "${PASSTHROUGH_ARGS[0]}"; then
     PASSTHROUGH_ARGS=("${PASSTHROUGH_ARGS[@]:1}")

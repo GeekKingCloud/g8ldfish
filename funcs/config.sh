@@ -987,7 +987,7 @@ _config_template() {
 # machine-specific adapter selections or secrets. Shared worker/runtime
 # internal artifacts live under .g8ldfish/internal/ and can be reviewed separately.
 
-# -- Adapters ------------------------------------------------------------------
+# ── Adapters ──────────────────────────────────────────────────────────────────
 # Ticket-manager adapter folder name.
 # Packaged folders: ${ticket_adapters:-none}
 ADAPTER=$(_config_default_value ADAPTER)
@@ -1016,7 +1016,7 @@ ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=$(_config_default_value ORCHESTRATOR_COD
 # Workers always run on the same machine and OS as g8ldfish.
 # When a ticket needs proof on another runtime, use runtime grants instead of a worker-runtime override.
 
-# -- Git branches --------------------------------------------------------------
+# ── Git branches ──────────────────────────────────────────────────────────────
 # Branch g8ldfish starts integration work from when BASE_BRANCH exists locally or on
 # BASE_REMOTE.
 BASE_BRANCH=$(_config_default_value BASE_BRANCH)
@@ -1025,12 +1025,12 @@ BASE_REMOTE=$(_config_default_value BASE_REMOTE)
 # Durable branch that receives integrated ticket commits and can be used as the PR source.
 G8LDFISH_BRANCH=$(_config_default_value G8LDFISH_BRANCH)
 
-# -- Timestamps ----------------------------------------------------------------
+# ── Timestamps ────────────────────────────────────────────────────────────────
 # Controls g8ldfish-created runtime timestamps and human progress log timestamps.
 # Use UTC, MEXICO, or an IANA name such as America/Mexico_City.
 TIMEZONE=$(_config_default_value TIMEZONE)
 
-# -- Verification --------------------------------------------------------------
+# ── Verification ──────────────────────────────────────────────────────────────
 # Runs inside worker worktrees, verifier worktrees, and the integration worktree. Set to true to disable executable verification.
 # Example:
 # VERIFY_CMD="npm test"
@@ -1038,7 +1038,7 @@ VERIFY_CMD=$(_config_default_value VERIFY_CMD)
 # Time budget for the executable VERIFY_CMD step, in seconds.
 VERIFY_CMD_TIMEOUT=$(_config_default_value VERIFY_CMD_TIMEOUT)
 
-# -- Worker budgets and scheduling --------------------------------------------
+# ── Worker budgets and scheduling ─────────────────────────────────────────────
 # Ticket-size soft timeouts for implementation workers, in seconds.
 WORKER_TIMEOUT_XS=$(_config_default_value WORKER_TIMEOUT_XS)
 WORKER_TIMEOUT_S=$(_config_default_value WORKER_TIMEOUT_S)
@@ -1052,7 +1052,7 @@ WORKER_WRAPUP_TIMEOUT=$(_config_default_value WORKER_WRAPUP_TIMEOUT)
 # Maximum failed attempts for a ticket before g8ldfish stops retrying it in the same run.
 MAX_FAILURES=$(_config_default_value MAX_FAILURES)
 
-# -- Coordinator features ------------------------------------------------------
+# ── Coordinator features ──────────────────────────────────────────────────────
 # Quality profile for post-worker gates: fast skips the extra review, balanced
 # reviews higher-risk work, and strict reviews every non-research success.
 QUALITY_PROFILE=$(_config_default_value QUALITY_PROFILE)
