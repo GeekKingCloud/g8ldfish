@@ -210,3 +210,20 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"Error: jq is required but not installed."* ]]
 }
+
+@test "install detects package-manager installs before dependency checks" {
+  package_dir="$TEST_ROOT/package-install"
+  mkdir -p "$package_dir"
+  cp "$ORCHESTRATOR_REPO/install.sh" "$package_dir/install.sh"
+  printf '{"name":"g8ldfish"}\n' > "$package_dir/package.json"
+  rm -f "$TEST_BIN_ROOT/git" "$TEST_BIN_ROOT/jq"
+
+  run env \
+    HOME="$TEST_HOME" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    bash "$package_dir/install.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"package-manager install"* ]]
+  [[ "$output" == *"npm install -g g8ldfish"* ]]
+}

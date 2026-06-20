@@ -24,13 +24,16 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - The shipped CLI in `g8ldfish.sh` is the public contract.
 - Keep command names, aliases, options, and examples in sync across:
   - `g8ldfish.sh`
+  - `bin/g8ldfish.js`
   - `bin/g8ldfish`
   - `bin/goldfish`
   - `bin/gf`
   - `bin/g8`
+  - `package.json`
   - command file headers
   - `README.md`
   - `AGENTS.md`
+  - `tests/README.md`
 - Do not document removed features as if they still exist.
 - Keep `.g8ldfish/project-context/analysis.md`, `.g8ldfish/project-context/references.json`, `.g8ldfish/spec/spec.md`, and `.g8ldfish/spec/references.json` as the documented context layout.
 
@@ -141,6 +144,7 @@ done
 
 - Use Bats.
 - Add regression tests for each public flag and orchestration rule.
+- Package metadata, npm/Bun launchers, and package tarball contents belong in `tests/unit/package.bats`.
 - Prefer offline fixtures and stub worker commands.
 - Keep test setup in `tests/helpers/setup.bash`.
 - Keep prompt and adapter fixtures where their scope lives. Runtime prompt assets used by g8ldfish belong in `prompts/`; prompts created only for tests belong under `tests/`.

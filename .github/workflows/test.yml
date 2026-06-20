@@ -65,7 +65,7 @@ jobs:
         run: |
           while IFS= read -r file; do
             bash -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
 
   unit:
     name: "Unit: ${{ matrix.label }} (${{ matrix.timeout_minutes }}m)"
@@ -84,6 +84,7 @@ jobs:
               tests/unit/example_layout.bats
               tests/unit/init.bats
               tests/unit/install.bats
+              tests/unit/package.bats
               tests/unit/prompts.bats
               tests/unit/style.bats
               tests/unit/uninstall.bats
@@ -174,30 +175,230 @@ jobs:
       - name: Run ${{ matrix.label }}
         run: ${{ matrix.command }}
 
-  linux-smoke:
-    name: Linux smoke (15m)
-    runs-on: ubuntu-latest
+  package-smoke:
+    name: "Package smoke: ${{ matrix.manager }} / ${{ matrix.label }} (15m)"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+            manager: npm
+          - label: Linux
+            os: ubuntu-latest
+            manager: Bun
+          - label: macOS
+            os: macos-latest
+            manager: npm
+          - label: macOS
+            os: macos-latest
+            manager: Bun
+          - label: Windows
+            os: windows-latest
+            manager: npm
+          - label: Windows
+            os: windows-latest
+            manager: Bun
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install smoke dependencies
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ matrix.manager == 'Bun' }}
+
+      - name: Install Linux smoke dependencies
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y jq
 
-      - name: Bash smoke
+      - name: Install macOS smoke dependencies
+        if: ${{ matrix.label == 'macOS' }}
+        run: |
+          brew list --formula bash >/dev/null 2>&1 || brew install bash
+          brew list --formula jq >/dev/null 2>&1 || brew install jq
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - name: Build and inspect package
+        if: ${{ matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          mkdir -p "$package_dir"
+
+          npm pack --dry-run --json --pack-destination "$package_dir" > "$package_dir/dry-run.json"
+          jq -e '
+            .[0].files
+            | map(.path) as $paths
+            | ($paths | index("package.json"))
+            and ($paths | index("g8ldfish.sh"))
+            and ($paths | index("bin/g8ldfish.js"))
+            and ($paths | index("bin/g8ldfish"))
+            and ($paths | index("bin/goldfish"))
+            and ($paths | index("bin/gf"))
+            and ($paths | index("bin/g8"))
+            and ($paths | index("funcs/helpers.sh"))
+            and ($paths | index("prompts/shared/PROGRESS_MARKERS.md"))
+            and ($paths | index("adapters/coding_agents/codex/adapter.sh"))
+            and ($paths | index(".g8ldfish.example/config.env"))
+            and all($paths[]; startswith("tests/") | not)
+            and all($paths[]; startswith(".github/") | not)
+          ' "$package_dir/dry-run.json"
+
+          npm pack --pack-destination "$package_dir"
+          ls "$package_dir"/g8ldfish-*.tgz > "$package_dir/tarball-path.txt"
+
+      - name: npm global install smoke
+        if: ${{ matrix.manager == 'npm' && matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          tarball="$(cat "$package_dir/tarball-path.txt")"
+          npm_prefix="$RUNNER_TEMP/g8ldfish-npm-global"
+
+          npm install -g "$tarball" --prefix "$npm_prefix"
+          export PATH="$npm_prefix/bin:$PATH"
+
+          g8ldfish version
+          goldfish version
+          gf version
+          g8 version
+          g8ldfish help >/tmp/g8ldfish-npm-help.out
+
+          project="$(mktemp -d)"
+          cd "$project"
+          g8ldfish init --quiet
+          test -d .g8ldfish
+
+      - name: Bun global install smoke
+        if: ${{ matrix.manager == 'Bun' && matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          tarball="$(cat "$package_dir/tarball-path.txt")"
+          export BUN_INSTALL="$RUNNER_TEMP/g8ldfish-bun-global"
+          mkdir -p "$BUN_INSTALL"
+
+          bun install -g "$tarball"
+          export PATH="$BUN_INSTALL/bin:$PATH"
+
+          g8ldfish version
+          goldfish version
+          gf version
+          g8 version
+          g8ldfish help >/tmp/g8ldfish-bun-help.out
+
+          project="$(mktemp -d)"
+          cd "$project"
+          g8ldfish init --quiet
+          test -d .g8ldfish
+
+      - name: Windows package install smoke
+        if: ${{ matrix.label == 'Windows' }}
+        shell: pwsh
+        run: |
+          $packageDir = Join-Path $env:RUNNER_TEMP 'g8ldfish-package'
+          $env:NPM_CONFIG_CACHE = Join-Path $env:RUNNER_TEMP 'npm-cache'
+          New-Item -ItemType Directory -Force -Path $packageDir, $env:NPM_CONFIG_CACHE | Out-Null
+
+          $dryRunJson = npm pack $env:GITHUB_WORKSPACE --dry-run --json --pack-destination $packageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dryRun = $dryRunJson | ConvertFrom-Json
+          $paths = @($dryRun[0].files | ForEach-Object { $_.path })
+          foreach ($requiredPath in @('package.json', 'g8ldfish.sh', 'bin/g8ldfish.js', 'bin/g8ldfish', 'bin/goldfish', 'bin/gf', 'bin/g8', 'funcs/helpers.sh', 'prompts/shared/PROGRESS_MARKERS.md', 'adapters/coding_agents/codex/adapter.sh', '.g8ldfish.example/config.env')) {
+            if ($paths -notcontains $requiredPath) {
+              throw "Package dry-run did not include $requiredPath."
+            }
+          }
+          foreach ($path in $paths) {
+            if ($path.StartsWith('tests/') -or $path.StartsWith('.github/')) {
+              throw "Package dry-run included excluded path $path."
+            }
+          }
+
+          npm pack $env:GITHUB_WORKSPACE --pack-destination $packageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tarball = Get-ChildItem -Path $packageDir -Filter 'g8ldfish-*.tgz' | Select-Object -First 1
+          if (-not $tarball) { throw 'Package tarball was not created.' }
+
+          if ('${{ matrix.manager }}' -eq 'npm') {
+            $installRoot = Join-Path $env:RUNNER_TEMP 'g8ldfish-npm-global'
+            npm install -g $tarball.FullName --prefix $installRoot
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $g8ldfish = Join-Path $installRoot 'g8ldfish.cmd'
+            $goldfish = Join-Path $installRoot 'goldfish.cmd'
+            $gf = Join-Path $installRoot 'gf.cmd'
+            $g8 = Join-Path $installRoot 'g8.cmd'
+          } else {
+            $env:BUN_INSTALL = Join-Path $env:RUNNER_TEMP 'g8ldfish-bun-global'
+            New-Item -ItemType Directory -Force -Path $env:BUN_INSTALL | Out-Null
+            bun install -g $tarball.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $g8ldfish = Join-Path $env:BUN_INSTALL 'bin\g8ldfish.exe'
+            $goldfish = Join-Path $env:BUN_INSTALL 'bin\goldfish.exe'
+            $gf = Join-Path $env:BUN_INSTALL 'bin\gf.exe'
+            $g8 = Join-Path $env:BUN_INSTALL 'bin\g8.exe'
+          }
+
+          foreach ($cmd in @($g8ldfish, $goldfish, $gf, $g8)) {
+            & $cmd version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $g8ldfish help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $project = Join-Path $env:RUNNER_TEMP 'g8ldfish-package-project'
+          New-Item -ItemType Directory -Force -Path $project | Out-Null
+          Push-Location $project
+          try {
+            & $g8ldfish init --quiet
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path '.g8ldfish')) { throw 'Package smoke project was not initialized.' }
+          } finally {
+            Pop-Location
+          }
+
+  os-smoke:
+    name: "OS smoke: ${{ matrix.label }} (15m)"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+          - label: macOS
+            os: macos-latest
+          - label: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install bats-core
+        if: ${{ matrix.label == 'Windows' }}
+        run: git clone --depth 1 --branch v1.13.0 https://github.com/bats-core/bats-core tests/bats
+
+      - name: Install Linux smoke dependencies
+        if: ${{ matrix.label == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Linux Bash smoke
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           bash --version
           bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
           while IFS= read -r file; do
             bash -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
           bash ./g8ldfish.sh help >/tmp/g8ldfish-help.out
           bash ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+          bash ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          bash ./bin/gf help >/tmp/gf-bin-help.out
+          bash ./bin/g8 help >/tmp/g8-bin-help.out
 
       - name: Installed launcher smoke
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           install_home="$RUNNER_TEMP/g8ldfish-home"
           fake_bin="$RUNNER_TEMP/g8ldfish-fake-bin"
@@ -222,64 +423,75 @@ jobs:
 
           HOME="$install_home" PATH="$fake_bin:$PATH" bash ./install.sh
           "$install_home/.local/bin/g8ldfish" help >/tmp/g8ldfish-installed-help.out
-          "$install_home/.local/bin/gf" help >/tmp/g8ldfish-installed-gf-help.out
-
-  macos-smoke:
-    name: macOS smoke (15m)
-    runs-on: macos-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v6
+          "$install_home/.local/bin/goldfish" help >/tmp/goldfish-installed-help.out
+          "$install_home/.local/bin/gf" help >/tmp/gf-installed-help.out
+          "$install_home/.local/bin/g8" help >/tmp/g8-installed-help.out
 
       - name: Install modern Bash
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           brew list --formula bash >/dev/null 2>&1 || brew install bash
           brew list --formula jq   >/dev/null 2>&1 || brew install jq
 
       - name: Modern Bash smoke
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           bash_bin="$(brew --prefix)/bin/bash"
           "$bash_bin" --version
           "$bash_bin" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
           while IFS= read -r file; do
             "$bash_bin" -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
           "$bash_bin" ./g8ldfish.sh help >/tmp/g8ldfish-help.out
           "$bash_bin" ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+          "$bash_bin" ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          "$bash_bin" ./bin/gf help >/tmp/gf-bin-help.out
+          "$bash_bin" ./bin/g8 help >/tmp/g8-bin-help.out
 
-      - name: System Bash guidance smoke
+      - name: macOS system Bash guidance smoke
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           if /bin/bash ./g8ldfish.sh help >/tmp/g8ldfish-system-bash.out 2>/tmp/g8ldfish-system-bash.err; then
             echo '[ERROR] macOS system Bash unexpectedly passed'
             exit 1
           fi
           grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-system-bash.err
+          if /bin/bash ./install.sh >/tmp/g8ldfish-install-system-bash.out 2>/tmp/g8ldfish-install-system-bash.err; then
+            echo '[ERROR] macOS system Bash unexpectedly passed install'
+            exit 1
+          fi
+          grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-install-system-bash.err
 
-  windows-smoke:
-    name: Windows smoke (15m)
-    runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install smoke dependencies
+      - name: Install Windows smoke dependencies
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: choco install jq -y --no-progress
 
       - name: Git Bash smoke
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: |
           $bash = 'C:\Program Files\Git\bin\bash.exe'
           $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
           & $bash -lc "cd '$workspaceUnix' && bash --version"
           & $bash -lc "cd '$workspaceUnix' && bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'"
-          & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' | xargs -r bash -n"
+          & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js' | xargs -r bash -n"
           & $bash -lc "cd '$workspaceUnix' && ./g8ldfish.sh help >/tmp/g8ldfish-help.out"
           & $bash -lc "cd '$workspaceUnix' && ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/goldfish help >/tmp/goldfish-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/gf help >/tmp/gf-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/g8 help >/tmp/g8-bin-help.out"
+
+      - name: Windows wrapper smoke
+        if: ${{ matrix.label == 'Windows' }}
+        shell: pwsh
+        run: |
+          $bash = 'C:\Program Files\Git\bin\bash.exe'
+          $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
+          & $bash -lc "cd '$workspaceUnix' && tests/bats/bin/bats --print-output-on-failure tests/unit/install.bats tests/unit/uninstall.bats"
 
       - name: Installed cmd launcher smoke
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: |
           $bash = 'C:\Program Files\Git\bin\bash.exe'
@@ -312,7 +524,11 @@ jobs:
           & $bash -lc "chmod +x '$fakeGitUnix' && HOME='$homeUnix' PATH='$fakeBinUnix':`$PATH bash '$workspaceUnix/install.sh'"
           & (Join-Path $installHome '.local\bin\g8ldfish.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installHome '.local\bin\goldfish.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $installHome '.local\bin\gf.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installHome '.local\bin\g8.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   required:
@@ -321,9 +537,8 @@ jobs:
     needs:
       - static
       - unit
-      - linux-smoke
-      - macos-smoke
-      - windows-smoke
+      - package-smoke
+      - os-smoke
     if: always()
     steps:
       - name: Check required jobs
@@ -338,17 +553,12 @@ jobs:
             exit 1
           fi
 
-          if [[ '${{ needs.linux-smoke.result }}' != 'success' ]]; then
-            echo 'linux-smoke failed'
+          if [[ '${{ needs.package-smoke.result }}' != 'success' ]]; then
+            echo 'package-smoke failed'
             exit 1
           fi
 
-          if [[ '${{ needs.macos-smoke.result }}' != 'success' ]]; then
-            echo 'macos-smoke failed'
-            exit 1
-          fi
-
-          if [[ '${{ needs.windows-smoke.result }}' != 'success' ]]; then
-            echo 'windows-smoke failed'
+          if [[ '${{ needs.os-smoke.result }}' != 'success' ]]; then
+            echo 'os-smoke failed'
             exit 1
           fi

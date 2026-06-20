@@ -1,0 +1,79 @@
+#!/usr/bin/env bats
+# tests/unit/package.bats - npm-compatible package metadata
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
+}
+
+_node_bash_path() {
+  local bash_path
+  bash_path="$(command -v bash)"
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$bash_path"
+  else
+    printf '%s\n' "$bash_path"
+  fi
+}
+
+@test "package: metadata exposes public bin entries" {
+  jq -e \
+    '.name == "g8ldfish"
+     and .version == "1.0.0"
+     and .license == "GPL-3.0-only"
+     and .bin.g8ldfish == "bin/g8ldfish.js"
+     and .bin.goldfish == "bin/g8ldfish.js"
+     and .bin.gf == "bin/g8ldfish.js"
+     and .bin.g8 == "bin/g8ldfish.js"' \
+    "$ORCHESTRATOR_REPO/package.json" >/dev/null
+}
+
+@test "package: VERSION matches package.json version" {
+  run bash -c 'printf "%s" "$(cat "$1")"' _ "$ORCHESTRATOR_REPO/VERSION"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(jq -r '.version' "$ORCHESTRATOR_REPO/package.json")" ]
+}
+
+@test "package: node launcher prints version" {
+  command -v node >/dev/null 2>&1 || skip "node not available"
+
+  run node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
+  [ "$status" -eq 0 ]
+  [ "$output" = "g8ldfish 1.0.0" ]
+}
+
+@test "package: node launcher honors G8LDFISH_BASH override" {
+  command -v node >/dev/null 2>&1 || skip "node not available"
+  command -v bash >/dev/null 2>&1 || skip "bash not available"
+
+  run env G8LDFISH_BASH="$(_node_bash_path)" node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
+  [ "$status" -eq 0 ]
+  [ "$output" = "g8ldfish 1.0.0" ]
+}
+
+@test "package: dry-run tarball includes runtime files and excludes test files" {
+  command -v npm >/dev/null 2>&1 || skip "npm not available"
+
+  run npm pack "$ORCHESTRATOR_REPO" --dry-run --json --pack-destination "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 0 ]
+
+  printf '%s' "$output" > "$BATS_TEST_TMPDIR/npm-pack.json"
+  jq -e '
+    .[0].files
+    | map(.path) as $paths
+    | ($paths | index("package.json"))
+    and ($paths | index("g8ldfish.sh"))
+    and ($paths | index("bin/g8ldfish.js"))
+    and ($paths | index("bin/g8ldfish"))
+    and ($paths | index("bin/goldfish"))
+    and ($paths | index("bin/gf"))
+    and ($paths | index("bin/g8"))
+    and ($paths | index("funcs/helpers.sh"))
+    and ($paths | index("prompts/shared/PROGRESS_MARKERS.md"))
+    and ($paths | index("adapters/coding_agents/codex/adapter.sh"))
+    and ($paths | index(".g8ldfish.example/config.env"))
+    and ($paths | index("README.md"))
+    and ($paths | index("LICENSE"))
+    and all($paths[]; startswith("tests/") | not)
+    and all($paths[]; startswith(".github/") | not)
+  ' "$BATS_TEST_TMPDIR/npm-pack.json" >/dev/null
+}

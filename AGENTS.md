@@ -68,6 +68,9 @@ Install behavior:
 - The installed command names are `g8ldfish`, the compatibility alias `goldfish`, the short alias `gf`, and the compact alias `g8`; do not add other alternate branded command names.
 - On Windows/Git Bash, the installer also writes `.cmd` wrappers beside those shell launchers so PowerShell and `cmd.exe` resolve the installed commands.
 - g8ldfish requires Bash 4.3 or newer. On macOS, do not rely on the stock `/bin/bash`; install modern Bash with Homebrew and put it before `/bin` in `PATH`.
+- Package-manager installs are distributed through the npm-compatible `package.json` `bin` entries for `g8ldfish`, `goldfish`, `gf`, and `g8`.
+- Package-installed `install` / `update` paths must print Bun/npm package-manager guidance instead of mutating package-manager-owned files.
+- Package launchers use Bash through `PATH`, Windows Git Bash auto-detection, or `G8LDFISH_BASH`; do not add project-local path overrides for package tests.
 - Do not add repo-source overrides or project-local paths for testing local checkouts.
 
 Run lifecycle defaults:

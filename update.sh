@@ -20,6 +20,10 @@ INSTALLER_URL="https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/ins
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
+is_package_install() {
+  [[ -f "$ORCHESTRATOR_DIR/package.json" && ! -d "$ORCHESTRATOR_DIR/.git" ]]
+}
+
 shell_quote() {
   local value="${1//\'/\'\\\'\'}"
   printf "'%s'" "$value"
@@ -118,7 +122,14 @@ printf '\n'
 # replaced by a remote shell script.
 printf '  Phase 1: CLI update\n\n'
 
-if [[ -d "$INSTALL_DIR/.git" ]]; then
+if is_package_install; then
+  printf '  [WARN] Automatic CLI update is not available for this install.\n' >&2
+  printf '         This looks like a package-manager install.\n' >&2
+  printf '         Update with one of:\n' >&2
+  printf '           bun update -g g8ldfish\n' >&2
+  printf '           npm update -g g8ldfish\n' >&2
+  printf '         Project files will still be synced below.\n\n' >&2
+elif [[ -d "$INSTALL_DIR/.git" ]]; then
   before=''
   after=''
   before=$(git -C "$INSTALL_DIR" rev-parse HEAD)

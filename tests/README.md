@@ -5,6 +5,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 ## Layout
 
 - `tests/unit/` covers g8ldfish core commands, orchestration, retry, cancellation, config, prompt assembly, and shared runtime behavior.
+- `tests/unit/package.bats` covers npm-compatible package metadata, launcher dispatch, version parity, and tarball contents.
 - `tests/unit/adapters/ticket_managers/<adapter>/` contains ticket-manager adapter contract tests and adapter-specific fixtures.
 - `tests/unit/adapters/coding_agents/<adapter>/` contains coding-agent adapter launcher tests and adapter-specific fixtures.
 - Shared adapter fixtures, such as the common coding-agent prompt fixture, may live one level above concrete adapter folders when every adapter test uses the same file.
@@ -40,6 +41,14 @@ For config/template changes:
 bats tests/unit/config.bats tests/unit/init.bats tests/unit/update.bats
 ```
 
+For package/install changes:
+
+```bash
+bats tests/unit/package.bats tests/unit/install.bats tests/unit/update.bats
+```
+
+Use direct wrapper smoke or exact `dispatch.bats --filter` cases for package entrypoint changes instead of starting with the full dispatch file on Windows.
+
 For prompt changes, start narrow:
 
 ```bash
@@ -71,6 +80,7 @@ bats tests/unit/adapters/coding_agents/<adapter>
 - Keep `.g8ldfish.example` and `tests/fixtures/g8ldfish_example` aligned when changing the checked-in example run.
 - CLI help and human-output expectations should stay aligned with shipped command scripts rather than temporary debug formatting.
 - Progress-log tests should verify that orchestration remains visible for humans while `--quiet` suppresses logs and `--json` keeps machine-readable stdout parseable.
+- CI groups package-manager install proof under `Package smoke` and native platform shell/install proof under `OS smoke`.
 
 ## Windows Notes
 

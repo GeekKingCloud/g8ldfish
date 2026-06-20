@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - Added `g8` as an installed CLI alias alongside `g8ldfish` and `gf`.
+- Added npm-compatible package metadata and package-manager launchers for `g8ldfish`, `goldfish`, `gf`, and `g8`.
+- Added package smoke coverage for npm and Bun global installs across Linux, macOS, and Windows.
 - Added fish and cyberpunk subcommand aliases for the main g8ldfish command surface.
 - Changed `g8ldfish spec` from flat import-only `.g8ldfish/spec.md` updates to coding-agent aggregation into `.g8ldfish/spec/spec.md`, with migration from the legacy flat file.
 - Added repeated `--from` support for `g8ldfish scan` and `g8ldfish spec`; both commands now accept files or folders and pass existing canonical output back into the aggregation task for rerunnable merges.
@@ -15,6 +17,7 @@
 - Changed malformed values for documented config keys to fail fast instead of silently falling back to defaults.
 - Changed adapter-operation and worker prompts to redact project adapter override values while still showing documented override keys.
 - Changed `g8ldfish update` to stop executing remote installer scripts automatically when the install is not a git checkout.
+- Changed package-installed `install` and `update` paths to print npm/Bun package-manager guidance instead of mutating package-managed files.
 - Changed `install.sh` to reject stray flags/arguments and use the same sparse git install shape as adjacent tools.
 - Changed the default CLI install checkout from `~/.g8ldfish` to `~/g8ldfish`.
 - Hardened stale worker recovery so already-integrated success results can repair state, while pre-integration worker success must recover through completion-report integration before a ticket is marked done.

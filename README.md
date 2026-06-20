@@ -37,6 +37,15 @@ The normal operator path is intentionally small: initialize/configure the projec
 
 g8ldfish's shell baseline is `bash` 4.3 or newer, `git`, and `jq`. Project work still requires the external coding agent CLI configured in `.g8ldfish/config.env`.
 
+Install through an npm-compatible package manager when you want package-managed updates:
+
+```bash
+npm install -g g8ldfish
+bun install -g g8ldfish
+```
+
+Package installs expose `g8ldfish`, `goldfish`, `gf`, and `g8` directly on `PATH`; run `g8ldfish init` or `gf init`, not `npm g8ldfish init`.
+
 On macOS, the system `/bin/bash` is usually too old. Install modern Bash first:
 
 ```bash
@@ -44,11 +53,14 @@ brew install bash jq git
 curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
 ```
 
+For package installs on macOS, put Homebrew Bash before `/bin` on `PATH` or set `G8LDFISH_BASH` to the modern Bash executable.
+
 Check the installed CLI version with `g8ldfish version`, `g8ldfish -v`, `gf version`, `gf -v`, `g8 version`, `g8 -v`, `goldfish version`, or `goldfish -v`.
 
 On Windows, run the installer from Git Bash. It installs the `g8ldfish`,
 `goldfish`, `gf`, and `g8` shell launchers and also writes matching `.cmd`
 wrappers so PowerShell and `cmd.exe` can invoke the same commands.
+For package installs on Windows, install Git Bash or set `G8LDFISH_BASH` to a Bash executable.
 
 ## Boundaries
 
@@ -286,11 +298,13 @@ g8ldfish install
 ### `g8ldfish update`
 Aliases: `migrate`, `patch`
 
-Update a local g8ldfish install.
+Update a local g8ldfish install. Package-manager installs print npm/Bun update guidance and only sync project files.
 
 ```bash
 g8ldfish update
 g8ldfish update --walk
+npm update -g g8ldfish
+bun update -g g8ldfish
 ```
 
 ### `g8ldfish uninstall`

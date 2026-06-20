@@ -7,7 +7,10 @@
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+SCRIPT_DIR="${SCRIPT_SOURCE%/*}"
+[[ "$SCRIPT_DIR" == "$SCRIPT_SOURCE" ]] && SCRIPT_DIR="."
+SCRIPT_DIR="$(cd "$SCRIPT_DIR" && pwd)"
 REPO="https://github.com/GeekKingCloud/g8ldfish.git"
 INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
@@ -56,6 +59,10 @@ cmd_escape_path() {
   printf '%s' "$value"
 }
 
+is_package_install() {
+  [[ -f "$SCRIPT_DIR/package.json" && ! -d "$SCRIPT_DIR/.git" ]]
+}
+
 write_windows_cmd_wrapper() {
   local command_name="$1"
   local target_script="$2"
@@ -88,6 +95,18 @@ printf '+--------------------------------------------------+\n'
 printf '|               g8ldfish — installer                   |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
+
+if is_package_install; then
+  printf '  This looks like a package-manager install.\n'
+  printf '  g8ldfish is already installed through the package manager.\n'
+  printf '  Update or reinstall with one of:\n\n'
+  printf '    bun update -g g8ldfish\n'
+  printf '    npm update -g g8ldfish\n'
+  printf '    bun install -g g8ldfish\n'
+  printf '    npm install -g g8ldfish\n\n'
+  printf '  Run "g8ldfish init" inside a project directory to get started.\n\n'
+  exit 0
+fi
 
 # ── Dependencies ──────────────────────────────────────────────────────────────
 for _dep in bash git jq; do

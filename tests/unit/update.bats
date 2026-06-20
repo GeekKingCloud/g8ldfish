@@ -95,6 +95,27 @@ EOF
   [[ ! -s "$GIT_CALL_LOG" ]]
 }
 
+@test "update detects package installs before legacy checkout paths" {
+  project="$TEST_ROOT/project"
+  package_dir="$TEST_ROOT/package-install"
+  mkdir -p "$project/.g8ldfish" "$TEST_HOME/g8ldfish/.git" "$package_dir"
+  printf '{"name":"stale-checkout"}\n' > "$TEST_HOME/g8ldfish/package.json"
+  cp "$ORCHESTRATOR_REPO/update.sh" "$package_dir/update.sh"
+  cp -R "$ORCHESTRATOR_REPO/funcs" "$package_dir/funcs"
+  cp -R "$ORCHESTRATOR_REPO/.g8ldfish.example" "$package_dir/.g8ldfish.example"
+  printf '{"name":"g8ldfish"}\n' > "$package_dir/package.json"
+  : > "$GIT_CALL_LOG"
+
+  cd "$project"
+  run env HOME="$TEST_HOME" PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" bash "$package_dir/update.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"package-manager install"* ]]
+  [[ "$output" == *"npm update -g g8ldfish"* ]]
+  [[ ! -s "$GIT_CALL_LOG" ]]
+  grep -q '^CODING_AGENT_DEFAULT=$' "$project/.g8ldfish/config.env"
+}
+
 @test "update --help prints update usage" {
   run bash "$ORCHESTRATOR_REPO/update.sh" --help
   [ "$status" -eq 0 ]
