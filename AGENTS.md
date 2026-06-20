@@ -4,6 +4,11 @@
 
 This file is for coding agents working on g8ldfish itself.
 
+## Discussion and verification boundary
+
+- If the user asks to discuss feasibility, research behavior, or run local tests, do not make product code, docs, or test changes unless they explicitly ask for implementation.
+- When verification uncovers an issue that looks worth fixing, report the finding, evidence, and proposed patch first, then wait for approval before editing.
+
 ## Product model
 
 - Repo and product: `g8ldfish`
@@ -257,7 +262,8 @@ Tickets exchanged with g8ldfish must use the canonical ticket schema:
 - `.g8ldfish/internal/worker/research/summary.md` is the shared execution-facing research summary written by Research tickets.
 - `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env` stores project-local ticket manager adapter overrides.
 - `.g8ldfish/internal/adapters/coding_agents/<adapter>.env` stores project-local coding agent adapter overrides.
-- `CODING_AGENT_DEFAULT` selects the default coding-agent adapter folder. `CODING_AGENT_FOR_<DISCIPLINE>` can route exact normalized ticket discipline words to another coding-agent adapter, and `CODING_AGENT_MODEL_DEFAULT` / `CODING_AGENT_MODEL_FOR_<DISCIPLINE>` can pass adapter-specific model names to fresh sessions when set. Resumed coding-agent sessions keep their original model. g8ldfish does not infer synonyms.
+- `CODING_AGENT_DEFAULT` selects the default coding-agent adapter folder. `CODING_AGENT_FOR_<DISCIPLINE>` can route exact normalized ticket discipline words to another coding-agent adapter, and `CODING_AGENT_MODEL_DEFAULT` / `CODING_AGENT_MODEL_FOR_<DISCIPLINE>` can pass adapter-specific model names to fresh sessions when set. `ORCHESTRATOR_CODING_AGENT_DEFAULT` and `ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT` optionally route run-level g8ldfish agent tasks such as scan/spec aggregation, batch assessment, reevaluation, recovery, and check reports. Resumed coding-agent sessions keep their original model. g8ldfish does not infer synonyms.
+- g8ldfish does not provide its own cross-agent skill registry, installer, or skill injection layer. Selected coding-agent adapters use the native skill discovery of their underlying agent: Codex workers may use Codex skills available to that Codex setup, Claude workers may use Claude Code skills available to that Claude setup, and skills do not cross agent brands. Project-local skills must be present where the selected agent normally discovers them, including inside worker worktrees when the agent expects project-scoped skill files.
 - g8ldfish parses project config and adapter override files as inert `KEY=value` data. Do not depend on shell execution, command substitution, or undocumented override keys in those files.
 - `.g8ldfish/internal/orchestrator/runs/<id>/state.json` is the canonical per-run coordinator ledger.
 - `.g8ldfish/internal/orchestrator/runs/<id>/scratchpad/` is durable cross-worker memory.

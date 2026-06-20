@@ -54,17 +54,17 @@ SCRIPT
 @test "g8ldfish.sh help command advertises fish and cyberpunk aliases" {
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"  init       | spawn     | boot       — Set up .g8ldfish runtime state for a project"* ]]
-  [[ "$output" == *"  scan       | snoop     | probe      — Create or distill worker-facing project context"* ]]
-  [[ "$output" == *"  spec       | case      | eval       — Import the future-state spec pointer"* ]]
-  [[ "$output" == *"  run        | swim      | execute    — Orchestrate ready tickets with short-lived workers"* ]]
-  [[ "$output" == *"  retry      | loop      | stim       — Prepare and rerun a failed run or selected tickets"* ]]
-  [[ "$output" == *"  clean      | scavenge  | sweep      — Prepare a fresh run without launching workers"* ]]
-  [[ "$output" == *"  check      | peek      | ping       — Report run status, issues, and next steps"* ]]
-  [[ "$output" == *"  cancel     | forget    | terminate  — Stop live g8ldfish work recorded for this project"* ]]
-  [[ "$output" == *"  install                             — Install g8ldfish locally"* ]]
-  [[ "$output" == *"  update     | migrate   | patch      — Update a local g8ldfish install"* ]]
-  [[ "$output" == *"  uninstall  | flush     | purge      — Remove a local g8ldfish install"* ]]
+  [[ "$output" == *"  init       | spawn      | boot       — Set up .g8ldfish runtime state for a project"* ]]
+  [[ "$output" == *"  scan       | snoop      | probe      — Create or distill worker-facing project context"* ]]
+  [[ "$output" == *"  spec       | case       | eval       — Import the future-state spec pointer"* ]]
+  [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
+  [[ "$output" == *"  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets"* ]]
+  [[ "$output" == *"  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers"* ]]
+  [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
+  [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
+  [[ "$output" == *"  install                              — Install g8ldfish locally"* ]]
+  [[ "$output" == *"  update     | migrate    | patch      — Update a local g8ldfish install"* ]]
+  [[ "$output" == *"  uninstall  | flush      | purge      — Remove a local g8ldfish install"* ]]
   [[ "$output" != *"  install    |"* ]]
 }
 

@@ -59,7 +59,7 @@ SCRIPT
     CLAUDE_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- '--print --output-format stream-json' "$TEST_ROOT/args.log"
+  grep -q -- '--print --verbose --output-format stream-json' "$TEST_ROOT/args.log"
   grep -q -- '--permission-mode bypassPermissions' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }

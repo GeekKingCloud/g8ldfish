@@ -24,7 +24,7 @@ g8ldfish_coding_agent_launch() {
     model_args+=(--model "$G8LDFISH_BOOT_MODEL")
   fi
 
-  exec claude --print --output-format stream-json \
+  exec claude --print --verbose --output-format stream-json \
     ${model_args[@]+"${model_args[@]}"} \
     ${policy_args[@]+"${policy_args[@]}"} \
     ${resume_args[@]+"${resume_args[@]}"} \

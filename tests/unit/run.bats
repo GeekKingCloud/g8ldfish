@@ -1926,6 +1926,62 @@ SCRIPT
   [ "$(jq -r '.evidence.coding_agent_model' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "sonnet" ]
 }
 
+@test "run routes run-level reevaluation through orchestrator coding-agent override" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  printf '{"managed":false,"json_stream":false,"session_resume":false}\n'
+  exit 0
+fi
+
+printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/orchestrator-routing.log"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+CODING_AGENT_MODEL_DEFAULT=base-model
+ORCHESTRATOR_CODING_AGENT_DEFAULT=claude
+ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=opus
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"core","description":"Build core behavior.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/orchestrator-routing.log"
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'core\n' > core.txt
+    ;;
+  reevaluate)
+    cat > "$ORCHESTRATOR_REEVALUATION_JSON_FILE" <<'JSON'
+{
+  "status": "accomplished",
+  "goal_accomplished": true,
+  "summary": "Spec satisfied.",
+  "remaining_gaps": [],
+  "evidence": ["Routed reevaluation ran."],
+  "recommended_next_step": "prepare_pr",
+  "pr_summary": "Ready."
+}
+JSON
+    printf 'reevaluated\n' > "$ORCHESTRATOR_REEVALUATION_REPORT_FILE"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  grep -q '^implement:stub:base-model$' "$PROJECT_ROOT/orchestrator-routing.log"
+  grep -q '^reevaluate:claude:opus$' "$PROJECT_ROOT/orchestrator-routing.log"
+}
+
 @test "run routes independent verifier through selected coding-agent model" {
   mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
   cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'

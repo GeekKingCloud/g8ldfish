@@ -1128,6 +1128,7 @@ _run_reevaluation_agent() {
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
+    _load_orchestrator_coding_agent
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
@@ -1155,6 +1156,7 @@ _run_recovery_agent() {
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
+    _load_orchestrator_coding_agent
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
@@ -1168,6 +1170,7 @@ _run_recovery_agent() {
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
     export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="recover"
     export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
     cd "$worktree"
@@ -1181,6 +1184,7 @@ _run_batch_assessment_agent() {
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
+    _load_orchestrator_coding_agent
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
@@ -1194,6 +1198,7 @@ _run_batch_assessment_agent() {
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
     export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="batch_assess"
     export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
     cd "$worktree"

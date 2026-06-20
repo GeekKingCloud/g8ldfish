@@ -46,7 +46,7 @@ g8ldfish_coding_agent_launch() {
 
   if g8ldfish_coding_agent_is_resume; then
     prompt_args=(resume "$G8LDFISH_BOOT_RESUME_SESSION_ID")
-    _codex_run_filtered codex exec "${prompt_args[@]}" --skip-git-repo-check --json --disable plugins --disable general_analytics --color never \
+    _codex_run_filtered codex exec "${prompt_args[@]}" --skip-git-repo-check --json --disable plugins --color never \
       ${policy_args[@]+"${policy_args[@]}"} \
       -
     exit $?
@@ -58,7 +58,7 @@ g8ldfish_coding_agent_launch() {
 
   _codex_run_filtered codex exec \
     ${model_args[@]+"${model_args[@]}"} \
-    --skip-git-repo-check --json --disable plugins --disable general_analytics --color never \
+    --skip-git-repo-check --json --disable plugins --color never \
     ${policy_args[@]+"${policy_args[@]}"} \
     - < "$G8LDFISH_BOOT_PROMPT_FILE"
 }

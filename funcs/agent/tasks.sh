@@ -92,7 +92,11 @@ _agent_task_run() {
   local task_ticket_file="${9:-}"
   local agent_id cleanup_worktree='false' mutation_guard='false' status_before='' status_after='' rc=0
 
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute coding-agent tasks.'
+  if [[ -n "$task_ticket_file" ]]; then
+    [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute ticket-scoped coding-agent tasks.'
+  else
+    [[ -n "${SELECTED_CODING_AGENT:-}" || -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT or ORCHESTRATOR_CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute orchestrator agent tasks.'
+  fi
   mkdir -p "$(dirname "$output_file")" "$(dirname "$prompt_file")" "$(dirname "$log_file")"
   : > "$output_file"
   _agent_task_write_prompt "$prompt_file" "$prompt_asset" "$request_file" "$output_file"
@@ -112,6 +116,8 @@ _agent_task_run() {
   (
     if [[ -n "$task_ticket_file" ]]; then
       _load_coding_agent_for_ticket "$task_ticket_file"
+    else
+      _load_orchestrator_coding_agent
     fi
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
@@ -120,6 +126,7 @@ _agent_task_run() {
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
     export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="$task_name"
     export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
     export ORCHESTRATOR_AGENT_TASK_REQUEST_FILE="$request_file"

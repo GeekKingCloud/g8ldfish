@@ -422,8 +422,8 @@ _check_run_agent_prompt() {
   local timeout_seconds="${CHECK_TIMEOUT:-${ADAPTER_TIMEOUT:-300}}"
 
   mkdir -p "$report_dir" "$(dirname "$log_file")"
-  [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to run check reports.'
-  _load_selected_coding_agent
+  [[ -n "${SELECTED_CODING_AGENT:-}" || -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT or ORCHESTRATOR_CODING_AGENT_DEFAULT in .g8ldfish/config.env to run check reports.'
+  _load_orchestrator_coding_agent
 
   (
     export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
@@ -432,6 +432,7 @@ _check_run_agent_prompt() {
     export ORCHESTRATOR_RUN_DIR="$(_orchestrator_runs_root)/$run_id"
     export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
     export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="$phase"
     export ORCHESTRATOR_TEMP_ROOT="$(_agent_temp_root)"
     _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" "$phase" "$primary_report_file" '' "$label"

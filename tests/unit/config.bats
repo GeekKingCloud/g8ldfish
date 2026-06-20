@@ -100,6 +100,8 @@ EOF
   [[ "$output" == *"G8LDFISH_BRANCH=g8ldfish"* ]]
   [[ "$output" == *"CODING_AGENT_DEFAULT="* ]]
   [[ "$output" == *"CODING_AGENT_MODEL_DEFAULT="* ]]
+  [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_DEFAULT="* ]]
+  [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT="* ]]
   [[ "$output" == *'TIMEZONE="UTC"'* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
@@ -189,6 +191,46 @@ JSON
   [ "$(printf '%s\n' "$output" | jq -r '.adapter')" = "stub" ]
   [ "$(printf '%s\n' "$output" | jq -r '.model')" = "frontend-model" ]
   [ "$(printf '%s\n' "$output" | jq -r '.matched_disciplines[0].model_config_key')" = "CODING_AGENT_MODEL_FOR_FRONTEND" ]
+}
+
+@test "orchestrator coding-agent route can override default adapter and model" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/alt"
+  cp "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/alt/adapter.sh"
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/alt/adapter.sh"
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+CODING_AGENT_DEFAULT=stub
+CODING_AGENT_MODEL_DEFAULT=base-model
+ORCHESTRATOR_CODING_AGENT_DEFAULT=alt
+ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=orchestrator-model
+EOF
+
+  run_config_helper '
+    _load_config
+    _load_orchestrator_coding_agent
+    printf "%s:%s\n" "$ORCHESTRATOR_CODING_AGENT" "$ORCHESTRATOR_CODING_AGENT_MODEL"
+    printf "%s\n" "$ORCHESTRATOR_CODING_AGENT_SELECTION_JSON"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p')" = "alt:orchestrator-model" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2p' | jq -r '.agent_source')" = "ORCHESTRATOR_CODING_AGENT_DEFAULT" ]
+}
+
+@test "orchestrator model override can keep default adapter" {
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+CODING_AGENT_DEFAULT=stub
+CODING_AGENT_MODEL_DEFAULT=base-model
+ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=orchestrator-model
+EOF
+
+  run_config_helper '
+    _load_config
+    _load_orchestrator_coding_agent
+    printf "%s:%s\n" "$ORCHESTRATOR_CODING_AGENT" "$ORCHESTRATOR_CODING_AGENT_MODEL"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "stub:orchestrator-model" ]
 }
 
 @test "coding-agent discipline routes require a default fallback" {
@@ -479,6 +521,9 @@ EOF
   [[ "$output" == *"# Packaged folders: claude, codex, cursor, custom"* ]]
   [[ "$output" == *"CODING_AGENT_DEFAULT="* ]]
   [[ "$output" == *"CODING_AGENT_MODEL_DEFAULT="* ]]
+  [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_DEFAULT="* ]]
+  [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT="* ]]
+  [[ "$output" == *"run-level g8ldfish tasks"* ]]
   [[ "$output" == *"Resumed sessions keep their"* ]]
   [[ "$output" == *"CODING_AGENT_FOR_FRONTEND=claude"* ]]
   [[ "$output" == *"CODING_AGENT_MODEL_FOR_FRONTEND=sonnet"* ]]

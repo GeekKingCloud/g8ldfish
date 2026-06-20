@@ -357,6 +357,49 @@ _load_default_coding_agent() {
   export ORCHESTRATOR_CODING_AGENT_SELECTION_JSON
 }
 
+_load_orchestrator_coding_agent() {
+  local adapter model agent_source model_source
+
+  if [[ -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]]; then
+    adapter="$ORCHESTRATOR_CODING_AGENT_DEFAULT"
+    model="${ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT:-}"
+    agent_source='ORCHESTRATOR_CODING_AGENT_DEFAULT'
+    if [[ -n "$model" ]]; then
+      model_source='ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT'
+    else
+      model_source='adapter_default'
+    fi
+  else
+    adapter="${CODING_AGENT_DEFAULT:-}"
+    model="${ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT:-${CODING_AGENT_MODEL_DEFAULT:-}}"
+    agent_source='CODING_AGENT_DEFAULT'
+    if [[ -n "${ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT:-}" ]]; then
+      model_source='ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT'
+    else
+      model_source='CODING_AGENT_MODEL_DEFAULT'
+    fi
+  fi
+
+  [[ -n "$adapter" ]] || _error 'Set CODING_AGENT_DEFAULT or ORCHESTRATOR_CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute orchestrator agent tasks.'
+  _validate_coding_agent "$adapter" "$agent_source"
+  _validate_coding_agent_model "$model" "$model_source"
+  [[ -d "$(_coding_agent_adapter_dir "$adapter")" ]] || _error "Unsupported coding agent '$adapter'. Missing $(_coding_agent_adapter_dir "$adapter")"
+  [[ -x "$(_coding_agent_adapter_runner_path "$adapter")" ]] || _error "Coding agent '$adapter' is missing executable $(_coding_agent_adapter_runner_path "$adapter")"
+
+  _load_selected_coding_agent "$adapter"
+  ORCHESTRATOR_CODING_AGENT="$adapter"
+  ORCHESTRATOR_CODING_AGENT_MODEL="$model"
+  ORCHESTRATOR_CODING_AGENT_SELECTION_JSON="$(jq -nc \
+    --arg adapter "$adapter" \
+    --arg model "$model" \
+    --arg agent_source "$agent_source" \
+    --arg model_source "$model_source" \
+    '{adapter:$adapter,model:$model,agent_source:$agent_source,model_source:$model_source,matched_disciplines:[]}' \
+  )"
+  export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
+  export ORCHESTRATOR_CODING_AGENT_SELECTION_JSON
+}
+
 # ── Shared Context And Artifact Paths ─────────────────────────────────────────
 _set_config_value() {
   local key="$1" value="$2"
@@ -955,6 +998,14 @@ CODING_AGENT_DEFAULT=$(_config_default_value CODING_AGENT_DEFAULT)
 # Leave blank to use that adapter's own default. Resumed sessions keep their
 # original model.
 CODING_AGENT_MODEL_DEFAULT=$(_config_default_value CODING_AGENT_MODEL_DEFAULT)
+# Optional coding-agent adapter for run-level g8ldfish tasks,
+# such as scan/spec aggregation, batch assessment, reevaluation, recovery, and
+# check reports. Leave blank to use CODING_AGENT_DEFAULT.
+ORCHESTRATOR_CODING_AGENT_DEFAULT=$(_config_default_value ORCHESTRATOR_CODING_AGENT_DEFAULT)
+# Optional model passed to fresh orchestrator-task sessions. Leave blank to
+# inherit CODING_AGENT_MODEL_DEFAULT when ORCHESTRATOR_CODING_AGENT_DEFAULT is blank,
+# or to use the selected orchestrator adapter's own default when it is set.
+ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=$(_config_default_value ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT)
 # Discipline names must match ticket disciplines exactly after case-insensitive
 # normalization. "Frontend" matches CODING_AGENT_FOR_FRONTEND, but "UI" does not.
 # Example:
@@ -1347,6 +1398,12 @@ _validate_coding_agent_routing_config() {
 
   _validate_coding_agent "$CODING_AGENT_DEFAULT" 'CODING_AGENT_DEFAULT'
   _validate_coding_agent_model "$CODING_AGENT_MODEL_DEFAULT" 'CODING_AGENT_MODEL_DEFAULT'
+  _validate_coding_agent "$ORCHESTRATOR_CODING_AGENT_DEFAULT" 'ORCHESTRATOR_CODING_AGENT_DEFAULT'
+  _validate_coding_agent_model "$ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT" 'ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT'
+  if [[ -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]]; then
+    [[ -d "$(_coding_agent_adapter_dir "$ORCHESTRATOR_CODING_AGENT_DEFAULT")" ]] || _error "Unsupported coding agent '$ORCHESTRATOR_CODING_AGENT_DEFAULT'. Missing $(_coding_agent_adapter_dir "$ORCHESTRATOR_CODING_AGENT_DEFAULT")"
+    [[ -x "$(_coding_agent_adapter_runner_path "$ORCHESTRATOR_CODING_AGENT_DEFAULT")" ]] || _error "Coding agent '$ORCHESTRATOR_CODING_AGENT_DEFAULT' is missing executable $(_coding_agent_adapter_runner_path "$ORCHESTRATOR_CODING_AGENT_DEFAULT")"
+  fi
   while IFS= read -r key || [[ -n "$key" ]]; do
     [[ -n "$key" ]] || continue
     value="${!key:-}"
@@ -1416,4 +1473,5 @@ _load_config() {
   export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
   export MAX_FAILURES QUALITY_PROFILE ENABLE_INDEPENDENT_VERIFY
   export CODING_AGENT_DEFAULT CODING_AGENT_MODEL_DEFAULT
+  export ORCHESTRATOR_CODING_AGENT_DEFAULT ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT
 }
