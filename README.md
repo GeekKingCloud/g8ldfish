@@ -2,6 +2,52 @@
 
 g8ldfish is a parallel coding execution system. The supported CLI entrypoints are `g8ldfish`, the short alias `gf`, and the compact alias `g8`; `goldfish` remains as a compatibility alias. Internal code uses plain `orchestrator` and `worker` naming for runtime state.
 
+## Quick Start
+
+```bash
+# One-time package install.
+npm install -g g8ldfish
+
+cd my-project
+g8ldfish init
+g8ldfish scan
+g8ldfish spec --from ./IDEA.md
+g8ldfish run
+```
+
+After setup, the normal operator loop is `g8ldfish run`, `g8ldfish check`, and
+`g8ldfish cancel` when live work needs to stop. `scan` and `spec` are refresh
+steps for project context and target-state material, not ticket planning.
+
+## Install
+
+Install through an npm-compatible package manager when you want package-managed updates:
+
+```bash
+npm install -g g8ldfish
+bun install -g g8ldfish
+```
+
+Package installs expose `g8ldfish`, `goldfish`, `gf`, and `g8` directly on `PATH`; run `g8ldfish init` or `gf init`, not `npm g8ldfish init`.
+
+The shell baseline is Bash 4.3 or newer, `git`, and `jq`. Project work still requires the external coding agent CLI configured in `.g8ldfish/config.env`.
+
+On macOS, the system `/bin/bash` is usually too old. Install modern Bash first:
+
+```bash
+brew install bash jq git
+curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
+```
+
+For package installs on macOS, put Homebrew Bash before `/bin` on `PATH` or set `G8LDFISH_BASH` to the modern Bash executable.
+
+Check the installed CLI version with `g8ldfish version`, `g8ldfish -v`, `gf version`, `gf -v`, `g8 version`, `g8 -v`, `goldfish version`, or `goldfish -v`.
+
+On Windows, run the installer from Git Bash. It installs the `g8ldfish`,
+`goldfish`, `gf`, and `g8` shell launchers and also writes matching `.cmd`
+wrappers so PowerShell and `cmd.exe` can invoke the same commands.
+For package installs on Windows, install Git Bash or set `G8LDFISH_BASH` to a Bash executable.
+
 ## Scope
 
 g8ldfish owns execution only:
@@ -34,118 +80,6 @@ The normal operator path is intentionally small: initialize/configure the projec
 | Reset abandoned state | `g8ldfish clean --dangerous` | Explicit danger acknowledgement | Archived run/worktree artifacts and cleaned temporary worker branches |
 
 `run` assumes initialization, adapter access, and a ready ticket queue already exist. If those are missing, use `init`, `scan`, `spec`, or the selected adapter workflow to supply the missing input rather than expecting g8ldfish core to plan or generate tickets.
-
-g8ldfish's shell baseline is `bash` 4.3 or newer, `git`, and `jq`. Project work still requires the external coding agent CLI configured in `.g8ldfish/config.env`.
-
-Install through an npm-compatible package manager when you want package-managed updates:
-
-```bash
-npm install -g g8ldfish
-bun install -g g8ldfish
-```
-
-Package installs expose `g8ldfish`, `goldfish`, `gf`, and `g8` directly on `PATH`; run `g8ldfish init` or `gf init`, not `npm g8ldfish init`.
-
-On macOS, the system `/bin/bash` is usually too old. Install modern Bash first:
-
-```bash
-brew install bash jq git
-curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
-```
-
-For package installs on macOS, put Homebrew Bash before `/bin` on `PATH` or set `G8LDFISH_BASH` to the modern Bash executable.
-
-Check the installed CLI version with `g8ldfish version`, `g8ldfish -v`, `gf version`, `gf -v`, `g8 version`, `g8 -v`, `goldfish version`, or `goldfish -v`.
-
-On Windows, run the installer from Git Bash. It installs the `g8ldfish`,
-`goldfish`, `gf`, and `g8` shell launchers and also writes matching `.cmd`
-wrappers so PowerShell and `cmd.exe` can invoke the same commands.
-For package installs on Windows, install Git Bash or set `G8LDFISH_BASH` to a Bash executable.
-
-## Boundaries
-
-- g8ldfish core must not know or import runtime state from an external planning tool.
-- Adapter knowledge is isolated under adapter namespaces. Core selects ticket manager adapters with `ADAPTER` and coding agent adapters with `CODING_AGENT_DEFAULT` plus optional discipline-specific coding-agent routes, then treats adapter values as opaque folder names.
-- Adapters translate their native ticket data to g8ldfish's canonical ticket and comment schema before data reaches core orchestration.
-- g8ldfish and its workers run on the same machine and OS as the project. g8ldfish fails fast instead of relying on cross-OS bridge helpers.
-
-## Architecture
-
-- `g8ldfish.sh` is the primary CLI dispatcher.
-- Each public command lives in its own script.
-- Shared runtime and config helpers live in `funcs/`.
-- Worker branches use `worker/<ticket-id>-<slug>`.
-- Integrated ticket commits land on the durable `G8LDFISH_BRANCH` integration branch, which defaults to `g8ldfish`.
-
-## CLI Contract
-
-- `--quiet|-q` is a dispatcher-global flag.
-- `--json|-j` is command-local and only belongs after structured-output commands such as `g8ldfish run --json` or `g8ldfish cancel -j`.
-- Leading `g8ldfish --json run` and `g8ldfish -j run` are not supported.
-
-| Simple       | Fish alias  | Cyberpunk alias |
-|--------------|-------------|-----------------|
-| `install`    |             |                 |
-| `init`       | `spawn`     | `boot`          |
-| `update`     | `migrate`   | `patch`         |
-| `uninstall`  | `flush`     | `purge`         |
-| `scan`       | `snoop`     | `probe`         |
-| `spec`       | `case`      | `eval`          |
-| `run`        | `swim`      | `execute`       |
-| `clean`      | `scavenge`  | `sweep`         |
-| `retry`      | `loop`      | `stim`          |
-| `check`      | `peek`      | `ping`          |
-| `cancel`     | `forget`    | `terminate`     |
-
-## Runtime State
-
-Each project gets a `.g8ldfish/` runtime home:
-
-- `.g8ldfish/config.env` stores the main g8ldfish project config
-- `.g8ldfish/` stores user-facing project context, spec, and run changelog
-- `.g8ldfish/internal/orchestrator/` stores orchestrator-only run ledgers, worktrees, and approval/runtime state
-- `.g8ldfish/internal/worker/` stores worker memory, research summaries, and merge-pending worker notes
-- `.g8ldfish/internal/adapters/` stores optional project-local adapter override files
-
-Inside `.g8ldfish/`:
-
-| File | Purpose |
-|------|---------|
-| `project-context/analysis.md` | Portable project-specific guidance injected into workers |
-| `project-context/metadata.json` | Derived structured scan metadata used by worker prompts and scan consumers |
-| `project-context/references.json` | Summaries and copied paths for preserved current-state references |
-| `project_context.md` | Compatibility copy of `project-context/analysis.md` |
-| `spec/spec.md` | Shared future-state product/spec context injected into workers |
-| `spec/references.json` | Summaries and copied paths for preserved future-state references |
-| `changelog.md` | Shared summary of integrated worker changes |
-
-Inside `.g8ldfish/internal/orchestrator/`:
-
-| File | Purpose |
-|------|---------|
-| `runs/` | Run summaries, worker tickets, logs, adapter-operation files, and run-scoped `tmp/` worker cache |
-| `scan_reports/` | Coding-agent generated project_context reports from `g8ldfish scan` |
-| `scan_reviews/` | Coding-agent scan sufficiency reviews from `g8ldfish scan` updates |
-| `worktrees/` | Integration and worker worktrees |
-| `failed-runs/` | Retry/reset archives for failed, blocked, timed-out, interrupted, or reset source runs |
-| `runtime/processes/` | Registry of live worker and adapter process trees so retry/reset and cancel can stop stale work before archiving or cleanup |
-| `runtime/command-lock/` | Project command owner record used for command exclusivity and cancellation |
-| `approval-pending.json` | Tickets waiting on a g8ldfish approval follow-up |
-| `failure-counts.json` | Retry counters for repeated failures |
-| `runtime-capabilities.json` | Granted proof/runtime capabilities outside an active run |
-| `policy-grants.json` | Persisted dangerous-mode grants outside an active run |
-
-Inside `.g8ldfish/internal/worker/`:
-
-| File | Purpose |
-|------|---------|
-| `lessons_learned.md` | Reusable worker-to-worker notes injected into later worker prompts |
-| `research/summary.md` | Shared execution-facing research summary written by Research tickets |
-| `temp/` | Per-worker temporary changelog, lesson, and timeout-wrap-up files before g8ldfish archives or merges them |
-
-Workers write changelog and lessons entries to `.g8ldfish/internal/worker/temp/`. The orchestrator merges changelog entries into the visible `.g8ldfish/changelog.md` project run history and lessons into `.g8ldfish/internal/worker/lessons_learned.md`. Existing `.g8ldfish/project-context.md`, `.g8ldfish/spec.md`, `.g8ldfish/lessons-learned.md`, `.g8ldfish/lessons_learned.md`, and `.g8ldfish/RESEARCH.md` files are imported into the new canonical paths during setup/update.
-
-The checked-in `.g8ldfish.example/` folder includes a small static run under `internal/orchestrator/runs/001/` so the runtime layout can be inspected without launching a real coding agent.
 
 ## Commands
 
@@ -327,6 +261,91 @@ g8ldfish version
 g8ldfish --version
 g8ldfish -v
 ```
+
+## Boundaries
+
+- g8ldfish core must not know or import runtime state from an external planning tool.
+- Adapter knowledge is isolated under adapter namespaces. Core selects ticket manager adapters with `ADAPTER` and coding agent adapters with `CODING_AGENT_DEFAULT` plus optional discipline-specific coding-agent routes, then treats adapter values as opaque folder names.
+- Adapters translate their native ticket data to g8ldfish's canonical ticket and comment schema before data reaches core orchestration.
+- g8ldfish and its workers run on the same machine and OS as the project. g8ldfish fails fast instead of relying on cross-OS bridge helpers.
+
+## Architecture
+
+- `g8ldfish.sh` is the primary CLI dispatcher.
+- Each public command lives in its own script.
+- Shared runtime and config helpers live in `funcs/`.
+- Worker branches use `worker/<ticket-id>-<slug>`.
+- Integrated ticket commits land on the durable `G8LDFISH_BRANCH` integration branch, which defaults to `g8ldfish`.
+
+## CLI Contract
+
+- `--quiet|-q` is a dispatcher-global flag.
+- `--json|-j` is command-local and only belongs after structured-output commands such as `g8ldfish run --json` or `g8ldfish cancel -j`.
+- Leading `g8ldfish --json run` and `g8ldfish -j run` are not supported.
+
+| Simple       | Fish alias  | Cyberpunk alias |
+|--------------|-------------|-----------------|
+| `install`    |             |                 |
+| `init`       | `spawn`     | `boot`          |
+| `update`     | `migrate`   | `patch`         |
+| `uninstall`  | `flush`     | `purge`         |
+| `scan`       | `snoop`     | `probe`         |
+| `spec`       | `case`      | `eval`          |
+| `run`        | `swim`      | `execute`       |
+| `clean`      | `scavenge`  | `sweep`         |
+| `retry`      | `loop`      | `stim`          |
+| `check`      | `peek`      | `ping`          |
+| `cancel`     | `forget`    | `terminate`     |
+
+## Runtime State
+
+Each project gets a `.g8ldfish/` runtime home:
+
+- `.g8ldfish/config.env` stores the main g8ldfish project config
+- `.g8ldfish/` stores user-facing project context, spec, and run changelog
+- `.g8ldfish/internal/orchestrator/` stores orchestrator-only run ledgers, worktrees, and approval/runtime state
+- `.g8ldfish/internal/worker/` stores worker memory, research summaries, and merge-pending worker notes
+- `.g8ldfish/internal/adapters/` stores optional project-local adapter override files
+
+Inside `.g8ldfish/`:
+
+| File | Purpose |
+|------|---------|
+| `project-context/analysis.md` | Portable project-specific guidance injected into workers |
+| `project-context/metadata.json` | Derived structured scan metadata used by worker prompts and scan consumers |
+| `project-context/references.json` | Summaries and copied paths for preserved current-state references |
+| `project_context.md` | Compatibility copy of `project-context/analysis.md` |
+| `spec/spec.md` | Shared future-state product/spec context injected into workers |
+| `spec/references.json` | Summaries and copied paths for preserved future-state references |
+| `changelog.md` | Shared summary of integrated worker changes |
+
+Inside `.g8ldfish/internal/orchestrator/`:
+
+| File | Purpose |
+|------|---------|
+| `runs/` | Run summaries, worker tickets, logs, adapter-operation files, and run-scoped `tmp/` worker cache |
+| `scan_reports/` | Coding-agent generated project_context reports from `g8ldfish scan` |
+| `scan_reviews/` | Coding-agent scan sufficiency reviews from `g8ldfish scan` updates |
+| `worktrees/` | Integration and worker worktrees |
+| `failed-runs/` | Retry/reset archives for failed, blocked, timed-out, interrupted, or reset source runs |
+| `runtime/processes/` | Registry of live worker and adapter process trees so retry/reset and cancel can stop stale work before archiving or cleanup |
+| `runtime/command-lock/` | Project command owner record used for command exclusivity and cancellation |
+| `approval-pending.json` | Tickets waiting on a g8ldfish approval follow-up |
+| `failure-counts.json` | Retry counters for repeated failures |
+| `runtime-capabilities.json` | Granted proof/runtime capabilities outside an active run |
+| `policy-grants.json` | Persisted dangerous-mode grants outside an active run |
+
+Inside `.g8ldfish/internal/worker/`:
+
+| File | Purpose |
+|------|---------|
+| `lessons_learned.md` | Reusable worker-to-worker notes injected into later worker prompts |
+| `research/summary.md` | Shared execution-facing research summary written by Research tickets |
+| `temp/` | Per-worker temporary changelog, lesson, and timeout-wrap-up files before g8ldfish archives or merges them |
+
+Workers write changelog and lessons entries to `.g8ldfish/internal/worker/temp/`. The orchestrator merges changelog entries into the visible `.g8ldfish/changelog.md` project run history and lessons into `.g8ldfish/internal/worker/lessons_learned.md`. Existing `.g8ldfish/project-context.md`, `.g8ldfish/spec.md`, `.g8ldfish/lessons-learned.md`, `.g8ldfish/lessons_learned.md`, and `.g8ldfish/RESEARCH.md` files are imported into the new canonical paths during setup/update.
+
+The checked-in `.g8ldfish.example/` folder includes a small static run under `internal/orchestrator/runs/001/` so the runtime layout can be inspected without launching a real coding agent.
 
 ## Adapter Skill Contract
 
