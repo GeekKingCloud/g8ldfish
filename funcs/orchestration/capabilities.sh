@@ -450,6 +450,11 @@ _apply_result_capability_decision() {
       fi
       [[ -n "$target_runtime" ]] || return 0
       file="$(_runtime_capability_grants_file)"
+      if [[ -f "$file" ]] && jq -e 'type == "object"' "$file" > /dev/null 2>&1; then
+        jq --arg runtime "$target_runtime" '.grants = (((.grants // []) + [$runtime]) | unique)' "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        return 0
+      fi
       if [[ ! -f "$file" ]] || ! jq -e 'type == "array"' "$file" > /dev/null 2>&1; then
         printf '[]\n' > "$file"
       fi

@@ -145,16 +145,32 @@ fi
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
 _run_logf 'Starting orchestration (parallel=%s, quality=%s, selected=%s).' "$max_parallel" "$QUALITY_PROFILE" "${tickets_csv:-all ready tickets}"
 _run_orchestration "$tickets_csv" "$max_parallel"
-SUMMARY_JSON="$(jq -c \
-  --argjson stale_recovery "$stale_recovered_attempts_json" \
-  '. + {
-    stale_recovery: {
-      items: $stale_recovery,
-      recovered_count: ([ $stale_recovery[]? | select(.status == "recovered") ] | length),
-      error_count: ([ $stale_recovery[]? | select(.status == "error") ] | length),
-      errors: [ $stale_recovery[]? | select(.status == "error") ]
-    }
-  }' <<< "$SUMMARY_JSON")"
+if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then
+  SUMMARY_JSON="$(jq -c \
+    --argjson stale_recovery "$stale_recovered_attempts_json" \
+    --slurpfile capability_preflight "$RUN_DIR/capability-preflight.json" \
+    '. + {
+      stale_recovery: {
+        items: $stale_recovery,
+        recovered_count: ([ $stale_recovery[]? | select(.status == "recovered") ] | length),
+        error_count: ([ $stale_recovery[]? | select(.status == "error") ] | length),
+        errors: [ $stale_recovery[]? | select(.status == "error") ]
+      },
+      capability_preflight: (.capability_preflight // ($capability_preflight[0] // null))
+    }' <<< "$SUMMARY_JSON")"
+else
+  SUMMARY_JSON="$(jq -c \
+    --argjson stale_recovery "$stale_recovered_attempts_json" \
+    '. + {
+      stale_recovery: {
+        items: $stale_recovery,
+        recovered_count: ([ $stale_recovery[]? | select(.status == "recovered") ] | length),
+        error_count: ([ $stale_recovery[]? | select(.status == "error") ] | length),
+        errors: [ $stale_recovery[]? | select(.status == "error") ]
+      },
+      capability_preflight: (.capability_preflight // null)
+    }' <<< "$SUMMARY_JSON")"
+fi
 printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
 _run_logf 'Finished orchestration with status %s.' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status')"
 

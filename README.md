@@ -117,7 +117,7 @@ g8ldfish spec --from ./IDEA.md --from ./figma-notes /abs/path/to/project
 g8ldfish spec --form ./IDEA.md /abs/path/to/project
 ```
 
-`spec/spec.md` should describe the product goal or feature target the run is trying to satisfy when the ticket queue does not already carry enough target-state detail. `--from` accepts one explicit file or folder; repeat `--from` for multiple source locations. Re-running `spec --from` later passes the existing canonical spec back into the aggregation task so new designs, concept art, architecture diagrams, schemas, links, or notes can be merged without dropping unrelated target-state context. Non-mergeable references are summarized in `spec/references.json` and copied under `spec/references/` when local. Existing `.g8ldfish/spec.md` files are migrated to `.g8ldfish/spec/spec.md` during setup/update.
+`spec/spec.md` should describe the product goal or feature target the run is trying to satisfy when the ticket queue does not already carry enough target-state detail. `--from` accepts one explicit file or folder; repeat `--from` for multiple source locations. Re-running `spec --from` later passes the existing canonical spec back into the aggregation task so new designs, concept art, architecture diagrams, schemas, links, portable target JSON, or notes can be merged without dropping unrelated target-state context. Non-mergeable references are summarized in `spec/references.json` and copied under `spec/references/` when local. Existing `.g8ldfish/spec.md` files are migrated to `.g8ldfish/spec/spec.md` during setup/update.
 
 ### `g8ldfish run`
 Aliases: `swim`, `execute`
@@ -138,7 +138,7 @@ Set `CODING_AGENT_DEFAULT` in `.g8ldfish/config.env` to the coding-agent adapter
 
 g8ldfish does not install or inject coding-agent skills. Each selected coding-agent adapter runs through that agent's own CLI and normal working environment, so workers can use skills available to that local agent setup. Skills do not cross agent brands; project-local skills must be present where the selected agent normally discovers them, including inside the worker worktree when the agent expects project-scoped skill files.
 
-g8ldfish exports ticket, prompt, run, worktree, and report file paths to each worker. Workers run on the same OS as the g8ldfish process. When a ticket needs proof on another runtime, g8ldfish records pending target proof instead of pretending that proof ran locally.
+g8ldfish exports ticket, prompt, run, worktree, and report file paths to each worker. Workers run on the same OS as the g8ldfish process. Before workers start, `run` performs a local runtime capability preflight against the selected ready tickets and current spec. Missing required build/runtime tools such as Unreal, Godot, Unity, Android SDK, Docker, Node/npm, or Python block the run before any worker or integration worktree starts. Missing target proof runtimes are recorded as pending target proof when implementation can still proceed honestly.
 
 For human operators, `g8ldfish run` prints progress logs while the run is moving unless `--quiet` is set. These logs announce queue loading, stale-ticket recovery, batch starts, ticket assignment, worker launch, worker progress markers, quality review, verification, integration, retries, blocked tickets, and final summary status. With `--json`, the final summary stays on stdout and progress logs go to stderr.
 
@@ -332,7 +332,7 @@ Inside `.g8ldfish/internal/orchestrator/`:
 | `runtime/command-lock/` | Project command owner record used for command exclusivity and cancellation |
 | `approval-pending.json` | Tickets waiting on a g8ldfish approval follow-up |
 | `failure-counts.json` | Retry counters for repeated failures |
-| `runtime-capabilities.json` | Granted proof/runtime capabilities outside an active run |
+| `runtime-capabilities.json` | Latest runtime capability preflight matrix plus any granted proof/runtime capabilities outside an active run |
 | `policy-grants.json` | Persisted dangerous-mode grants outside an active run |
 
 Inside `.g8ldfish/internal/worker/`:

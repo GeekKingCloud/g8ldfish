@@ -131,6 +131,19 @@ SCRIPT
   [ "$(jq -r '.[] | select(.label == "Figma board") | .url' "$CONFIG_ROOT/spec/references.json")" = "https://figma.example/design" ]
 }
 
+@test "spec preserves explicit portable JSON source artifacts" {
+  cat > "$TEST_ROOT/delivery-target.json" <<'JSON'
+{"schema_version":"1","platform":{"kind":"web_app"}}
+JSON
+  write_spec_worker $'# Product Spec\n\nImported delivery target.' 'Imported portable target artifact.' '[]'
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/delivery-target.json" --json "$PROJECT_ROOT"
+  [ "$status" -eq 0 ]
+  copied_path="$(jq -r '.[] | select(.label == "delivery-target.json") | .copied_path' "$CONFIG_ROOT/spec/references.json")"
+  [ -f "$copied_path" ]
+  grep -q '"web_app"' "$copied_path"
+}
+
 @test "spec does not copy references outside explicit source paths" {
   printf '# Product Spec\n\nDesign source.\n' > "$TEST_ROOT/spec.md"
   printf 'secret material\n' > "$TEST_ROOT/outside-secret.txt"

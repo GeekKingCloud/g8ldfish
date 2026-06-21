@@ -32,7 +32,7 @@ _state_init() {
   mkdir -p "$RUN_DIR"
   mkdir -p "$(_run_scratchpad_dir)"
 
-  if [[ -f "$(_run_state_file)" ]]; then
+  if [[ -s "$(_run_state_file)" ]] && jq -e 'type == "object"' "$(_run_state_file)" > /dev/null 2>&1; then
     return 0
   fi
 

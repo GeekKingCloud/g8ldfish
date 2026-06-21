@@ -196,7 +196,42 @@ _run_spec_aggregation() {
   printf '%s\n' "$output_json" | jq -r '.spec' > "$temp_target_file"
   mv "$temp_target_file" "$spec_target"
   _merge_reference_index_from_output "$output_json" "$spec_references_index_file" "$spec_references_dir" "$spec_reference_sources_json"
+  _preserve_explicit_spec_source_artifacts
   spec_summary="$(printf '%s\n' "$output_json" | jq -r '.summary')"
+}
+
+_preserve_explicit_spec_source_artifacts() {
+  local refs_json='[]' source_path base kind summary synthetic_output
+
+  while IFS= read -r source_path || [[ -n "$source_path" ]]; do
+    source_path="${source_path//$'\r'/}"
+    [[ -f "$source_path" ]] || continue
+    base="$(basename "$source_path")"
+    case "$base" in
+      *.json|*.md|*.markdown|*.txt)
+        kind='document'
+        summary='Explicit future-state source artifact supplied to g8ldfish spec.'
+        refs_json="$(jq -nc \
+          --argjson refs "$refs_json" \
+          --arg label "$base" \
+          --arg kind "$kind" \
+          --arg summary "$summary" \
+          --arg source_path "$source_path" \
+          '$refs + [{
+            label:$label,
+            kind:$kind,
+            summary:$summary,
+            source_path:$source_path,
+            tags:["spec-source"],
+            disciplines:[]
+          }]')"
+        ;;
+    esac
+  done < <(printf '%s\n' "$spec_sources_json" | jq -r '.[]?')
+
+  [[ "$(printf '%s\n' "$refs_json" | jq 'length')" -gt 0 ]] || return 0
+  synthetic_output="$(jq -nc --argjson refs "$refs_json" '{references:$refs}')"
+  _merge_reference_index_from_output "$synthetic_output" "$spec_references_index_file" "$spec_references_dir" "$spec_reference_sources_json"
 }
 
 _run_spec_aggregation

@@ -1168,6 +1168,7 @@ _log_runtime_locked_batch_selection() {
 _run_orchestration() {
   local tickets_csv="$1" max_parallel="$2"
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
+  local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
@@ -1213,6 +1214,28 @@ _run_orchestration() {
       "$summary_processed_json" \
       "$summary_failed_json" \
       "$summary_blocked_json"
+    _cleanup_finalized_git_state
+    return 0
+  fi
+
+  _run_log 'Checking runtime capabilities before workers start...'
+  capability_preflight_json="$(_run_capability_preflight_json "$tickets_json" "$pending_json")"
+  capability_preflight_status="$(printf '%s\n' "$capability_preflight_json" | jq -r '.decision.status')"
+  _run_logf 'Runtime capability preflight: %s.' "$capability_preflight_status"
+  if [[ "$capability_preflight_status" == 'blocked' || "$capability_preflight_status" == 'needs_user_input' ]]; then
+    _state_init
+    _capability_preflight_write_blocked_results "$capability_preflight_json" "$pending_json"
+    blocked_json="$pending_json"
+    backlog_complete='false'
+    _write_run_summary \
+      'blocked' \
+      "$backlog_complete" \
+      '' \
+      '[]' \
+      '[]' \
+      "$blocked_json"
+    SUMMARY_JSON="$(jq -c --argjson preflight "$capability_preflight_json" '. + {capability_preflight:$preflight}' <<< "$SUMMARY_JSON")"
+    printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
     _cleanup_finalized_git_state
     return 0
   fi

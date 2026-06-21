@@ -206,6 +206,32 @@ SCRIPT
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
 }
 
+@test "run blocks missing required runtime capabilities before workers start" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"Build Unreal prototype","description":"Create an Unreal Engine game prototype.","status":"Ready","priority":"P1","size":"M","disciplines":["Game"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+touch "$PROJECT_ROOT/worker-started"
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.blocked | join(",")')" = "1" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.capability_preflight.decision.status')" = "blocked" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.capability_preflight.capabilities[] | select(.id == "unreal_engine") | .status')" = "missing" ]
+  [ ! -f "$PROJECT_ROOT/worker-started" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "runtime_capability_preflight_blocked" ]
+}
+
 @test "balanced quality review can block integration with evidence" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"

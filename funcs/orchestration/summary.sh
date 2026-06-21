@@ -151,8 +151,9 @@ _summary_processed_ids() {
 }
 
 _summary_pending_proof_ids() {
+  local pending_json=''
   if [[ -f "$(_run_state_file)" ]]; then
-    jq -c '
+    pending_json="$(jq -c '
       [
         .tickets
         | to_entries[]
@@ -168,7 +169,12 @@ _summary_pending_proof_ids() {
       ]
       | sort_by(.completed_at // "")
       | map(.id)
-    ' "$(_run_state_file)"
+    ' "$(_run_state_file)" 2>/dev/null || true)"
+    if [[ -n "${pending_json//[[:space:]]/}" ]]; then
+      printf '%s\n' "$pending_json"
+    else
+      printf '[]\n'
+    fi
   else
     printf '[]\n'
   fi

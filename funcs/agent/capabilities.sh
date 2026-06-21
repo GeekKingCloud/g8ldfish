@@ -66,15 +66,34 @@ _runtime_capability_grants_file() {
   fi
 }
 
-_granted_runtime_capabilities_json() {
-  local grants_file=""
-
-  grants_file="$(_runtime_capability_grants_file)"
-  if [[ -f "$grants_file" ]] && jq -e 'type == "array"' "$grants_file" > /dev/null 2>&1; then
-    jq -c 'map(strings) | map(select(length > 0)) | unique' "$grants_file"
+_runtime_capability_grants_from_file_json() {
+  local grants_file="$1"
+  if [[ -f "$grants_file" ]]; then
+    jq -c '
+      if type == "array" then map(strings)
+      elif type == "object" then ((.grants // []) | map(strings))
+      else [] end
+      | map(select(length > 0))
+      | unique
+    ' "$grants_file" 2>/dev/null || printf '[]\n'
   else
     printf '[]\n'
   fi
+}
+
+_granted_runtime_capabilities_json() {
+  local run_grants_file root_grants_file run_grants_json root_grants_json
+
+  run_grants_file="$(_runtime_capability_grants_file)"
+  root_grants_file="$ORCHESTRATOR_ROOT/runtime-capabilities.json"
+  run_grants_json="$(_runtime_capability_grants_from_file_json "$run_grants_file")"
+  if [[ "$root_grants_file" == "$run_grants_file" ]]; then
+    root_grants_json='[]'
+  else
+    root_grants_json="$(_runtime_capability_grants_from_file_json "$root_grants_file")"
+  fi
+
+  jq -nc --argjson run "$run_grants_json" --argjson root "$root_grants_json" '($root + $run) | unique'
 }
 
 _available_proof_runtimes_json() {
