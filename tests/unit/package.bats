@@ -50,6 +50,16 @@ _node_bash_path() {
   [ "$output" = "g8ldfish 1.0.0" ]
 }
 
+@test "package: node launcher explains missing Bash dependency" {
+  command -v node >/dev/null 2>&1 || skip "node not available"
+
+  run env G8LDFISH_BASH="$BATS_TEST_TMPDIR/missing-bash" node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Error: failed to launch "*"/missing-bash:"* ]]
+  [[ "$output" == *"g8ldfish package installs require Bash 4.3 or newer."* ]]
+  [[ "$output" == *"On Windows, install Git Bash or set G8LDFISH_BASH to a Bash executable."* ]]
+}
+
 @test "package: dry-run tarball includes runtime files and excludes test files" {
   command -v npm >/dev/null 2>&1 || skip "npm not available"
 
