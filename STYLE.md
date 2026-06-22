@@ -169,3 +169,4 @@ done
 - `STYLE.md` is for contributors to the repo.
 - `CHANGELOG.md` records user-visible behavior changes, installer/update expectations, and portability-impacting changes.
 - Keep command examples, menu renderings, and summary output visually consistent with the real CLI.
+- Keep full command-alias inventories in `README.md`, not `AGENTS.md`. Agent-facing docs should prefer canonical commands unless an alias is directly required for an automation contract.

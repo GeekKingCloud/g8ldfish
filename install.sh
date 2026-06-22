@@ -2,6 +2,9 @@
 # install.sh — g8ldfish installer
 #
 # Usage:
+#   curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+#
+# Or run directly after cloning:
 #   bash install.sh
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
@@ -92,7 +95,7 @@ write_windows_cmd_wrapper() {
 
 printf '\n'
 printf '+--------------------------------------------------+\n'
-printf '|               g8ldfish — installer                   |\n'
+printf '|               g8ldfish — installer              |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
 

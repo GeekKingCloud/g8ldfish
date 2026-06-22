@@ -18,8 +18,8 @@ _node_bash_path() {
 @test "package: metadata exposes public bin entries" {
   jq -e \
     '.name == "g8ldfish"
-     and .version == "1.0.0"
-     and .license == "GPL-3.0-only"
+     and .version == "0.9.0"
+     and .license == "UNLICENSED"
      and .bin.g8ldfish == "bin/g8ldfish.js"
      and .bin.goldfish == "bin/g8ldfish.js"
      and .bin.gf == "bin/g8ldfish.js"
@@ -38,7 +38,7 @@ _node_bash_path() {
 
   run node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 1.0.0" ]
+  [ "$output" = "g8ldfish 0.9.0" ]
 }
 
 @test "package: node launcher honors G8LDFISH_BASH override" {
@@ -47,7 +47,7 @@ _node_bash_path() {
 
   run env G8LDFISH_BASH="$(_node_bash_path)" node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 1.0.0" ]
+  [ "$output" = "g8ldfish 0.9.0" ]
 }
 
 @test "package: node launcher explains missing Bash dependency" {

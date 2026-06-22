@@ -6,7 +6,8 @@ g8ldfish is a parallel coding execution system. The supported CLI entrypoints ar
 
 ```bash
 # One-time package install.
-npm install -g g8ldfish
+bun install -g g8ldfish
+# or: npm install -g g8ldfish
 
 cd my-project
 g8ldfish init
@@ -24,11 +25,17 @@ steps for project context and target-state material, not ticket planning.
 Install through an npm-compatible package manager when you want package-managed updates:
 
 ```bash
-npm install -g g8ldfish
 bun install -g g8ldfish
+npm install -g g8ldfish
 ```
 
 Package installs expose `g8ldfish`, `goldfish`, `gf`, and `g8` directly on `PATH`; run `g8ldfish init` or `gf init`, not `npm g8ldfish init`.
+
+For a git-backed local install on Linux or Git Bash:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+```
 
 The shell baseline is Bash 4.3 or newer, `git`, and `jq`. Project work still requires the external coding agent CLI configured in `.g8ldfish/config.env`.
 
@@ -425,3 +432,7 @@ bats tests/unit
 ```
 
 The suite uses offline fixtures and shell stubs. It does not require real coding-agent or external service calls. See `tests/README.md` for focused suites, adapter fixture rules, and OS-specific test notes.
+
+## License
+
+g8ldfish ships under the GeekKingCloud proprietary software notice. See [LICENSE](LICENSE).

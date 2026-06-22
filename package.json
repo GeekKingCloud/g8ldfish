@@ -1,8 +1,8 @@
 {
   "name": "g8ldfish",
-  "version": "1.0.0",
+  "version": "0.9.0",
   "description": "Parallel coding execution orchestrator for already-defined tickets.",
-  "license": "GPL-3.0-only",
+  "license": "UNLICENSED",
   "homepage": "https://github.com/GeekKingCloud/g8ldfish#readme",
   "repository": {
     "type": "git",

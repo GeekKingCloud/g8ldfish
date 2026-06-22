@@ -41,21 +41,8 @@ This file is for coding agents working on g8ldfish itself.
 - `g8ldfish update [--walk]`
 - `g8ldfish uninstall`
 
-Command aliases:
-
-| Simple       | Fish alias  | Cyberpunk alias |
-|--------------|-------------|-----------------|
-| `install`    |             |                 |
-| `init`       | `spawn`     | `boot`          |
-| `update`     | `migrate`   | `patch`         |
-| `uninstall`  | `flush`     | `purge`         |
-| `scan`       | `snoop`     | `probe`         |
-| `spec`       | `case`      | `eval`          |
-| `run`        | `swim`      | `execute`       |
-| `clean`      | `scavenge`  | `sweep`         |
-| `retry`      | `loop`      | `stim`          |
-| `check`      | `peek`      | `ping`          |
-| `cancel`     | `forget`    | `terminate`     |
+Use canonical command names in automation and agent instructions. The full
+human-facing alias inventory lives in `README.md`.
 
 Operator command groups:
 

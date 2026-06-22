@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] - 2026-06-22
 
 - Added `g8` as an installed CLI alias alongside `g8ldfish` and `gf`.
 - Added npm-compatible package metadata and package-manager launchers for `g8ldfish`, `goldfish`, `gf`, and `g8`.
@@ -28,11 +28,11 @@
 - Moved worker-to-worker lessons and Research-ticket summaries under `.g8ldfish/internal/worker/`, while keeping project context, spec, and the run changelog visible at `.g8ldfish/`.
 - Documented and enforced Bash 4.3+ as the shell baseline so stock macOS `/bin/bash` fails fast with modern Bash install guidance instead of failing mid-command.
 
-## [1.0.0] - 2026-04-29
+## Pre-release Baseline Notes - 2026-04-29
 
 ### Overview
 
-g8ldfish v1.0.0 is the first release baseline for the standalone execution orchestrator. g8ldfish executes already-defined tickets through adapter boundaries, launches short-lived coding-agent workers, records durable run state, and keeps planning or ticket generation outside core.
+These notes describe the original standalone execution orchestrator baseline. g8ldfish executes already-defined tickets through adapter boundaries, launches short-lived coding-agent workers, records durable run state, and keeps planning or ticket generation outside core.
 
 ### Command Surface
 
@@ -87,5 +87,5 @@ g8ldfish v1.0.0 is the first release baseline for the standalone execution orche
 ### Compatibility Notes
 
 - `g8ldfish`, `goldfish`, `gf`, and `g8` are the supported CLI names.
-- Legacy project-path flags on `run` are not part of the v1 contract; run g8ldfish from the target project root or pass project paths only to commands that document them.
+- Legacy project-path flags on `run` are not part of the v0.9 contract; run g8ldfish from the target project root or pass project paths only to commands that document them.
 - g8ldfish does not create queues, decompose tickets, bridge across operating systems, or hardcode external planning-tool runtime state into core.

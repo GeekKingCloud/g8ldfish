@@ -25,6 +25,16 @@
 #
 # Global flags:
 #   --quiet    | -q                      — Suppress human-readable output
+#
+# Install:
+#   Linux/Git Bash:
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+#   Package managers:
+#     bun install -g g8ldfish
+#     npm install -g g8ldfish
+#   macOS:
+#     brew install bash jq git
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

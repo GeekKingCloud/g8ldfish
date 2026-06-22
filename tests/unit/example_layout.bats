@@ -5,7 +5,7 @@ setup() {
   source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
 }
 
-@test ".g8ldfish.example contains concrete v1 project and internal run artifacts" {
+@test ".g8ldfish.example contains concrete v0.9 project and internal run artifacts" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
