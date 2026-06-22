@@ -4,6 +4,7 @@
 
 - Added `g8` as an installed CLI alias alongside `g8ldfish` and `gf`.
 - Added npm-compatible package metadata and package-manager launchers for `g8ldfish`, `goldfish`, `gf`, and `g8`.
+- Added GitHub release-triggered npm publishing through trusted publishing, gated by `v*` tags that match both `package.json` and `VERSION`.
 - Added package smoke coverage for npm and Bun global installs across Linux, macOS, and Windows.
 - Added fish and cyberpunk subcommand aliases for the main g8ldfish command surface.
 - Changed `g8ldfish spec` from flat import-only `.g8ldfish/spec.md` updates to coding-agent aggregation into `.g8ldfish/spec/spec.md`, with migration from the legacy flat file.
