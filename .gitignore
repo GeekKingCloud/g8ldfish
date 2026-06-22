@@ -1,7 +1,10 @@
 # Agents
-.codex
+.agents/
+.codex/
 CLAUDE.md
 .claude/
+.grok/
+.opencode/
 
 # Tools
 .lumber-hack/

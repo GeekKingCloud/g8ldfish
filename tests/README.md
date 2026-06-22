@@ -107,6 +107,22 @@ bats tests/unit/adapters/ticket_managers/<adapter>
 bats tests/unit/adapters/coding_agents/<adapter>
 ```
 
+## Release Confidence Pass
+
+For local release signoff, start with focused checks that cover the release-facing surfaces most likely to regress:
+
+These examples use the Windows `bats.cmd` wrapper; on Unix-like shells, use `bats` with the same file list.
+
+```bash
+bats.cmd --print-output-on-failure tests/unit/package.bats
+bats.cmd --print-output-on-failure tests/unit/adapter_operations.bats
+bats.cmd --print-output-on-failure tests/unit/agent_tasks.bats
+bats.cmd --print-output-on-failure --filter "quality review|runtime|summary|timeout|retry|startup|integrates" tests/unit/run.bats
+git diff --check
+```
+
+Treat local release confidence as the combination of focused local evidence plus GitHub Actions unit shards, package smoke, and OS smoke jobs. The filtered `run.bats` command is a representative local orchestration check, not a substitute for CI shard coverage. On Windows, do not block release only because a broad Bats command times out before producing a useful assertion; block on a reproducible failing assertion, broken package smoke, broken OS smoke, or missing workflow coverage for a Bats file.
+
 ## Fixture Rules
 
 - Keep adapter-specific tests and fixtures under their adapter kind and adapter name.
