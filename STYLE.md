@@ -70,6 +70,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - In `case` arms that assign `CMD=...`, align the assignment column 2 spaces after the longest matcher pattern in that contiguous block.
 - In flag-parsing `case "$1"` blocks, a tiny `--help|-h` arm may stay one line, but other flag arms should prefer multi-line bodies for readability when they set state or shift arguments.
 - Human-facing command lists use aligned columns plus an em dash before the description.
+- Use the `# ── Section ─────` banner form for shell section dividers in tracked scripts and tests. Do not mix it with older `# -- Section ---` dividers inside the same project.
 - Runtime framing should prefer ASCII boxes and aligned field rows that match the actual CLI output.
 
 ### Module headers

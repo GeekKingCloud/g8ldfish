@@ -31,6 +31,15 @@ npm install -g g8ldfish
 
 Package installs expose `g8ldfish`, `goldfish`, `gf`, and `g8` directly on `PATH`; run `g8ldfish init` or `gf init`, not `npm g8ldfish init`.
 
+For one-off use without a global install:
+
+```bash
+bunx g8ldfish version
+npx g8ldfish version
+bunx -p g8ldfish gf version
+npx -p g8ldfish gf version
+```
+
 For a git-backed local install on Linux or Git Bash:
 
 ```bash
@@ -303,6 +312,7 @@ g8ldfish -v
 | `retry`      | `loop`      | `stim`          |
 | `check`      | `peek`      | `ping`          |
 | `cancel`     | `forget`    | `terminate`     |
+| `version`    |             |                 |
 
 ## Runtime State
 

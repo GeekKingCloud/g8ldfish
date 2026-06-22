@@ -2,10 +2,22 @@
 # install.sh — g8ldfish installer
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+#   g8ldfish install [options]
+#   bash install.sh [options]  # with Bash 4.3+
+#
+# Install from the canonical repository:
+#   Linux/Git Bash:
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+#   macOS:
+#     brew install bash jq git
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
 #
 # Or run directly after cloning:
-#   bash install.sh
+#   bash install.sh                         # Linux/Git Bash
+#   "$(brew --prefix)/bin/bash" install.sh  # macOS
+#
+# Options:
+#   --help|-h  Show install usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -35,9 +47,14 @@ require_modern_bash() {
 
 require_modern_bash
 
+show_help() {
+  awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$0"
+}
+
 for arg in "$@"; do
   case "$arg" in
-    --help|-h|--json|-j|--quiet|-q)
+    --help|-h) show_help; exit 0 ;;
+    --json|-j|--quiet|-q)
       printf 'Error: unknown option for install: %s\n' "$arg" >&2
       exit 1
       ;;

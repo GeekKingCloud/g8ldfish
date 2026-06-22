@@ -40,6 +40,7 @@ This file is for coding agents working on g8ldfish itself.
 - `g8ldfish install`
 - `g8ldfish update [--walk]`
 - `g8ldfish uninstall`
+- `g8ldfish version`
 
 Use canonical command names in automation and agent instructions. The full
 human-facing alias inventory lives in `README.md`.

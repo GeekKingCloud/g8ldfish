@@ -132,14 +132,17 @@ teardown() {
   grep -Fq '%%' "$special_home/.local/bin/g8.cmd"
 }
 
-@test "install rejects help arguments" {
+@test "install --help prints install usage" {
   run env \
     HOME="$TEST_HOME" \
     PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
     bash "$ORCHESTRATOR_REPO/install.sh" --help
 
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: --help"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Usage:"* ]]
+  [[ "$output" == *"g8ldfish install [options]"* ]]
+  [[ "$output" == *"bash install.sh [options]"* ]]
+  [[ "$output" == *"--help|-h"* ]]
 }
 
 @test "install uses the canonical g8ldfish repository" {
