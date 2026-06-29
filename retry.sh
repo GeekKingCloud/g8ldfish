@@ -10,7 +10,7 @@
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
 #   --backlog           Move all Backlog tickets back to Ready
 #   --leave             Leave Backlog tickets alone
-#   --reset             Stop registered live work, archive all run folders/worktrees, and remove unused g8ldfish branches
+#   --reset             Stop live work, archive non-temp evidence, and remove run tmp/worktrees and unused branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
 #   --quality <profile> Quality gate profile for the launched run: fast, balanced, or strict
@@ -161,6 +161,7 @@ fi
 _run_retry_prep
 
 run_args=()
+run_args+=(--g8ldfish-internal-retry-launch)
 if [[ -n "$retry_tickets_csv" ]]; then
   run_args+=(--tickets "$retry_tickets_csv")
 fi

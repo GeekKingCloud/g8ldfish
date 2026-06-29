@@ -36,6 +36,7 @@ write_timeout_run() {
 }
 
 @test "clean backlog scale prepares tickets and does not launch a run" {
+  local archived_run_dir
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"timed out work","description":"one","status":"Backlog","priority":"P1","size":"S"},
@@ -43,6 +44,9 @@ write_timeout_run() {
 ]}
 JSON
   write_timeout_run 001 1
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/cache" "$ORCHESTRATOR_ROOT/worktrees/001"
+  printf 'cache\n' > "$ORCHESTRATOR_ROOT/runs/001/tmp/cache/data.txt"
+  git -C "$PROJECT_ROOT" worktree add -b worker/1-timed-out-work "$ORCHESTRATOR_ROOT/worktrees/001/1-timed-out-work" main > /dev/null
 
   run bash "$ORCHESTRATOR_REPO/clean.sh" --backlog --scale --dangerous --quiet --json
 
@@ -54,7 +58,12 @@ JSON
   [ "$(adapter_ticket_field 2 status)" = "Ready" ]
   [ "$(adapter_ticket_field 2 size)" = "M" ]
   [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
   [ -d "$ORCHESTRATOR_ROOT/failed-runs" ]
+  archived_run_dir="$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run' -type d | head -n 1)"
+  [ -n "$archived_run_dir" ]
+  [ -f "$archived_run_dir/tmp.omitted.txt" ]
+  [ ! -e "$archived_run_dir/tmp" ]
   [ -z "$(find "$ORCHESTRATOR_ROOT/runs" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)" ]
 }
 
@@ -121,6 +130,7 @@ printf '0\n'
 SCRIPT
 
   archive_json="$(_clean_archive_path_json "$source_path" "$dest_path" "run")"
+  PATH="$TEST_ORIGINAL_PATH"
 
   [ "$(printf '%s\n' "$archive_json" | jq -r '.ok')" = "true" ]
   [ "$(printf '%s\n' "$archive_json" | jq -r '.action')" = "copied_removed" ]
@@ -128,7 +138,7 @@ SCRIPT
   [ -f "$dest_path/logs/1.log" ]
   [ -f "$dest_path/tmp.omitted.txt" ]
   [ ! -e "$dest_path/tmp" ]
-  [ -n "$(find "$ORCHESTRATOR_ROOT/failed-runs/source-run" -maxdepth 1 -name 'run.tmp.omitted.*' -type d -print -quit)" ]
+  [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs/source-run" -maxdepth 1 -name 'run.tmp.omitted.*' -type d -print -quit)" ]
   [ ! -e "$source_path" ]
 }
 
@@ -143,8 +153,9 @@ SCRIPT
   printf 'log\n' > "$source_path/logs/1.log"
   printf '{"ok":true}\n' > "$source_path/results/1.json"
   printf 'cache\n' > "$source_path/tmp/locked-cache/cache.bin"
-  export CLEAN_TEST_REAL_MV
+  export CLEAN_TEST_REAL_MV CLEAN_TEST_REAL_RM
   CLEAN_TEST_REAL_MV="$(command -v mv)"
+  CLEAN_TEST_REAL_RM="$(command -v rm)"
   setup_mock_command_path
   export CLEAN_TEST_SOURCE="$source_path"
   export CLEAN_TEST_TMP="$source_path/tmp"
@@ -158,12 +169,24 @@ case "${1:-}" in
 esac
 exec "$CLEAN_TEST_REAL_MV" "$@"
 SCRIPT
+  write_mock_command rm <<'SCRIPT'
+#!/usr/bin/env bash
+last_arg="${@: -1}"
+case "$last_arg" in
+  "$CLEAN_TEST_TMP")
+    printf 'rm: cannot remove %s: Permission denied\n' "$last_arg" >&2
+    exit 1
+    ;;
+esac
+exec "$CLEAN_TEST_REAL_RM" "$@"
+SCRIPT
   write_mock_command pwsh <<'SCRIPT'
 #!/usr/bin/env bash
 printf '0\n'
 SCRIPT
 
   archive_json="$(_clean_archive_path_json "$source_path" "$dest_path" "run")"
+  PATH="$TEST_ORIGINAL_PATH"
 
   [ "$(printf '%s\n' "$archive_json" | jq -r '.ok')" = "true" ]
   [ "$(printf '%s\n' "$archive_json" | jq -r '.action')" = "copied_retained_tmp" ]

@@ -249,11 +249,15 @@ _worktree_branch_from_path() {
 }
 
 _delete_branch_if_allowed() {
-  local branch="$1"
+  local branch="$1" current_branch
 
   [[ -n "$branch" ]] || return 0
   [[ "$branch" == "$BASE_BRANCH" ]] && return 0
   [[ "$branch" == "${G8LDFISH_BRANCH:-g8ldfish}" ]] && return 0
+  [[ "$branch" == 'main' ]] && return 0
+  current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
+  [[ -n "$current_branch" && "$branch" == "$current_branch" ]] && return 0
+  [[ "$branch" == worker/* || "$branch" =~ ^[0-9]+$ ]] || return 0
   _branch_exists "$branch" || return 0
   git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1 || true
 }
@@ -307,12 +311,11 @@ _delete_worktree_directory() {
   local worktree="$1"
 
   [[ -e "$worktree" ]] || return 0
+  _path_within_dir "$worktree" "$(_worktrees_root_dir)" || _error "Refusing to remove worktree outside g8ldfish runtime state: $worktree"
   if git -C "$PROJECT_ROOT" worktree remove --force "$worktree" > /dev/null 2>&1; then
     return 0
   fi
-  if _path_within_dir "$worktree" "$(_worktrees_root_dir)"; then
-    _remove_directory_with_retries "$worktree" 'worktree directory'
-  fi
+  _remove_directory_with_retries "$worktree" 'worktree directory'
 }
 
 _cleanup_worktree_branch_pair() {
@@ -447,6 +450,7 @@ _remove_existing_branch_worktree() {
   [[ -n "$existing_dir" ]] || return 0
   [[ "$existing_dir" == "$target_dir" ]] && return 0
   [[ "$existing_dir" == "$PROJECT_ROOT" ]] && return 0
+  _path_within_dir "$existing_dir" "$(_worktrees_root_dir)" || return 0
 
   git -C "$PROJECT_ROOT" worktree remove --force "$existing_dir" > /dev/null 2>&1 || true
   git -C "$PROJECT_ROOT" worktree prune > /dev/null 2>&1 || true
@@ -477,6 +481,10 @@ _prepare_integration_worktree() {
   dir="$(_orchestrator_worktrees_root)/$run_id/integration"
   mkdir -p "$(dirname "$dir")"
   existing_dir="$(_worktree_path_for_branch "$branch")"
+  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]] && _path_within_dir "$existing_dir" "$(_worktrees_root_dir)"; then
+    git -C "$existing_dir" checkout --detach HEAD > /dev/null 2>&1 || true
+    existing_dir="$(_worktree_path_for_branch "$branch")"
+  fi
   if [[ "$existing_dir" == "$dir" && ( -d "$dir/.git" || -f "$dir/.git" ) ]]; then
     printf '%s\n%s\n' "$branch" "$dir"
     return 0
@@ -500,7 +508,7 @@ _prepare_integration_worktree() {
 
 _prepare_worker_worktree() {
   local run_id="$1" ticket_id="$2" title="$3" base_sha="$4" attempt="${5:-1}"
-  local slug safe_ticket_id suffix branch dir
+  local slug safe_ticket_id suffix branch dir existing_dir
   slug="$(_ticket_slug "$title")"
   safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix=''
@@ -509,6 +517,12 @@ _prepare_worker_worktree() {
   fi
   branch="worker/${safe_ticket_id}-${slug}${suffix}"
   dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
+  existing_dir="$(_worktree_path_for_branch "$branch")"
+  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]]; then
+    suffix="${suffix}-run-${run_id}"
+    branch="worker/${safe_ticket_id}-${slug}${suffix}"
+    dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
+  fi
   _remove_existing_branch_worktree "$branch" "$dir"
   if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
     git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true
@@ -523,7 +537,7 @@ _prepare_worker_worktree() {
 
 _prepare_verifier_worktree() {
   local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}"
-  local slug safe_ticket_id suffix branch dir
+  local slug safe_ticket_id suffix branch dir existing_dir
   slug="$(_ticket_slug "$title")"
   safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix="-verify"
@@ -532,6 +546,12 @@ _prepare_verifier_worktree() {
   fi
   branch="worker/${safe_ticket_id}-${slug}${suffix}"
   dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
+  existing_dir="$(_worktree_path_for_branch "$branch")"
+  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]]; then
+    suffix="${suffix}-run-${run_id}"
+    branch="worker/${safe_ticket_id}-${slug}${suffix}"
+    dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
+  fi
   _remove_existing_branch_worktree "$branch" "$dir"
   if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
     git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true

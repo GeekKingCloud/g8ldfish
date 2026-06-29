@@ -86,40 +86,31 @@ JSON
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/002/state.json")" = "passed" ]
 }
 
-@test "retry archives run through copy fallback when directory move is denied" {
+@test "retry preserves selected run scratch while launching a fresh run" {
   write_backlog <<'JSON'
 {"tickets":[
-  {"id":1,"title":"move denied failure","description":"one","status":"Backlog","priority":"P1","size":"S"}
+  {"id":1,"title":"preserve scratch","description":"one","status":"Backlog","priority":"P1","size":"S"}
 ]}
 JSON
   write_failed_run_summary 001 1
-  setup_mock_command_path
-  export RETRY_TEST_REAL_MV
-  RETRY_TEST_REAL_MV="$(command -v mv)"
-  write_mock_command mv <<'SCRIPT'
-#!/usr/bin/env bash
-case "${1:-}" in
-  */.g8ldfish/internal/orchestrator/runs/001)
-    printf 'mv: cannot move %s: Permission denied\n' "$1" >&2
-    exit 1
-    ;;
-esac
-exec "$RETRY_TEST_REAL_MV" "$@"
-SCRIPT
-  write_mock_command pwsh <<'SCRIPT'
-#!/usr/bin/env bash
-printf '0\n'
-SCRIPT
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics" "$ORCHESTRATOR_ROOT/worktrees/001"
+  printf 'temp\n' > "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics/temp.txt"
+  git -C "$PROJECT_ROOT" worktree add -b g8ldfish "$ORCHESTRATOR_ROOT/worktrees/001/integration" main > /dev/null
+  git -C "$PROJECT_ROOT" worktree add -b worker/1-preserve-scratch "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch" main > /dev/null
+  printf 'worker evidence\n' > "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch/evidence.txt"
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1" ]
-  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
-  archived_summary="$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/summary.json' -type f | head -n 1)"
-  [ -n "$archived_summary" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics/temp.txt" ]
+  [ -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ -d "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch" ]
+  [ -f "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch/evidence.txt" ]
+  [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/summary.json' -type f -print -quit 2>/dev/null)" ]
 }
 
-@test "retry does not publish copy fallback archives until the original is removed" {
+@test "retry reports source cleanup failure after publishing fallback archive" {
   local source_path dest_path archive_json
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   source_path="$ORCHESTRATOR_ROOT/runs/999"
@@ -154,7 +145,7 @@ SCRIPT
   [ "$(printf '%s\n' "$archive_json" | jq -r '.ok')" = "false" ]
   [ "$(printf '%s\n' "$archive_json" | jq -r '.action')" = "source_remove_failed" ]
   [ -d "$source_path" ]
-  [ ! -e "$dest_path" ]
+  [ -f "$dest_path/summary.json" ]
   [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs/999" -maxdepth 1 -name 'run.copying.*' -print -quit 2>/dev/null)" ]
 }
 
@@ -320,8 +311,9 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [ "$(adapter_ticket_field 1 size)" = "M" ]
 
-  repaired_result="$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/results/1.json' -type f | head -n 1)"
+  repaired_result="$ORCHESTRATOR_ROOT/runs/001/results/1.json"
   [ -n "$repaired_result" ]
+  [ -f "$repaired_result" ]
   [ "$(jq -r '.reason' "$repaired_result")" = "agent_timed_out" ]
   [ "$(jq -r '.evidence.synthetic_result' "$repaired_result")" = "true" ]
 }

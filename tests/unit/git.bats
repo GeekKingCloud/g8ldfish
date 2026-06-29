@@ -241,3 +241,35 @@ run_git_helper() {
   [[ "$output" == *"rm_count=2"* ]]
   [[ "$output" == *"worktree=deleted"* ]]
 }
+
+@test "_delete_worktree_directory refuses paths outside g8ldfish worktrees" {
+  mkdir -p "$TEST_ROOT/external-worktree"
+
+  run_git_helper '
+    _delete_worktree_directory "$TEST_ROOT/external-worktree"
+  '
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Refusing to remove worktree outside g8ldfish runtime state"* ]]
+  [ -d "$TEST_ROOT/external-worktree" ]
+}
+
+@test "_delete_branch_if_allowed only removes g8ldfish worker branches" {
+  git -C "$PROJECT_ROOT" branch feature/keep main
+  git -C "$PROJECT_ROOT" branch worker/delete-me main
+
+  run_git_helper '
+    _delete_branch_if_allowed "feature/keep"
+    _delete_branch_if_allowed "worker/delete-me"
+    if git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/feature/keep >/dev/null 2>&1; then
+      printf "feature=kept\n"
+    fi
+    if ! git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/worker/delete-me >/dev/null 2>&1; then
+      printf "worker=deleted\n"
+    fi
+  '
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"feature=kept"* ]]
+  [[ "$output" == *"worker=deleted"* ]]
+}

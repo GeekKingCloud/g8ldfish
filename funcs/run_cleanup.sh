@@ -26,16 +26,15 @@ _clean_prompt_yes_no() {
 }
 
 _clean_all_run_ids_json() {
-  local run_id ids_json='[]'
-  [[ -d "$(_orchestrator_runs_root)" ]] || {
-    printf '[]\n'
-    return 0
-  }
+  local root run_id ids_json='[]'
 
-  while IFS= read -r run_id; do
-    [[ -n "$run_id" ]] || continue
-    ids_json="$(printf '%s\n' "$ids_json" | jq -c --arg id "$run_id" '. + [$id]')"
-  done < <(find "$(_orchestrator_runs_root)" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)
+  for root in "$(_orchestrator_runs_root)" "$(_orchestrator_worktrees_root)"; do
+    [[ -d "$root" ]] || continue
+    while IFS= read -r run_id; do
+      [[ -n "$run_id" ]] || continue
+      ids_json="$(printf '%s\n' "$ids_json" | jq -c --arg id "$run_id" 'if index($id) then . else . + [$id] end')"
+    done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)
+  done
   printf '%s\n' "$ids_json"
 }
 
@@ -350,7 +349,23 @@ _clean_safe_startup_cleanup() {
     "$runtime_cleanup_count"
 }
 
-# ── Git State Cleanup ─────────────────────────────────────────────────────────
+# ── Scratch And Git State Cleanup ─────────────────────────────────────────────
+_clean_remove_run_tmp_json() {
+  local run_id="$1" tmp_dir
+
+  tmp_dir="$(_orchestrator_runs_root)/$run_id/tmp"
+  if [[ ! -e "$tmp_dir" ]]; then
+    jq -n --arg run_id "$run_id" '{run_id:$run_id,path:null,removed:false}'
+    return 0
+  fi
+  if ! _clean_path_is_within "$tmp_dir" "$(_orchestrator_runs_root)"; then
+    _error "Refusing to remove run tmp outside g8ldfish run state: $tmp_dir"
+  fi
+
+  _remove_directory_with_retries "$tmp_dir" 'run tmp directory'
+  jq -n --arg run_id "$run_id" --arg path "$tmp_dir" '{run_id:$run_id,path:$path,removed:true}'
+}
+
 _clean_cleanup_run_git_state() {
   local run_id="$1" run_worktrees_dir worktree role branch cleaned_json='[]'
   local integration_branch
@@ -365,17 +380,36 @@ _clean_cleanup_run_git_state() {
         role='worker'
       fi
       branch="$(_worktree_branch_from_path "$worktree" 2>/dev/null || true)"
-      if ! _worktree_snapshot_already_archived "$worktree"; then
-        _archive_worktree_snapshot "$worktree" "$branch" "$run_id" "$role"
-      fi
+      _delete_worktree_directory "$worktree"
       _delete_branch_if_allowed "$branch"
       cleaned_json="$(printf '%s\n' "$cleaned_json" | jq -c --arg path "$worktree" --arg role "$role" --arg branch "$branch" '. + [{path:$path, role:$role, branch:(if $branch == "" then null else $branch end)}]')"
     done < <(find "$run_worktrees_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+    rmdir "$run_worktrees_dir" 2>/dev/null || true
   fi
 
   integration_branch="$(_integration_branch_name "$run_id")"
   _delete_branch_if_allowed "$integration_branch"
   git -C "$PROJECT_ROOT" worktree prune > /dev/null 2>&1 || true
+  printf '%s\n' "$cleaned_json"
+}
+
+_clean_abandon_run_scratch_json() {
+  local run_ids_json="$1" run_id tmp_json worktrees_json cleaned_json='[]'
+
+  while IFS= read -r run_id; do
+    run_id="${run_id//$'\r'/}"
+    [[ -n "$run_id" ]] || continue
+    [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+    tmp_json="$(_clean_remove_run_tmp_json "$run_id")"
+    worktrees_json="$(_clean_cleanup_run_git_state "$run_id")"
+    cleaned_json="$(jq -nc \
+      --argjson existing "$cleaned_json" \
+      --arg run_id "$run_id" \
+      --argjson tmp "$tmp_json" \
+      --argjson worktrees "$worktrees_json" \
+      '$existing + [{run_id:$run_id,tmp:$tmp,worktrees:$worktrees}]')"
+  done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
+
   printf '%s\n' "$cleaned_json"
 }
 
@@ -495,7 +529,7 @@ _clean_remove_archive_source_except_tmp() {
     for entry in "$source_path"/*; do
       base="$(basename "$entry")"
       [[ "$base" == 'tmp' ]] && continue
-      rm -rf "$entry"
+      _clean_remove_archive_source "$entry" "$err_file"
     done
   ) 2>"$err_file" || return 1
 
@@ -547,7 +581,7 @@ _clean_stage_archive_copy() {
       cp -a "$entry" "$staged_dest_path/"
     done
     if [[ "$omitted_tmp" == 'true' ]]; then
-      printf 'g8ldfish clean omitted run tmp artifacts from this fallback archive copy.\n' > "$staged_dest_path/tmp.omitted.txt"
+      printf 'g8ldfish clean omitted disposable run tmp artifacts from this archive.\n' > "$staged_dest_path/tmp.omitted.txt"
     fi
   )
 }
@@ -561,8 +595,8 @@ _clean_omit_archive_tmp_json() {
   fi
 
   err_file="$(_g8ldfish_temp_file clean-omit-err)"
-  omitted_path="${dest_path}.tmp.omitted.$$"
-  if mv "$source_path/tmp" "$omitted_path" 2>"$err_file"; then
+  omitted_path="$source_path/tmp"
+  if _clean_remove_archive_source "$omitted_path" "$err_file"; then
     rm -f "$err_file" 2>/dev/null || true
     jq -n \
       --arg path "$omitted_path" \
@@ -580,7 +614,7 @@ _clean_omit_archive_tmp_json() {
 
 _clean_archive_path_json() {
   local source_path="$1" dest_path="$2" artifact="$3" err_file copy_err_file remove_err_file move_error='' copy_error='' remove_error='' cleanup_count=0
-  local staged_dest_path='' finalize_error='' staging_cleanup_error='' omitted_tmp_json omitted_tmp_path=''
+  local staged_dest_path='' finalize_error='' omitted_tmp_json omitted_tmp_path='' tmp_was_omitted='false'
 
   err_file="$(_g8ldfish_temp_file clean-move-err)"
   copy_err_file="$(_g8ldfish_temp_file clean-copy-err)"
@@ -596,43 +630,74 @@ _clean_archive_path_json() {
     return 0
   fi
 
-  if mv "$source_path" "$dest_path" 2>"$err_file"; then
-    rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
-    jq -n \
-      --arg artifact "$artifact" \
-      --arg source "$source_path" \
-      --arg dest "$dest_path" \
-      '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"moved"}'
-    return 0
+  omitted_tmp_json="$(_clean_omit_archive_tmp_json "$source_path" "$dest_path" "$artifact")"
+  omitted_tmp_path="$(printf '%s\n' "$omitted_tmp_json" | jq -r '.path // empty')"
+  if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.omitted // false')" == 'true' && "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" == 'true' ]]; then
+    tmp_was_omitted='true'
   fi
-
-  move_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
-
-  if declare -F _cleanup_stale_project_runtime_servers >/dev/null 2>&1; then
-    cleanup_count="$(_cleanup_stale_project_runtime_servers)"
-    : > "$err_file"
+  if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" == 'true' ]]; then
     if mv "$source_path" "$dest_path" 2>"$err_file"; then
+      if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.omitted // false')" == 'true' ]]; then
+        printf 'g8ldfish clean omitted disposable run tmp artifacts from this archive.\n' > "$dest_path/tmp.omitted.txt"
+      fi
       rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
       jq -n \
         --arg artifact "$artifact" \
         --arg source "$source_path" \
         --arg dest "$dest_path" \
-        --argjson cleanup_count "$cleanup_count" \
-        '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"moved_after_runtime_cleanup", runtime_cleanup_count:$cleanup_count}'
+        --arg omitted_tmp_path "$omitted_tmp_path" \
+        '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"moved", omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end)}'
       return 0
     fi
     move_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+  else
+    move_error="Could not remove disposable run tmp before archiving. $(printf '%s\n' "$omitted_tmp_json" | jq -r '.error // empty')"
+  fi
+
+  if declare -F _cleanup_stale_project_runtime_servers >/dev/null 2>&1; then
+    cleanup_count="$(_cleanup_stale_project_runtime_servers)"
+    omitted_tmp_json="$(_clean_omit_archive_tmp_json "$source_path" "$dest_path" "$artifact")"
+    omitted_tmp_path="$(printf '%s\n' "$omitted_tmp_json" | jq -r '.path // empty')"
+    if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.omitted // false')" == 'true' && "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" == 'true' ]]; then
+      tmp_was_omitted='true'
+    fi
+    if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" == 'true' ]]; then
+      : > "$err_file"
+      if mv "$source_path" "$dest_path" 2>"$err_file"; then
+        if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.omitted // false')" == 'true' ]]; then
+          printf 'g8ldfish clean omitted disposable run tmp artifacts from this archive.\n' > "$dest_path/tmp.omitted.txt"
+        fi
+        rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
+        jq -n \
+          --arg artifact "$artifact" \
+          --arg source "$source_path" \
+          --arg dest "$dest_path" \
+          --arg omitted_tmp_path "$omitted_tmp_path" \
+          --argjson cleanup_count "$cleanup_count" \
+          '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"moved_after_runtime_cleanup", runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end)}'
+        return 0
+      fi
+      move_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+    else
+      move_error="Could not remove disposable run tmp before archiving after runtime cleanup. $(printf '%s\n' "$omitted_tmp_json" | jq -r '.error // empty')"
+    fi
   fi
 
   staged_dest_path="${dest_path}.copying.$$"
   rm -rf "$staged_dest_path" 2>/dev/null || true
   mkdir -p "$staged_dest_path"
   if _clean_stage_archive_copy "$source_path" "$staged_dest_path" "$artifact" 2>"$copy_err_file"; then
+    if [[ "$tmp_was_omitted" == 'true' && "$artifact" == 'run' && ! -f "$staged_dest_path/tmp.omitted.txt" ]]; then
+      printf 'g8ldfish clean omitted disposable run tmp artifacts from this archive.\n' > "$staged_dest_path/tmp.omitted.txt"
+    fi
     omitted_tmp_json="$(_clean_omit_archive_tmp_json "$source_path" "$dest_path" "$artifact")"
     omitted_tmp_path="$(printf '%s\n' "$omitted_tmp_json" | jq -r '.path // empty')"
+    if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.omitted // false')" == 'true' && "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" == 'true' ]]; then
+      tmp_was_omitted='true'
+    fi
     if [[ "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.ok')" != 'true' ]]; then
-      if _clean_remove_archive_source_except_tmp "$source_path" "$remove_err_file"; then
-        if mv "$staged_dest_path" "$dest_path" 2>"$err_file"; then
+      if mv "$staged_dest_path" "$dest_path" 2>"$err_file"; then
+        if _clean_remove_archive_source_except_tmp "$source_path" "$remove_err_file"; then
           rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
           jq -n \
             --arg artifact "$artifact" \
@@ -645,50 +710,18 @@ _clean_archive_path_json() {
             '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"copied_retained_tmp", move_error:$move_error, runtime_cleanup_count:$cleanup_count, retained_tmp_path:$retained_tmp_path, warning:("Archived non-temp run artifacts but retained disposable run tmp because it could not be moved. " + $omitted_tmp_error)}'
           return 0
         fi
-        finalize_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+        remove_error="$(tr '\r\n' ' ' < "$remove_err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
         rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
         jq -n \
           --arg artifact "$artifact" \
           --arg source "$source_path" \
           --arg dest "$dest_path" \
-          --arg staged_dest "$staged_dest_path" \
           --arg move_error "$move_error" \
-          --arg finalize_error "$finalize_error" \
+          --arg remove_error "$remove_error" \
           --arg retained_tmp_path "$source_path/tmp" \
           --arg omitted_tmp_error "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.error // empty')" \
           --argjson cleanup_count "$cleanup_count" \
-          '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"retained_tmp_finalize_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, retained_tmp_path:$retained_tmp_path, error:("Archived source kept only disposable tmp, but staged copy could not be finalized. " + $finalize_error + " Tmp move failure: " + $omitted_tmp_error)}'
-        return 0
-      fi
-      remove_error="$(tr '\r\n' ' ' < "$remove_err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
-      rm -rf "$staged_dest_path" 2>"$err_file" || true
-      staging_cleanup_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
-      rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
-      jq -n \
-        --arg artifact "$artifact" \
-        --arg source "$source_path" \
-        --arg dest "$dest_path" \
-        --arg staged_dest "$staged_dest_path" \
-        --arg move_error "$move_error" \
-        --arg remove_error "$remove_error" \
-        --arg omitted_tmp_path "$omitted_tmp_path" \
-        --arg omitted_tmp_error "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.error // empty')" \
-        --arg staging_cleanup_error "$staging_cleanup_error" \
-        --argjson cleanup_count "$cleanup_count" \
-        '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"tmp_omit_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:$omitted_tmp_path, error:("Could not move run tmp artifacts or remove non-temp source entries after staging an archive copy. Tmp move failure: " + $omitted_tmp_error + " Source cleanup: " + $remove_error + (if $staging_cleanup_error == "" then "" else " Staging cleanup: " + $staging_cleanup_error end))}'
-      return 0
-    fi
-    if _clean_remove_archive_source "$source_path" "$remove_err_file"; then
-      if mv "$staged_dest_path" "$dest_path" 2>"$err_file"; then
-        rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
-        jq -n \
-          --arg artifact "$artifact" \
-          --arg source "$source_path" \
-          --arg dest "$dest_path" \
-          --arg move_error "$move_error" \
-          --arg omitted_tmp_path "$omitted_tmp_path" \
-          --argjson cleanup_count "$cleanup_count" \
-          '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"copied_removed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end)}'
+          '{ok:false, artifact:$artifact, source:$source, dest:$dest, action:"source_remove_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, retained_tmp_path:$retained_tmp_path, error:("Archive copy was published, but source cleanup failed after tmp could not be removed. Tmp move failure: " + $omitted_tmp_error + " Source cleanup: " + $remove_error)}'
         return 0
       fi
       finalize_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
@@ -701,13 +734,38 @@ _clean_archive_path_json() {
         --arg move_error "$move_error" \
         --arg finalize_error "$finalize_error" \
         --arg omitted_tmp_path "$omitted_tmp_path" \
+        --arg omitted_tmp_error "$(printf '%s\n' "$omitted_tmp_json" | jq -r '.error // empty')" \
         --argjson cleanup_count "$cleanup_count" \
-        '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"copy_finalize_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end), error:("Archived source was removed, but staged copy could not be finalized. " + $finalize_error)}'
+        '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"retained_tmp_finalize_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:$omitted_tmp_path, error:("Could not finalize staged archive copy after run tmp could not be removed. Tmp move failure: " + $omitted_tmp_error + " Finalize: " + $finalize_error)}'
       return 0
     fi
-    remove_error="$(tr '\r\n' ' ' < "$remove_err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
-    rm -rf "$staged_dest_path" 2>"$err_file" || true
-    staging_cleanup_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+    if mv "$staged_dest_path" "$dest_path" 2>"$err_file"; then
+      if _clean_remove_archive_source "$source_path" "$remove_err_file"; then
+        rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
+        jq -n \
+          --arg artifact "$artifact" \
+          --arg source "$source_path" \
+          --arg dest "$dest_path" \
+          --arg move_error "$move_error" \
+          --arg omitted_tmp_path "$omitted_tmp_path" \
+          --argjson cleanup_count "$cleanup_count" \
+          '{ok:true, artifact:$artifact, source:$source, dest:$dest, action:"copied_removed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end)}'
+        return 0
+      fi
+      remove_error="$(tr '\r\n' ' ' < "$remove_err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+      rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
+      jq -n \
+        --arg artifact "$artifact" \
+        --arg source "$source_path" \
+        --arg dest "$dest_path" \
+        --arg move_error "$move_error" \
+        --arg remove_error "$remove_error" \
+        --arg omitted_tmp_path "$omitted_tmp_path" \
+        --argjson cleanup_count "$cleanup_count" \
+        '{ok:false, artifact:$artifact, source:$source, dest:$dest, action:"source_remove_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end), error:("Archive copy was published, but source cleanup failed. " + $remove_error)}'
+      return 0
+    fi
+    finalize_error="$(tr '\r\n' ' ' < "$err_file" | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
     rm -f "$err_file" "$copy_err_file" "$remove_err_file" 2>/dev/null || true
     jq -n \
       --arg artifact "$artifact" \
@@ -715,11 +773,10 @@ _clean_archive_path_json() {
       --arg dest "$dest_path" \
       --arg staged_dest "$staged_dest_path" \
       --arg move_error "$move_error" \
-      --arg remove_error "$remove_error" \
-      --arg staging_cleanup_error "$staging_cleanup_error" \
+      --arg finalize_error "$finalize_error" \
       --arg omitted_tmp_path "$omitted_tmp_path" \
       --argjson cleanup_count "$cleanup_count" \
-      '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"source_remove_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end), error:("Could not remove original path after staging an archive copy. The staged copy was not published as a completed archive. " + $remove_error + (if $staging_cleanup_error == "" then "" else " Staging cleanup: " + $staging_cleanup_error end))}'
+      '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"copy_finalize_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, omitted_tmp_path:(if $omitted_tmp_path == "" then null else $omitted_tmp_path end), error:("Could not finalize staged archive copy. " + $finalize_error)}'
     return 0
   fi
 
@@ -813,7 +870,7 @@ _clean_delete_reset_branches_json() {
 
 # ── Prep Orchestration ────────────────────────────────────────────────────────
 _clean_prepare_runs_json() {
-  local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}"
+  local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}" archive_runs="${9:-true}"
   local recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
@@ -899,12 +956,17 @@ _clean_prepare_runs_json() {
     '$registered + $unregistered')"
   total_stopped_processes_count=$((registered_processes_count + unregistered_processes_count))
 
-  archived_runs_json="$(_clean_archive_run_artifacts "$run_ids_json")"
-  archive_failure_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == false)] | length')"
-  if [[ "$archive_failure_count" -gt 0 ]]; then
-    _error "$(_clean_archive_failure_message "$archived_runs_json")"
+  if [[ "$archive_runs" == 'true' ]]; then
+    archived_runs_json="$(_clean_archive_run_artifacts "$run_ids_json")"
+    archive_failure_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == false)] | length')"
+    if [[ "$archive_failure_count" -gt 0 ]]; then
+      _error "$(_clean_archive_failure_message "$archived_runs_json")"
+    fi
+    archived_run_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == true)] | length')"
+  else
+    archived_runs_json='[]'
+    archived_run_count=0
   fi
-  archived_run_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == true)] | length')"
   _run_logf 'Archived %s run artifact set(s).' "$archived_run_count"
 
   if [[ "$delete_branches" == 'true' ]]; then
@@ -962,5 +1024,7 @@ _clean_prepare_all_runs_json() {
 
 _clean_prepare_retry_runs_json() {
   local run_ids_json="$1" ticket_ids_json="$2" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-false}" label="${6:-retry}"
-  _clean_prepare_runs_json "$run_ids_json" "$ticket_ids_json" "$backlog_mode" "$scale_enabled" "$delete_branches" "$label" false false
+  local archive_runs='false'
+  [[ "$delete_branches" == 'true' ]] && archive_runs='true'
+  _clean_prepare_runs_json "$run_ids_json" "$ticket_ids_json" "$backlog_mode" "$scale_enabled" "$delete_branches" "$label" false false "$archive_runs"
 }

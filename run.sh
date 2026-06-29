@@ -29,12 +29,15 @@ tickets_csv=''
 max_parallel=''
 quality_profile_override=''
 dangerous_mode='false'
+internal_retry_launch='false'
 stale_process_records_json='[]'
 stale_command_locks_json='[]'
 stale_process_records_count=0
 stale_command_locks_count=0
 check_next_steps_json='[]'
 stale_recovered_attempts_json='[]'
+abandoned_scratch_json='[]'
+abandoned_scratch_count=0
 
 normalize_run_selector() {
   local selector="$1"
@@ -72,6 +75,9 @@ while [[ $# -gt 0 ]]; do
     --dangerous)
       dangerous_mode='true'
       shift ;;
+    --g8ldfish-internal-retry-launch)
+      internal_retry_launch='true'
+      shift ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
       export ORCHESTRATOR_JSON
@@ -93,6 +99,9 @@ while [[ $# -gt 0 ]]; do
       shift ;;
   esac
 done
+
+G8LDFISH_INTERNAL_RETRY_LAUNCH="$internal_retry_launch"
+export G8LDFISH_INTERNAL_RETRY_LAUNCH
 
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
@@ -137,12 +146,19 @@ fi
 RUN_REQUESTED="$run_requested"
 export RUN_REQUESTED
 _validate_selected_ticket_dependencies "$initial_tickets_json" "$tickets_csv"
+_clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
+if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' ]]; then
+  abandoned_scratch_json="$(_clean_abandon_run_scratch_json "$(_clean_all_run_ids_json)")"
+  abandoned_scratch_count="$(printf '%s\n' "$abandoned_scratch_json" | jq 'length')"
+  if [[ "$abandoned_scratch_count" -gt 0 ]]; then
+    _run_logf 'Fresh run removed scratch from %s previous run(s).' "$abandoned_scratch_count"
+  fi
+fi
 _create_run "$run_requested" "$initial_tickets_json"
 max_parallel="${max_parallel:-1}"
 if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
-_clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
 _run_logf 'Starting orchestration (parallel=%s, quality=%s, selected=%s).' "$max_parallel" "$QUALITY_PROFILE" "${tickets_csv:-all ready tickets}"
 _run_orchestration "$tickets_csv" "$max_parallel"
 if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then
@@ -172,6 +188,9 @@ else
     }' <<< "$SUMMARY_JSON")"
 fi
 printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
+if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status // empty')" == 'completed' ]]; then
+  _clean_abandon_run_scratch_json "$(jq -nc --arg id "$RUN_ID" '[$id]')" > /dev/null
+fi
 _run_logf 'Finished orchestration with status %s.' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status')"
 
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then

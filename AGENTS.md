@@ -52,7 +52,7 @@ Operator command groups:
 | Setup/context | `init`, `scan`, `spec` | Project path, adapter config, and optional source files/folders | `.g8ldfish/` runtime state plus current-state and target-state context |
 | Happy path | `run` | Ready tickets from the selected adapter | Integrated worker commits, run summary, PR-ready branch when all gates pass |
 | Diagnose/stop | `check`, `cancel` | Existing run artifacts or current project runtime state | Human report/next steps, or stopped live g8ldfish processes |
-| Retry/reset | `retry`, `clean` | Failed/blocked/stale run state and explicit dangerous approval when required | Archived failed-run evidence, prepared tickets, and optional fresh run launch |
+| Retry/reset | `retry`, `clean` | Failed/blocked/stale run state and explicit dangerous approval when required | Preserved or archived run evidence, prepared tickets, and optional fresh run launch |
 | Tool install | `install`, `update`, `uninstall` | Local install target or existing checkout | Local command wrappers and updated/removed tool files |
 
 Install behavior:
@@ -73,17 +73,24 @@ Run lifecycle defaults:
 - `QUALITY_PROFILE` defaults to `balanced`; `fast` skips the post-worker quality review, `balanced` reviews higher-risk non-Research successes before integration, and `strict` reviews every non-Research success before integration.
 - A run is finalized only after the backlog is complete.
 - The integration branch is configured by `G8LDFISH_BRANCH`, defaults to `g8ldfish`, and is the durable PR source branch for integrated ticket commits.
-- `g8ldfish retry` prepares stale failed, blocked, in-progress, or approval-pending tickets, moves failed Backlog tickets back to Ready, archives the selected run/worktree artifacts under `failed-runs/`, removes unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and then launches a fresh `g8ldfish run` by default.
+- Successful runs remove their own run-scoped `tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written.
+- Failed, blocked, and incomplete runs preserve `tmp/` and worktrees for `check` and normal `retry`.
+- A fresh `g8ldfish run` without a run id removes scratch from previous runs before creating the next run; small evidence such as summaries, logs, results, notes, prompts, and check reports remains in place.
+- `g8ldfish retry` prepares stale failed, blocked, in-progress, or approval-pending tickets, moves failed Backlog tickets back to Ready, preserves selected run scratch for diagnosis, and then launches a fresh `g8ldfish run` by default.
+- Normal `retry` launches the next fresh run id; it does not keep mutating the selected source run id.
 - `g8ldfish retry <id>` selects a run id; ticket targeting requires `g8ldfish retry --tickets <ticket-ids>`.
 - `g8ldfish retry --leave` leaves Backlog tickets alone.
 - `g8ldfish retry --backlog` moves every current Backlog ticket back to Ready.
-- `g8ldfish retry --reset --dangerous` stops registered live worker/adapter process trees for the runs it will archive, archives all run folders/worktrees, removes unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and launches the next fresh run after the highest active or archived run id.
+- `g8ldfish retry --reset --dangerous` stops registered live worker/adapter process trees for the runs it will reset, archives non-temp run evidence, removes run tmp/worktrees and unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and launches the next fresh run after the highest active or archived run id.
 - `g8ldfish retry --scale` bumps timeout-failed retry tickets by one size tier and fails before mutation when a selected timeout-failed ticket is already `XL`.
-- `g8ldfish clean --dangerous` stops registered live worker/adapter process trees, archives all active run folders/worktrees, removes unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and exits without launching workers.
+- `g8ldfish clean --dangerous` stops registered live worker/adapter process trees, archives non-temp run evidence, removes run tmp/worktrees and unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and exits without launching workers.
 - `g8ldfish clean --backlog --scale --dangerous` prepares a fresh run by moving all current Backlog tickets to Ready and bumping timeout-failed tickets by one size tier before the next explicit `g8ldfish run`.
-- Clean owns shared prep behavior: stale completed-attempt recovery, broken run-state repair, safe startup cleanup, registered process cleanup, run/worktree archiving, branch cleanup, failure/approval reset, backlog-to-ready movement, and timeout size scaling. Retry selects a retry scope, delegates prep to clean helpers, then launches `run`.
+- Clean owns shared prep behavior: stale completed-attempt recovery, broken run-state repair, safe startup cleanup, registered process cleanup, non-temp run evidence archiving, scratch/worktree removal, branch cleanup, failure/approval reset, backlog-to-ready movement, and timeout size scaling. Retry selects a retry scope, delegates prep to clean helpers, then launches `run`.
+- Use `check` before `clean` or reset when failed-run tmp/worktrees may explain the failure; cleanup paths intentionally remove that diagnostic scratch.
+- Use `cancel` only to stop live processes. It does not archive runs, reset queues, or remove scratch.
+- `--dangerous` is per invocation and has command-specific effects: `run` and worker-launching retry paths pass dangerous/full-access policy to the coding-agent adapter, while `clean` and `retry --reset` use it as the non-interactive approval for destructive cleanup. It does not persist as config, and cleanup must remain scoped to g8ldfish-owned runtime paths, g8ldfish-owned worktrees, and temporary worker branches protected by the normal branch safety checks.
 - Before run, retry, or clean treats a stale registered worker as failed, g8ldfish checks existing success results and complete worker completion reports. Already-integrated success results can repair run state and adapter status. Pre-integration success results are never promoted to Done by result shape alone; they must recover through a complete completion report, worker commit integration, and successful integration verification.
-- If clean cannot move disposable `run/tmp` while archiving a failed run, it may keep only that `tmp` directory in place after preserving non-temp evidence in `failed-runs/`; non-temp run residue still makes archive cleanup fail.
+- If clean cannot remove disposable `run/tmp` while archiving a failed run, it may keep only that `tmp` directory in place after preserving non-temp evidence in `failed-runs/`; non-temp run residue still makes archive cleanup fail.
 - In-run retries after `agent_timed_out` keep the ticket size but add `WORKER_TIMEOUT_FAIL_BUFFER` seconds for each prior `agent_timed_out` failure in the current run. This does not affect `VERIFY_CMD_TIMEOUT`, `SYNTHESIS_TIMEOUT`, `ADAPTER_TIMEOUT`, or `WORKER_WRAPUP_TIMEOUT`.
 - `g8ldfish cancel` is project-scoped, bypasses the normal project command lock, stops g8ldfish runtime registry pids, command-lock owner pids, and unregistered runtime processes whose command lines are scoped to the current project’s g8ldfish runtime paths. It does not mutate ticket queues or archive runs.
 

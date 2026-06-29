@@ -3327,6 +3327,8 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   implement)
+    mkdir -p "$ORCHESTRATOR_TEMP_ROOT/cache"
+    printf 'cache\n' > "$ORCHESTRATOR_TEMP_ROOT/cache/temp.txt"
     printf 'done\n' > done.txt
     ;;
 esac
@@ -3335,6 +3337,7 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001/tmp" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/1-finish-feature" ]
   [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish')" ]
@@ -3344,6 +3347,53 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "failed run preserves scratch until the next fresh run removes it" {
+  local failed_tmp_path failed_worktree_path
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"failed scratch","description":"Leave diagnostic scratch behind.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_TICKET_ID:-}" in
+  1)
+    mkdir -p "$ORCHESTRATOR_TEMP_ROOT/debug"
+    printf 'diagnostic temp\n' > "$ORCHESTRATOR_TEMP_ROOT/debug/temp.txt"
+    printf '%s\n' "$ORCHESTRATOR_TEMP_ROOT" > "$ORCHESTRATOR_PROJECT_ROOT/failed-temp-path.txt"
+    printf '%s\n' "$ORCHESTRATOR_WORKTREE" > "$ORCHESTRATOR_PROJECT_ROOT/failed-worktree-path.txt"
+    exit 42
+    ;;
+  2)
+    printf 'done\n' > recovered.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  failed_tmp_path="$(cat "$PROJECT_ROOT/failed-temp-path.txt")"
+  failed_worktree_path="$(cat "$PROJECT_ROOT/failed-worktree-path.txt")"
+  [ -f "$failed_tmp_path/debug/temp.txt" ]
+  [ -d "$failed_worktree_path" ]
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"failed scratch","description":"Already failed.","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"fresh work","description":"Start over with fresh work.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2" ]
+  [ ! -e "$failed_tmp_path" ]
+  [ ! -e "$failed_worktree_path" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
 }
 
 @test "run deletes stale finalized integration branches after each completed run" {
