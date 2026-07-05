@@ -61,6 +61,45 @@ jobs:
 
           exit "$missing"
 
+      - name: Check run.bats shard filters
+        run: |
+          workflow=".github/workflows/test.yml"
+          matrix_commands="$(
+            awk '
+              /^[[:space:]]+command: >/ { in_command = 1; next }
+              in_command && /^[[:space:]]+- name:/ { in_command = 0 }
+              in_command && /^[[:space:]]+steps:/ { in_command = 0 }
+              in_command { print }
+            ' "$workflow"
+          )"
+          mapfile -t filters < <(
+            grep -oE -- "--filter '[^']+'" <<< "$matrix_commands" |
+              sed -E "s/^--filter '//; s/'$//"
+          )
+
+          missing=0
+          while IFS= read -r line; do
+            test_name="${line#*@test \"}"
+            test_name="${test_name%\" \{}"
+            matches=0
+
+            for filter in "${filters[@]}"; do
+              if [[ "$test_name" =~ $filter ]]; then
+                matches=$((matches + 1))
+              fi
+            done
+
+            if [[ "$matches" -eq 0 ]]; then
+              echo "[ERROR] run.bats test does not match a workflow shard filter: $test_name"
+              missing=1
+            elif [[ "$matches" -gt 1 ]]; then
+              echo "[ERROR] run.bats test matches more than one workflow shard filter: $test_name"
+              missing=1
+            fi
+          done < <(grep '^@test "' tests/unit/run.bats)
+
+          exit "$missing"
+
       - name: Syntax check
         run: |
           while IFS= read -r file; do
@@ -129,14 +168,14 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(_ensure|run retry policy|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
+              --filter '^(_ensure|run retry policy|run does not leave zero-byte|quality review|run records skipped quality|run blocks missing required runtime|balanced quality|blocked quality|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
               tests/unit/run.bats
           - group: run-lifecycle
             label: Run lifecycle
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run fails fast when CODING_AGENT)'
+              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run tickets|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run routes coding-agent|run routes run-level|run routes independent|run fails fast when CODING_AGENT)'
               tests/unit/run.bats
           - group: run-timeouts
             label: Run timeouts
@@ -157,7 +196,7 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run deletes)'
+              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run deletes|failed run preserves scratch)'
               tests/unit/run.bats
     timeout-minutes: ${{ matrix.timeout_minutes }}
 
