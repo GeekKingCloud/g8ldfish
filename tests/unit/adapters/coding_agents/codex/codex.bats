@@ -22,10 +22,10 @@ teardown() {
 }
 
 @test "codex coding-agent adapter passes dangerous policy flag and prompt stdin" {
-  cat > "$BIN_DIR/codex" <<'SCRIPT'
+cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" > "$CODEX_ARGS_LOG"
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
 cat > "$CODEX_STDIN_LOG"
 SCRIPT
   chmod +x "$BIN_DIR/codex"
@@ -38,17 +38,17 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
-  grep -q -- '--ignore-rules' "$TEST_ROOT/args.log"
-  grep -q -- '--json' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--ignore-rules' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--json' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
 @test "codex coding-agent adapter gives adapter operations bypass policy" {
-  cat > "$BIN_DIR/codex" <<'SCRIPT'
+cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" > "$CODEX_ARGS_LOG"
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
 cat > "$CODEX_STDIN_LOG"
 SCRIPT
   chmod +x "$BIN_DIR/codex"
@@ -61,16 +61,16 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
-  grep -q -- '--ignore-rules' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--ignore-rules' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
 @test "codex coding-agent adapter passes model only on fresh launch" {
-  cat > "$BIN_DIR/codex" <<'SCRIPT'
+cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" > "$CODEX_ARGS_LOG"
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
 cat > "$CODEX_STDIN_LOG"
 SCRIPT
   chmod +x "$BIN_DIR/codex"
@@ -83,16 +83,17 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- '--model g8ldfish-test-model' "$TEST_ROOT/args.log"
-  ! grep -q -- 'resume' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--model' "$TEST_ROOT/args.log"
+  grep -Fxq 'g8ldfish-test-model' "$TEST_ROOT/args.log"
+  ! grep -Fxq -- 'resume' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
 @test "codex coding-agent adapter does not override model on resume" {
-  cat > "$BIN_DIR/codex" <<'SCRIPT'
+cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" > "$CODEX_ARGS_LOG"
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
 cat > "$CODEX_STDIN_LOG"
 SCRIPT
   chmod +x "$BIN_DIR/codex"
@@ -106,8 +107,10 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash -c 'printf "wrap-up prompt" | bash "$1"' _ "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -q -- 'resume 123e4567-e89b-12d3-a456-426614174000' "$TEST_ROOT/args.log"
-  ! grep -q -- '--model g8ldfish-test-model' "$TEST_ROOT/args.log"
+  grep -Fxq -- 'resume' "$TEST_ROOT/args.log"
+  grep -Fxq '123e4567-e89b-12d3-a456-426614174000' "$TEST_ROOT/args.log"
+  ! grep -Fxq -- '--model' "$TEST_ROOT/args.log"
+  ! grep -Fxq 'g8ldfish-test-model' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "wrap-up prompt" ]
 }
 
