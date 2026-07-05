@@ -14,7 +14,7 @@ setup_dispatch_stub_repo() {
   local stub_repo="$TEST_ROOT/dispatch-stub"
   mkdir -p "$stub_repo/funcs"
   cp "$ORCHESTRATOR_REPO/g8ldfish.sh" "$stub_repo/g8ldfish.sh"
-  printf '0.9.0\n' > "$stub_repo/VERSION"
+  cp "$ORCHESTRATOR_REPO/VERSION" "$stub_repo/VERSION"
   cat > "$stub_repo/funcs/helpers.sh" <<'SCRIPT'
 _stdin_is_tty() { return 1; }
 _terminal_safe_line() { printf '%s' "$1"; }
@@ -185,19 +185,25 @@ SCRIPT
 }
 
 @test "dispatcher prints the g8ldfish version" {
+  local expected_version
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
+
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 0.9.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "dispatcher accepts --version and -v" {
+  local expected_version
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
+
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" --version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 0.9.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" -v
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 0.9.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "dispatcher rejects unknown commands with a stable error" {
