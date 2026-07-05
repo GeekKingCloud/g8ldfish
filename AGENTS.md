@@ -34,6 +34,7 @@ This file is for coding agents working on g8ldfish itself.
 - `g8ldfish spec [--from PATH|--form PATH] [--json|-j] [--quiet|-q] [project-path]`
 - `g8ldfish run [ID|latest] [--parallel N] [--tickets ids] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
 - `g8ldfish retry [ID|latest] [--tickets ids] [--backlog] [--leave] [--reset] [--scale] [--parallel N] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
+- `g8ldfish continue` is an alias for `g8ldfish retry`.
 - `g8ldfish clean [--backlog] [--scale] [--dangerous] [--json|-j] [--quiet|-q]`
 - `g8ldfish check [ID|latest] [--ticket ID] [--fix] [--json|-j] [--quiet|-q]`
 - `g8ldfish cancel [--json|-j] [--quiet|-q]`
@@ -170,7 +171,7 @@ Optional JSON keys:
 
 Emit markers at task start, step changes, blockers, before verification, before exit, and during timeout wrap-up.
 
-g8ldfish streams those markers back to the human operator as progress logs while preserving the full worker output in the run log file. Core orchestration should also log major lifecycle movement unless `--quiet` is set: queue load, stale-ticket recovery, batch start/finish, ticket assignment, worker start/finish, verification, integration, retry, blocked/approval states, and final summary. In `--json` mode, machine-readable JSON stays on stdout and human progress logs go to stderr.
+g8ldfish streams those markers back to the human operator as progress logs while preserving the full worker output in the run log file. Core orchestration should also log major lifecycle movement unless `--quiet` is set: queue load, stale-ticket recovery, batch start/finish, ticket selection, worker start/finish, verification, integration, retry, blocked/approval states, and final summary. Gate high-volume coordinator details behind `VERBOSE_OUTPUT=true` instead of printing them during normal runs. In `--json` mode, machine-readable JSON stays on stdout and human progress logs go to stderr.
 
 ## Completion report
 

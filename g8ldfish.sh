@@ -15,7 +15,7 @@
 #   scan       | snoop      | probe      — Create or distill worker-facing project context
 #   spec       | case       | eval       — Import the future-state spec pointer
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
-#   retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets
+#   retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets
 #   clean      | scavenge   | sweep      — Prepare a fresh run without launching workers
 #   check      | peek       | ping       — Report run status, issues, and next steps
 #   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
@@ -57,7 +57,7 @@ show_help() {
   printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
   printf '  spec       | case       | eval       — Import the future-state spec pointer\n'
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
-  printf '  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets\n'
+  printf '  retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets\n'
   printf '  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers\n'
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
@@ -116,7 +116,7 @@ show_menu() {
     2|scan|snoop|probe)             CMD="scan"       ;;
     3|spec|case|eval)               CMD="spec"       ;;
     4|run|swim|execute)             CMD="run"        ;;
-    5|retry|loop|stim)              CMD="retry"      ;;
+    5|retry|continue|loop|stim)     CMD="retry"      ;;
     6|clean|scavenge|sweep)         CMD="clean"      ;;
     7|check|peek|ping)              CMD="check"      ;;
     8|cancel|forget|terminate)      CMD="cancel"     ;;
@@ -172,7 +172,7 @@ case "$CMD" in
   scan|snoop|probe)            CMD="scan"       ;;
   spec|case|eval)              CMD="spec"       ;;
   run|swim|execute)            CMD="run"        ;;
-  retry|loop|stim)             CMD="retry"      ;;
+  retry|continue|loop|stim)    CMD="retry"      ;;
   clean|scavenge|sweep)        CMD="clean"      ;;
   check|peek|ping)             CMD="check"      ;;
   cancel|forget|terminate)     CMD="cancel"     ;;

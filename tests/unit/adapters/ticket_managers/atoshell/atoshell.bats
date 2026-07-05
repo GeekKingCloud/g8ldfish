@@ -118,6 +118,12 @@ clean_output() {
   [ "$status" -eq 0 ]
   run grep -F 'atoshell list done --json' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F 'Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries`' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Run those reads one after another and stop at the first failure.' "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'atoshell list --status <status> --json' "$guide"
   [ "$status" -eq 0 ]
   run grep -F 'atoshell show <id> --json' "$guide"
@@ -139,6 +145,10 @@ clean_output() {
   [ "$status" -eq 0 ]
   run grep -F 'Do not parse those JSON files as a fallback path.' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F 'Do not request elevated, unsandboxed, or out-of-band command execution as a fallback. A CLI failure is an adapter failure.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not search arbitrary project folders for a launcher. Use only normal PATH resolution or `request.environment.path_entries`.' "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'Direct canonical file reads are allowed' "$guide"
   [ "$status" -ne 0 ]
   run grep -F 'Direct canonical file writes are forbidden' "$guide"
@@ -156,7 +166,11 @@ clean_output() {
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"## Adapter Guide"* ]]
+  [[ "$output" == *"Treat this prompt, the operation request, and the embedded selected adapter guide as the complete instruction set for this adapter operation."* ]]
+  [[ "$output" == *"Do not read memory files, AGENTS.md, STYLE.md, README.md, project source files, or unrelated repository files unless the selected adapter guide explicitly requires it for this operation."* ]]
+  [[ "$output" == *"request.environment.path_entries"* ]]
   [[ "$output" == *"Do not directly read \`.atoshell/queue.json\`, \`.atoshell/backlog.json\`, or \`.atoshell/done.json\`."* ]]
+  [[ "$output" == *"Do not ask for elevated, unsandboxed, network, or out-of-band command execution."* ]]
   [[ "$output" == *"atoshell list --json"* ]]
   [[ "$output" == *"atoshell move <id> <status-or-column>"* ]]
   [[ "$output" != *"Direct canonical file reads are allowed"* ]]

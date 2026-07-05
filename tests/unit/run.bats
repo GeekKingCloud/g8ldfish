@@ -108,6 +108,46 @@ JSON
   [ "$(jq -r '.evidence.missing_result_file' "$RUN_DIR/results/7.json")" = "true" ]
 }
 
+@test "run does not leave zero-byte ticket cache when adapter get_ticket dies during queueing" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  case "$operation" in
+    ticket_policy)
+      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"complete_statuses":["Done"],"integrated_success_status":"Done","ready_status":"Ready","backlog_status":"Backlog","in_progress_status":"In Progress","worker_notes":"test","env":{}}
+JSON
+      ;;
+    list_tickets)
+      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[{"id":1,"title":"unstable adapter read","description":"one","status":"Ready","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[]}]}
+JSON
+      ;;
+    get_ticket)
+      exit 42
+      ;;
+    *)
+      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"summary":"ok"}
+JSON
+      ;;
+  esac
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No partial ticket cache was saved"* ]]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json" ]
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tickets"
+  run find "$ORCHESTRATOR_ROOT/runs/001/tickets" -type f -size 0 -print
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+}
+
 @test "run retry policy preserves verify-only candidates until verification fails" {
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   RUN_ID=001

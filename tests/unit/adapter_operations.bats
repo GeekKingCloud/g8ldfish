@@ -210,6 +210,66 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq -r '.ok')" = "true" ]
 }
 
+@test "successful adapter operation logs are verbose-only" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_run_operation_raw list_tickets "{}"
+    '
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Adapter operation: list_tickets successful."* ]]
+
+  tmp_config="${CONFIG_FILE}.tmp"
+  awk '
+    BEGIN { replaced = 0 }
+    /^VERBOSE_OUTPUT=/ {
+      print "VERBOSE_OUTPUT=true"
+      replaced = 1
+      next
+    }
+    { print }
+    END {
+      if (!replaced) {
+        print "VERBOSE_OUTPUT=true"
+      }
+    }
+  ' "$CONFIG_FILE" > "$tmp_config"
+  mv "$tmp_config" "$CONFIG_FILE"
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_run_operation_raw list_tickets "{}"
+    '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Adapter operation: list_tickets successful."* ]]
+}
+
 @test "_adapter operation failure counters round-trip through increment and clear" {
   run_adapter_operation_helper '
     _adapter_operation_set_ticket_failures "12" 2 > /dev/null
@@ -225,7 +285,53 @@ SCRIPT
   [[ "$output" == *"after=0"* ]]
 }
 
+@test "_adapter_operation_write_ticket_file preserves existing cache when adapter read fails" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  case "$operation" in
+    get_ticket)
+      exit 42
+      ;;
+    *)
+      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
+      ;;
+  esac
+fi
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      RUN_ID=001
+      RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+      export RUN_ID RUN_DIR
+      mkdir -p "$RUN_DIR/tickets"
+      printf "{\"id\":\"12\",\"title\":\"old cache\"}\n" > "$RUN_DIR/tickets/12.json"
+      _adapter_operation_write_ticket_file "12" "$RUN_DIR/tickets/12.json"
+    '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No partial ticket cache was saved"* ]]
+  [ -s "$ORCHESTRATOR_ROOT/runs/001/tickets/12.json" ]
+  [ "$(jq -r '.title' "$ORCHESTRATOR_ROOT/runs/001/tickets/12.json")" = "old cache" ]
+  run find "$ORCHESTRATOR_ROOT/runs/001/tickets" -name '*.tmp.*' -print
+  [ "$status" -eq 0 ]
+  [ "$output" = "" ]
+}
+
 @test "_adapter_operation_write_operation_request_file records the adapter operation contract" {
+  mkdir -p "$TEST_ROOT/path tool"
+  PATH="$TEST_ROOT/path tool:$PATH"
   run_adapter_operation_helper '
     request_file="$TEST_ROOT/request.json"
     output_file="$TEST_ROOT/output.json"
@@ -239,6 +345,8 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq -r '.adapter')" = "stub" ]
   [ "$(normalize_logged_path "$(printf "%s\n" "$output" | jq -r '.project_root')")" = "$expected_project_root" ]
   [ "$(printf "%s\n" "$output" | jq -r '.payload.scope')" = "ready" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.environment.path_entries | type')" = "array" ]
+  printf '%s\n' "$output" | jq -e --arg entry "$(normalize_logged_path "$TEST_ROOT/path tool")" '.environment.path_entries | index($entry) != null' > /dev/null
 }
 
 @test "_adapter_operation_write_operation_prompt_file renders the adapter operation prompt contract" {
@@ -281,6 +389,18 @@ EOF
   [[ "$output" == *"STUB_TEAM_ID=<redacted>"* ]]
   [[ "$output" != *"secret-token"* ]]
   [[ "$output" != *"team-123"* ]]
+}
+
+@test "_adapter_operation_require_success_response explains missing adapter cli setup" {
+  run_adapter_operation_helper '
+    error="Exception calling \"Start\" with \"0\" argument(s): \"An error occurred trying to start process '\''atoshell'\'' with working directory '\''/project'\''. The system cannot find the file specified.\""
+    response="$(jq -nc --arg error "$error" "{ok:false,error:\$error}")"
+    _adapter_operation_require_success_response "$response" "get_ticket"
+  '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not start a required ticket-manager CLI command"* ]]
+  [[ "$output" == *"Ensure the adapter CLI is installed and available on PATH"* ]]
+  [[ "$output" == *"Original error:"* ]]
 }
 
 @test "_adapter operation mutation payload keeps concrete actor and omits generic agent sentinel" {

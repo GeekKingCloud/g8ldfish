@@ -103,11 +103,14 @@ EOF
   [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_DEFAULT="* ]]
   [[ "$output" == *"ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT="* ]]
   [[ "$output" == *'TIMEZONE="UTC"'* ]]
+  [[ "$output" == *"VERBOSE_OUTPUT=false"* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
+  [[ "$output" != *"#!/usr/bin/env bash"* ]]
+  [[ "$output" != *"Project config default values"* ]]
 }
 
 @test "_ensure_config migrates legacy CODING_AGENT to CODING_AGENT_DEFAULT" {
@@ -533,6 +536,7 @@ EOF
   [[ "$output" == *"BASE_BRANCH=dev"* ]]
   [[ "$output" == *"G8LDFISH_BRANCH=g8ldfish"* ]]
   [[ "$output" == *'TIMEZONE="UTC"'* ]]
+  [[ "$output" == *"VERBOSE_OUTPUT=false"* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
@@ -597,11 +601,12 @@ WORKER_TIMEOUT_FAIL_BUFFER=11
 VERIFY_CMD_TIMEOUT=8
 ADAPTER_TIMEOUT=9
 SYNTHESIS_TIMEOUT=10
+VERBOSE_OUTPUT=true
 EOF
 
   run_config_helper '
     _load_config
-    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT"
+    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"wrap=7"* ]]
@@ -611,6 +616,7 @@ EOF
   [[ "$output" == *"verify_cmd=8"* ]]
   [[ "$output" == *"adapter=9"* ]]
   [[ "$output" == *"synthesis=10"* ]]
+  [[ "$output" == *"verbose=true"* ]]
 }
 
 @test "_load_config rejects unsafe shell syntax in known config keys without executing it" {

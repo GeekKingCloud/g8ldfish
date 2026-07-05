@@ -1030,6 +1030,11 @@ G8LDFISH_BRANCH=$(_config_default_value G8LDFISH_BRANCH)
 # Use UTC, MEXICO, or an IANA name such as America/Mexico_City.
 TIMEZONE=$(_config_default_value TIMEZONE)
 
+# ── Output ───────────────────────────────────────────────────────────────────
+# false keeps normal runs focused on stage, ticket, warning, error, and summary
+# events. Set true when debugging adapter calls and detailed coordinator flow.
+VERBOSE_OUTPUT=$(_config_default_value VERBOSE_OUTPUT)
+
 # ── Verification ──────────────────────────────────────────────────────────────
 # Runs inside worker worktrees, verifier worktrees, and the integration worktree. Set to true to disable executable verification.
 # Example:
@@ -1188,9 +1193,8 @@ _sync_config_vars() {
   _remove_config_key "$file" 'VERIFY_TIMEOUT' >/dev/null 2>&1 || true
 
   while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
+    [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]] || continue
     key="${line%%=*}"
-    [[ -z "$key" ]] && continue
 
     if ! _config_file_has_key "$file" "$key"; then
       printf '\n# Added by g8ldfish update from funcs/config_vars.sh\n%s\n' "$line" >> "$file"
@@ -1472,6 +1476,7 @@ _load_config() {
   export WORKER_TIMEOUT_FAIL_BUFFER
   export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
   export MAX_FAILURES QUALITY_PROFILE ENABLE_INDEPENDENT_VERIFY
+  export VERBOSE_OUTPUT
   export CODING_AGENT_DEFAULT CODING_AGENT_MODEL_DEFAULT
   export ORCHESTRATOR_CODING_AGENT_DEFAULT ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT
 }

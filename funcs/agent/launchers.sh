@@ -818,6 +818,7 @@ _run_managed_coding_agent_command() {
   local steering_attempted wrap_up_completed timed_out harvest_json session_id rc wrapup_rc
   local harvest_source timeout_summary timeout_blocker timeout_next_step timeout_log_excerpt
   local progress_stream_pid='' progress_stream_stop_file=''
+  local had_errexit=0
 
   events_file="$(_agent_events_file "$agent_id")"
   session_file="$(_agent_session_file "$agent_id")"
@@ -831,10 +832,20 @@ _run_managed_coding_agent_command() {
   _start_progress_log_stream "$log_file" "$label"
   progress_stream_pid="${ORCHESTRATOR_PROGRESS_STREAM_PID:-}"
   progress_stream_stop_file="${ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE:-}"
+  _activity_start "$label is thinking..."
+  _activity_install_traps
 
   command_str="$(_build_managed_coding_agent_command "$resolved_command")"
+  if [[ "$-" == *e* ]]; then
+    had_errexit=1
+    set +e
+  fi
   _run_managed_coding_agent_stream "$command_str" "$events_file" "$log_file" "$session_file" "$soft_timeout_seconds" "$label"
   rc=$?
+  if [[ "$had_errexit" -eq 1 ]]; then
+    set -e
+  fi
+  _activity_restore_traps
 
   if [[ "$rc" -eq 124 ]]; then
     timed_out='true'
@@ -897,6 +908,8 @@ _run_generic_agent_command() {
   _start_progress_log_stream "$log_file" "$label"
   progress_stream_pid="${ORCHESTRATOR_PROGRESS_STREAM_PID:-}"
   progress_stream_stop_file="${ORCHESTRATOR_PROGRESS_STREAM_STOP_FILE:-}"
+  _activity_start "$label is thinking..."
+  _activity_install_traps
 
   _launch_background_command "$resolved_command" "$log_file"
   command_pid="${ORCHESTRATOR_LAUNCHED_PID:-}"
@@ -908,12 +921,14 @@ _run_generic_agent_command() {
     wait "$command_pid"
     rc=$?
     _unregister_launched_process "$command_record_file"
+    _activity_restore_traps
     _stop_progress_log_stream "$progress_stream_pid" "$progress_stream_stop_file"
     _write_timeout_meta_file "$meta_file" false false false false '' '' 'none' '' '' '' ''
     return "$rc"
   fi
 
   timed_out='true'
+  _activity_restore_traps
   _append_timeout_note "$log_file" "$label" "$soft_timeout_seconds" "$wrapup_timeout_seconds"
   _signal_background_command "$command_pid" "$command_mode" TERM
   if _wait_for_background_command "$command_pid" $(( $(date +%s) + wrapup_timeout_seconds )); then

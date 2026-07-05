@@ -87,21 +87,48 @@ _adapter_operation_token() {
   printf '%s-%s-%s\n' "$(_adapter_operation_adapter_name)" "$operation" "$(( $(date +%s) ))-$$"
 }
 
+_adapter_operation_path_entries_json() {
+  local entry converted entries_json='[]'
+  local old_ifs="$IFS"
+  local -a path_entries=()
+
+  IFS=':'
+  read -r -a path_entries <<< "${PATH:-}"
+  IFS="$old_ifs"
+
+  for entry in "${path_entries[@]}"; do
+    [[ -n "$entry" ]] || continue
+    converted="$entry"
+    if command -v cygpath >/dev/null 2>&1; then
+      converted="$(cygpath -m "$entry" 2>/dev/null || printf '%s' "$entry")"
+    fi
+    entries_json="$(jq -nc --argjson entries "$entries_json" --arg entry "$converted" '$entries + [$entry]')"
+  done
+
+  printf '%s\n' "$entries_json"
+}
+
 _adapter_operation_write_operation_request_file() {
   local operation="$1" payload_json="$2" output_file="$3" request_file="$4"
+  local path_entries_json
+  path_entries_json="$(_adapter_operation_path_entries_json)"
   printf '%s\n' "$payload_json" | jq -c \
     --arg operation "$operation" \
     --arg adapter "$(_adapter_operation_adapter_name)" \
     --arg project_root "$PROJECT_ROOT" \
     --arg config_root "$CONFIG_ROOT" \
     --arg output_file "$output_file" \
+    --argjson path_entries "$path_entries_json" \
     '{
       operation: $operation,
       adapter: $adapter,
       project_root: $project_root,
       config_root: $config_root,
       payload: .,
-      output_file: $output_file
+      output_file: $output_file,
+      environment: {
+        path_entries: $path_entries
+      }
     }' > "$request_file"
 }
 
@@ -216,7 +243,7 @@ _adapter_operation_run_operation_raw() {
 
   response_ok="$(jq -r 'if type == "object" and has("ok") and (.ok | type == "boolean") then (.ok | tostring) else "invalid" end' "$output_file" 2>/dev/null || printf 'invalid')"
   if [[ "$rc" -eq 0 && "$response_ok" == 'true' ]]; then
-    _run_logf 'Adapter operation: %s successful.' "$operation"
+    _run_verbose_logf 'Adapter operation: %s successful.' "$operation"
   elif [[ "$response_ok" == 'false' ]]; then
     response_error="$(jq -r '.error // empty' "$output_file" 2>/dev/null || true)"
     if _adapter_operation_is_mutation "$operation"; then
@@ -240,11 +267,20 @@ _adapter_operation_run_operation_raw() {
 # g8ldfish's operation-specific schema before shell acts on it.
 _adapter_operation_require_success_response() {
   local response="$1" operation="$2"
+  local error_message
   if ! printf '%s\n' "$response" | jq -e 'type == "object" and has("ok") and (.ok | type == "boolean")' > /dev/null 2>&1; then
     _error "Adapter operation '$operation' returned invalid JSON."
   fi
   if [[ "$(printf '%s\n' "$response" | jq -r '.ok')" != 'true' ]]; then
-    _error "$(printf '%s\n' "$response" | jq -r '.error // "Adapter operation failed."')"
+    error_message="$(printf '%s\n' "$response" | jq -r '.error // "Adapter operation failed."')"
+    case "$error_message" in
+      *'The system cannot find the file specified.'*|*'No such file or directory'*|*'command not found'*|*'not recognized as '*)
+        _error "Adapter operation '$operation' could not start a required ticket-manager CLI command for adapter '$(_adapter_operation_adapter_name)'. Ensure the adapter CLI is installed and available on PATH before running g8ldfish. Original error: $error_message"
+        ;;
+      *)
+        _error "$error_message"
+        ;;
+    esac
   fi
 }
 
@@ -521,6 +557,28 @@ _adapter_operation_get_ticket() {
     _error "Adapter operation 'get_ticket' produced a ticket id that is unsafe for g8ldfish runtime paths."
   fi
   printf '%s\n' "$response" | jq -c --argjson normalized "$(printf '%s\n' "$normalized_ticket_json" | jq -c '.[0]')" '.ticket + $normalized'
+}
+
+_adapter_operation_write_ticket_file() {
+  local ticket_id="$1" ticket_file="$2"
+  local ticket_dir tmp_file
+
+  ticket_dir="$(dirname "$ticket_file")"
+  mkdir -p "$ticket_dir"
+  tmp_file="${ticket_file}.tmp.$$"
+  rm -f "$tmp_file"
+
+  if ! ( _adapter_operation_get_ticket "$ticket_id" > "$tmp_file" ); then
+    rm -f "$tmp_file"
+    _error "Could not read ticket #$ticket_id from adapter '$(_adapter_operation_adapter_name)'. No partial ticket cache was saved; run 'g8ldfish check latest' for adapter log details."
+  fi
+
+  if [[ ! -s "$tmp_file" ]] || ! jq -e --arg id "$ticket_id" 'type == "object" and (.id | tostring) == $id' "$tmp_file" >/dev/null 2>&1; then
+    rm -f "$tmp_file"
+    _error "Adapter operation 'get_ticket' produced an invalid cache payload for ticket #$ticket_id. No partial ticket cache was saved."
+  fi
+
+  mv "$tmp_file" "$ticket_file"
 }
 
 # ── Stale Ticket Recovery ─────────────────────────────────────────────────────

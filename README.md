@@ -72,7 +72,7 @@ g8ldfish owns execution only:
 - `scan` (`snoop`, `probe`) creates worker-facing project context from the repo or source material
 - `spec` (`case`, `eval`) imports a future-state product/spec pointer into g8ldfish
 - `run` (`swim`, `execute`) orchestrates ready tickets in parallel
-- `retry` (`loop`, `stim`) prepares a failed, blocked, or approval-held ticket for another pass
+- `retry` (`continue`, `loop`, `stim`) prepares a failed, blocked, or approval-held ticket for another pass
 - `clean` (`scavenge`, `sweep`) prepares stale run state for a fresh run without launching workers
 - `check` (`peek`, `ping`) reports run status, ticket errors, evidence paths, and recommended next steps
 - `cancel` (`forget`, `terminate`) stops live g8ldfish work recorded for the current project
@@ -192,7 +192,7 @@ When `--tickets` selects a ticket whose dependencies are neither complete nor in
 Before scheduling the next batch, `g8ldfish run` asks the selected adapter to recover stale `In Progress` tickets when that adapter supports such recovery. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
 
 ### `g8ldfish retry`
-Aliases: `loop`, `stim`
+Aliases: `continue`, `loop`, `stim`
 
 Prepare the latest failed, blocked, in-progress, or approval-pending run for another attempt by moving stale tickets back to `Ready`, preserving selected run evidence and scratch for diagnosis, clearing failure counters and approval holds, and then launching a fresh `g8ldfish run`.
 
@@ -317,6 +317,8 @@ g8ldfish -v
 - `--quiet|-q` is a dispatcher-global flag.
 - `--json|-j` is command-local and only belongs after structured-output commands such as `g8ldfish run --json` or `g8ldfish cancel -j`.
 - Leading `g8ldfish --json run` and `g8ldfish -j run` are not supported.
+- Normal output shows stage movement, ticket selection, warnings, errors, and summaries. Set `VERBOSE_OUTPUT=true` in `.g8ldfish/config.env` when debugging adapter calls, scheduler detail, or coordinator flow.
+- Interactive terminals get lightweight wait indicators while coding-agent tasks are thinking. Colors are auto-detected, disabled for non-TTY output, and never used in JSON stdout.
 
 | Simple       | Fish alias  | Cyberpunk alias |
 |--------------|-------------|-----------------|
@@ -328,7 +330,7 @@ g8ldfish -v
 | `spec`       | `case`      | `eval`          |
 | `run`        | `swim`      | `execute`       |
 | `clean`      | `scavenge`  | `sweep`         |
-| `retry`      | `loop`      | `stim`          |
+| `retry`      | `continue`  | `loop`, `stim`  |
 | `check`      | `peek`      | `ping`          |
 | `cancel`     | `forget`    | `terminate`     |
 | `version`    |             |                 |

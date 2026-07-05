@@ -9,6 +9,8 @@ Use this adapter skill when g8ldfish is executing adapter operations against a l
 - Run Atoshell commands from `request.project_root`.
 - Stay on the same machine and OS as the project. Do not invent bridge helpers or remote hops.
 - Prefer the installed `atoshell` command from `PATH`. Do not use project-local launcher overrides.
+- If the tool environment does not inherit g8ldfish's PATH, resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries` and invoke that PATH-resolved command by absolute path.
+- Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.
 - Write exactly one JSON object to the requested output file.
 
 ## Inputs
@@ -38,6 +40,8 @@ g8ldfish may also provide:
 - Do not create a worktree-local `.atoshell/`.
 - Do not reconstruct g8ldfish-owned ticket files or invent a parallel schema.
 - If the `atoshell` CLI is missing, fails, cannot run from `request.project_root`, or would require an environment bridge, write `{ "ok": false, "error": "..." }`.
+- Do not request elevated, unsandboxed, or out-of-band command execution as a fallback. A CLI failure is an adapter failure.
+- Do not search arbitrary project folders for a launcher. Use only normal PATH resolution or `request.environment.path_entries`.
 
 ## Actor attribution
 
@@ -56,6 +60,7 @@ g8ldfish may also provide:
   - `atoshell list --json`
   - `atoshell list backlog --json`
   - `atoshell list done --json`
+- Run those reads one after another and stop at the first failure.
 - For `payload.status`, use `atoshell list --status <status> --json`.
 - For `payload.scope`, use the matching Atoshell scope command such as `atoshell list backlog --json` or `atoshell list done --json`.
 - Return tickets using the canonical Atoshell schema exactly as the CLI reports it.

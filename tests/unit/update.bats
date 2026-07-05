@@ -175,8 +175,11 @@ EOF
   [ "$status" -eq 0 ]
   grep -q '^CODING_AGENT_DEFAULT=$' "$project/.g8ldfish/config.env"
   grep -q '^TIMEZONE="UTC"$' "$project/.g8ldfish/config.env"
+  grep -q '^VERBOSE_OUTPUT=false$' "$project/.g8ldfish/config.env"
   grep -q '^QUALITY_PROFILE=balanced$' "$project/.g8ldfish/config.env"
   grep -q '^SYNTHESIS_TIMEOUT=300$' "$project/.g8ldfish/config.env"
+  ! grep -q '^#!/usr/bin/env bash$' "$project/.g8ldfish/config.env"
+  ! grep -q '^# Project config default values' "$project/.g8ldfish/config.env"
 }
 
 @test "update migrates legacy CODING_AGENT into CODING_AGENT_DEFAULT" {

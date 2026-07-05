@@ -58,7 +58,7 @@ SCRIPT
   [[ "$output" == *"  scan       | snoop      | probe      — Create or distill worker-facing project context"* ]]
   [[ "$output" == *"  spec       | case       | eval       — Import the future-state spec pointer"* ]]
   [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
-  [[ "$output" == *"  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets"* ]]
+  [[ "$output" == *"  retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets"* ]]
   [[ "$output" == *"  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers"* ]]
   [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
   [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
@@ -90,6 +90,7 @@ case:spec
 eval:spec
 swim:run
 execute:run
+continue:retry
 scavenge:clean
 sweep:clean
 loop:retry

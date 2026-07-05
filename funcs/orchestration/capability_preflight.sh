@@ -20,16 +20,26 @@ _capability_preflight_context_text() {
 
 _capability_preflight_selected_tickets_json() {
   local tickets_json="$1" pending_json="$2"
-  jq -nc --argjson tickets "$tickets_json" --argjson pending "$pending_json" '
-    [ $tickets[]? | (.id | tostring) as $id | select(($pending | index($id)) != null) ]
-  '
+  local tickets_file output rc=0
+
+  tickets_file="$(mktemp)"
+  printf '%s\n' "$tickets_json" > "$tickets_file"
+  output="$(jq -nc --slurpfile tickets "$tickets_file" --argjson pending "$pending_json" '
+    [ $tickets[0][]? | (.id | tostring) as $id | select(($pending | index($id)) != null) ]
+  ')" || rc=$?
+  rm -f "$tickets_file"
+  [[ "$rc" -eq 0 ]] || return "$rc"
+  printf '%s\n' "$output"
 }
 
 _capability_preflight_inferred_requirements_json() {
   local tickets_json="$1" pending_json="$2" context_text="${3:-}" selected_json
+  local selected_file output rc=0
 
   selected_json="$(_capability_preflight_selected_tickets_json "$tickets_json" "$pending_json")"
-  jq -nc --argjson tickets "$selected_json" --arg context "$context_text" '
+  selected_file="$(mktemp)"
+  printf '%s\n' "$selected_json" > "$selected_file"
+  output="$(jq -nc --slurpfile tickets "$selected_file" --arg context "$context_text" '
     def text_for($t):
       [($t.id | tostring), ($t.title // ""), ($t.description // ""), (($t.disciplines // []) | map(tostring) | join(" "))]
       | join("\n");
@@ -59,7 +69,7 @@ _capability_preflight_inferred_requirements_json() {
       req($id; $kind; $required; "ticket"; [($t.id | tostring)]; $evidence; $probe; $target_runtime);
     (
       [
-        $tickets[]? as $t
+        $tickets[0][]? as $t
         | (text_for($t)) as $text
         | (
             if ($text | test("\\b(unreal|unreal engine|ue5|ue4)\\b"; "i")) then
@@ -139,7 +149,10 @@ _capability_preflight_inferred_requirements_json() {
         probe: .[0].probe,
         target_runtime: .[0].target_runtime
       })
-  '
+  ')" || rc=$?
+  rm -f "$selected_file"
+  [[ "$rc" -eq 0 ]] || return "$rc"
+  printf '%s\n' "$output"
 }
 
 _capability_probe_command_any() {
@@ -379,7 +392,7 @@ _capability_preflight_write_blocked_results() {
     [[ -n "$ticket_id" ]] || continue
     ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
     result_file="$RUN_DIR/results/${ticket_id}.json"
-    [[ -f "$ticket_file" ]] || _adapter_operation_get_ticket "$ticket_id" > "$ticket_file"
+    [[ -s "$ticket_file" ]] || _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
     jq -n \
       --arg id "$ticket_id" \
       --arg title "$(jq -r '.title // .id // ""' "$ticket_file")" \

@@ -41,6 +41,7 @@ teardown() {
   grep -q '^BASE_REMOTE=origin$' "$CONFIG_FILE"
   grep -q '^G8LDFISH_BRANCH=g8ldfish$' "$CONFIG_FILE"
   grep -q '^TIMEZONE="UTC"$' "$CONFIG_FILE"
+  grep -q '^VERBOSE_OUTPUT=false$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_MODEL_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^WORKER_TIMEOUT_XS=300$' "$CONFIG_FILE"

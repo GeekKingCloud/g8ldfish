@@ -44,6 +44,28 @@ SCRIPT
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
+@test "codex coding-agent adapter gives adapter operations bypass policy" {
+  cat > "$BIN_DIR/codex" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > "$CODEX_ARGS_LOG"
+cat > "$CODEX_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/codex"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_EXECUTION_PHASE=adapter \
+    CODEX_ARGS_LOG="$TEST_ROOT/args.log" \
+    CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -q -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
+  grep -q -- '--ignore-rules' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
+}
+
 @test "codex coding-agent adapter passes model only on fresh launch" {
   cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash

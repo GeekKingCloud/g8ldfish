@@ -1251,12 +1251,13 @@ _run_orchestration() {
   export INTEGRATION_BRANCH INTEGRATION_DIR
   _run_logf 'Integration worktree ready: %s (%s).' "$INTEGRATION_BRANCH" "$INTEGRATION_DIR"
   _state_init
+  _run_logf 'Preparing %s ticket(s) for scheduling.' "$pending_count"
   while IFS= read -r ticket_id; do
     [[ -n "$ticket_id" ]] || continue
     ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
-    _adapter_operation_get_ticket "$ticket_id" > "$ticket_file"
+    _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
     _state_register_ticket "$ticket_file" 'queued' 'await_ready'
-    _run_logf 'Queued ticket #%s.' "$ticket_id"
+    _run_verbose_logf 'Queued ticket #%s.' "$ticket_id"
   done < <(printf '%s\n' "$pending_json" | jq -r '.[]' | tr -d '\r')
   _write_run_metadata
 
@@ -1321,7 +1322,7 @@ _run_orchestration() {
     # reconciled after the whole batch exits.
     for ticket_id in "${batch_ids[@]}"; do
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
-      _adapter_operation_get_ticket "$ticket_id" > "$ticket_file"
+      _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
       result_file="$RUN_DIR/results/${ticket_id}.json"
       previous_result_file=''
       if [[ -f "$result_file" ]]; then
@@ -1337,7 +1338,7 @@ _run_orchestration() {
       fi
       _state_record_ticket_attempt "$ticket_id" "$attempt" "$execution_phase" 'running'
       worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
-      _run_logf 'Assigning ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
+      _run_verbose_logf 'Assigning ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
       _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_in_progress_status)" "$worker_actor"
       _execute_worker_job "$ticket_file" "$result_file" "$base_sha" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" &
       pids+=("$!")
