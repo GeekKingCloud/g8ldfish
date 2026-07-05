@@ -16,9 +16,12 @@ _node_bash_path() {
 }
 
 @test "package: metadata exposes public bin entries" {
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
+
   jq -e \
+    --arg expected_version "$expected_version" \
     '.name == "g8ldfish"
-     and .version == "0.9.0"
+     and .version == $expected_version
      and .license == "UNLICENSED"
      and .bin.g8ldfish == "bin/g8ldfish.js"
      and .bin.goldfish == "bin/g8ldfish.js"
@@ -35,19 +38,21 @@ _node_bash_path() {
 
 @test "package: node launcher prints version" {
   command -v node >/dev/null 2>&1 || skip "node not available"
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
 
   run node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 0.9.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "package: node launcher honors G8LDFISH_BASH override" {
   command -v node >/dev/null 2>&1 || skip "node not available"
   command -v bash >/dev/null 2>&1 || skip "bash not available"
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
 
   run env G8LDFISH_BASH="$(_node_bash_path)" node "$ORCHESTRATOR_REPO/bin/g8ldfish.js" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 0.9.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "package: node launcher explains missing Bash dependency" {
@@ -63,7 +68,7 @@ _node_bash_path() {
 @test "package: dry-run tarball includes runtime files and excludes test files" {
   command -v npm >/dev/null 2>&1 || skip "npm not available"
 
-  run npm pack "$ORCHESTRATOR_REPO" --dry-run --json --pack-destination "$BATS_TEST_TMPDIR"
+  run bash -c 'npm pack "$1" --dry-run --json --pack-destination "$2" 2>/dev/null' _ "$ORCHESTRATOR_REPO" "$BATS_TEST_TMPDIR"
   [ "$status" -eq 0 ]
 
   printf '%s' "$output" > "$BATS_TEST_TMPDIR/npm-pack.json"
