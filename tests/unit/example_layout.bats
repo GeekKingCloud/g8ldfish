@@ -52,10 +52,11 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      keys_unsorted == [\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"recovery\"] and
+      def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
+      has_exact_keys([\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"recovery\"]) and
       .run_id == \"001\" and
       .integration_branch == \"g8ldfish\" and
-      (.recovery | keys_unsorted == [\"round\",\"parent_run_id\"]) and
+      (.recovery | has_exact_keys([\"round\",\"parent_run_id\"])) and
       .recovery.round == 0 and
       .recovery.parent_run_id == null
     " .g8ldfish.example/internal/orchestrator/runs/001/run.json >/dev/null
@@ -84,7 +85,8 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      keys_unsorted == [\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"quality_profile\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"] and
+      def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
+      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"quality_profile\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"]) and
       .quality_profile == \"balanced\" and
       .integration_dir == \".g8ldfish/internal/orchestrator/worktrees/001/integration\" and
       .state_file == \".g8ldfish/internal/orchestrator/runs/001/state.json\" and
@@ -93,7 +95,7 @@ setup() {
       .backlog_complete == true and
       .rolled_up_branch == \"g8ldfish\" and
       (.spec_reevaluation | type == \"object\") and
-      (.recovery | keys_unsorted == [\"status\",\"reason\",\"round\",\"parent_run_id\"])
+      (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\"]))
     " .g8ldfish.example/internal/orchestrator/runs/001/summary.json >/dev/null
   '
   [ "$status" -eq 0 ]
