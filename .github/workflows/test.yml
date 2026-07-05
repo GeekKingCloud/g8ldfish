@@ -100,6 +100,7 @@ jobs:
               tests/unit/agent_prompts.bats
               tests/unit/agent_tasks.bats
               tests/unit/adapter_operations.bats
+              tests/unit/capability_preflight.bats
               tests/unit/adapters/coding_agents/claude
               tests/unit/adapters/coding_agents/codex
               tests/unit/adapters/coding_agents/cursor
