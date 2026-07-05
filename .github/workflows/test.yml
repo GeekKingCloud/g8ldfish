@@ -267,23 +267,7 @@ jobs:
           mkdir -p "$package_dir"
 
           npm pack --dry-run --json --pack-destination "$package_dir" > "$package_dir/dry-run.json"
-          jq -e '
-            .[0].files
-            | map(.path) as $paths
-            | ($paths | index("package.json"))
-            and ($paths | index("g8ldfish.sh"))
-            and ($paths | index("bin/g8ldfish.js"))
-            and ($paths | index("bin/g8ldfish"))
-            and ($paths | index("bin/goldfish"))
-            and ($paths | index("bin/gf"))
-            and ($paths | index("bin/g8"))
-            and ($paths | index("funcs/helpers.sh"))
-            and ($paths | index("prompts/shared/PROGRESS_MARKERS.md"))
-            and ($paths | index("adapters/coding_agents/codex/adapter.sh"))
-            and ($paths | index(".g8ldfish.example/config.env"))
-            and all($paths[]; startswith("tests/") | not)
-            and all($paths[]; startswith(".github/") | not)
-          ' "$package_dir/dry-run.json"
+          node tests/helpers/check_package_contents.js "$package_dir/dry-run.json"
 
           npm pack --pack-destination "$package_dir"
           ls "$package_dir"/g8ldfish-*.tgz > "$package_dir/tarball-path.txt"
@@ -341,18 +325,10 @@ jobs:
 
           $dryRunJson = npm pack $env:GITHUB_WORKSPACE --dry-run --json --pack-destination $packageDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dryRun = $dryRunJson | ConvertFrom-Json
-          $paths = @($dryRun[0].files | ForEach-Object { $_.path })
-          foreach ($requiredPath in @('package.json', 'g8ldfish.sh', 'bin/g8ldfish.js', 'bin/g8ldfish', 'bin/goldfish', 'bin/gf', 'bin/g8', 'funcs/helpers.sh', 'prompts/shared/PROGRESS_MARKERS.md', 'adapters/coding_agents/codex/adapter.sh', '.g8ldfish.example/config.env')) {
-            if ($paths -notcontains $requiredPath) {
-              throw "Package dry-run did not include $requiredPath."
-            }
-          }
-          foreach ($path in $paths) {
-            if ($path.StartsWith('tests/') -or $path.StartsWith('.github/')) {
-              throw "Package dry-run included excluded path $path."
-            }
-          }
+          $dryRunPath = Join-Path $packageDir 'dry-run.json'
+          $dryRunJson | Set-Content -Path $dryRunPath
+          node tests/helpers/check_package_contents.js $dryRunPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           npm pack $env:GITHUB_WORKSPACE --pack-destination $packageDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

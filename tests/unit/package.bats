@@ -72,23 +72,5 @@ _node_bash_path() {
   [ "$status" -eq 0 ]
 
   printf '%s' "$output" > "$BATS_TEST_TMPDIR/npm-pack.json"
-  jq -e '
-    .[0].files
-    | map(.path) as $paths
-    | ($paths | index("package.json"))
-    and ($paths | index("g8ldfish.sh"))
-    and ($paths | index("bin/g8ldfish.js"))
-    and ($paths | index("bin/g8ldfish"))
-    and ($paths | index("bin/goldfish"))
-    and ($paths | index("bin/gf"))
-    and ($paths | index("bin/g8"))
-    and ($paths | index("funcs/helpers.sh"))
-    and ($paths | index("prompts/shared/PROGRESS_MARKERS.md"))
-    and ($paths | index("adapters/coding_agents/codex/adapter.sh"))
-    and ($paths | index(".g8ldfish.example/config.env"))
-    and ($paths | index("README.md"))
-    and ($paths | index("LICENSE"))
-    and all($paths[]; startswith("tests/") | not)
-    and all($paths[]; startswith(".github/") | not)
-  ' "$BATS_TEST_TMPDIR/npm-pack.json" >/dev/null
+  node "$ORCHESTRATOR_REPO/tests/helpers/check_package_contents.js" "$BATS_TEST_TMPDIR/npm-pack.json"
 }
