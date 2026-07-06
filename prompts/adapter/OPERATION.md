@@ -11,6 +11,11 @@ Translate one g8ldfish adapter request into exactly one adapter response JSON ob
 - Read the operation request JSON exactly as written.
 - Follow the selected adapter guide exactly.
 - Treat this prompt, the operation request, and the embedded selected adapter guide as the complete instruction set for this adapter operation.
+- This is a bounded adapter command task, not an implementation or diagnosis task.
+- Execute only the minimum documented adapter command or commands needed for the requested operation.
+- Do not create helper scripts, wrapper programs, project files, or reusable tooling unless the adapter command cannot otherwise be launched.
+- Do not inspect unrelated files, run exploratory commands, or perform extra validation beyond what is needed to parse the adapter command output and write the response contract.
+- If a simple quoting, launch, or JSON parsing issue occurs, make at most one narrow correction. If that correction fails, write a failed adapter response instead of continuing to self-repair.
 - Do not read memory files, AGENTS.md, STYLE.md, README.md, project source files, or unrelated repository files unless the selected adapter guide explicitly requires it for this operation.
 - Treat g8ldfish's canonical ticket and comment schema as the boundary contract.
 - Do not directly read or mutate adapter-owned state files unless the selected adapter guide explicitly permits that operation.

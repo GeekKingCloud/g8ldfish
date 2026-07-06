@@ -32,6 +32,14 @@ _adapter_operation_worker_context_cache_file() {
   printf '%s/worker-context.json\n' "$(_adapter_operation_root)"
 }
 
+_adapter_operation_all_tickets_cache_file() {
+  printf '%s/all-tickets.%s.json\n' "$(_adapter_operation_root)" "$$"
+}
+
+_adapter_operation_clear_all_tickets_cache() {
+  rm -f "$(_adapter_operation_all_tickets_cache_file)" 2>/dev/null || true
+}
+
 # ── Failure Counters ──────────────────────────────────────────────────────────
 # Failure counts are g8ldfish-owned retry metadata, not adapter-native ticket state.
 _adapter_operation_failure_counts_file() {
@@ -536,7 +544,19 @@ _adapter_operation_list_tickets() {
 }
 
 _adapter_operation_load_all_tickets() {
-  _adapter_operation_list_tickets '{}'
+  local cache_file tickets_json
+  cache_file="$(_adapter_operation_all_tickets_cache_file)"
+  if [[ -f "$cache_file" ]] && jq -e 'type == "array"' "$cache_file" > /dev/null 2>&1; then
+    cat "$cache_file"
+    return 0
+  fi
+
+  if ! tickets_json="$(_adapter_operation_list_tickets '{}')"; then
+    return 1
+  fi
+  mkdir -p "$(dirname "$cache_file")"
+  printf '%s\n' "$tickets_json" > "$cache_file"
+  printf '%s\n' "$tickets_json"
 }
 
 _adapter_operation_get_ticket() {
@@ -608,6 +628,7 @@ _adapter_operation_set_ticket_status() {
   payload="$(_adapter_operation_mutation_payload_with_actor "$payload" "$actor")"
   response="$(_adapter_operation_run_operation_raw 'set_ticket_status' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_status'
+  _adapter_operation_clear_all_tickets_cache
   _run_logf 'Ticket #%s status set to %s.' "$ticket_id" "$new_status"
 }
 
@@ -619,6 +640,7 @@ _adapter_operation_set_ticket_size() {
   payload="$(_adapter_operation_mutation_payload_with_actor "$payload" "$actor")"
   response="$(_adapter_operation_run_operation_raw 'set_ticket_size' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_size'
+  _adapter_operation_clear_all_tickets_cache
   _run_logf 'Ticket #%s size set to %s.' "$ticket_id" "$new_size"
 }
 
@@ -629,6 +651,7 @@ _adapter_operation_post_ticket_comment() {
   payload="$(_adapter_operation_mutation_payload_with_actor "$payload" "$actor")"
   response="$(_adapter_operation_run_operation_raw 'post_ticket_comment' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'post_ticket_comment'
+  _adapter_operation_clear_all_tickets_cache
   _run_logf 'Posted ticket #%s progress comment.' "$ticket_id"
 }
 

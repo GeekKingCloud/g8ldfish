@@ -7,9 +7,11 @@ Use this adapter skill when g8ldfish is executing adapter operations against a l
 - You are acting as g8ldfish's adapter skill, not as a feature implementation worker.
 - Read the adapter request JSON exactly as written.
 - Run Atoshell commands from `request.project_root`.
+- Before each Atoshell command, make the shell's current directory `request.project_root`; do not rely on the coding agent's default working directory.
 - Stay on the same machine and OS as the project. Do not invent bridge helpers or remote hops.
 - Prefer the installed `atoshell` command from `PATH`. Do not use project-local launcher overrides.
 - If the tool environment does not inherit g8ldfish's PATH, resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries` and invoke that PATH-resolved command by absolute path.
+- Check only those exact executable names in the literal `request.environment.path_entries`. Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies.
 - Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.
 - Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.
 - If stdout is empty or malformed, write a failed adapter response and include any stderr or launcher output in the error message.
@@ -56,6 +58,17 @@ g8ldfish may also provide:
 
 ## Operation contract
 
+### Fast path rules
+
+- Treat every Atoshell adapter operation as a thin CLI call plus response shaping task.
+- Do not generate helper scripts, wrapper programs, or reusable adapter code for normal Atoshell operations.
+- Do not define shell functions, classes, `ProcessStartInfo` wrappers, temp-file stderr collectors, or custom launcher abstractions for normal Atoshell operations.
+- Do not run exploratory commands when the documented command for the requested operation is already listed below.
+- Treat `[]` from any Atoshell `--json` read as a valid empty ticket array.
+- If a launch, quoting, or JSON parsing issue happens, make at most one narrow correction. If the corrected command still fails, write `{ "ok": false, "error": "..." }`.
+- After the output file is written, stop. Do not perform extra parse checks, validation passes, or self-review turns.
+- If you use PowerShell to shape JSON, use `ConvertFrom-Json -NoEnumerate` for Atoshell ticket arrays so single-item arrays remain arrays.
+
 ### `list_tickets`
 
 - Without filters, run all three structured reads and merge their ticket arrays:
@@ -63,9 +76,15 @@ g8ldfish may also provide:
   - `atoshell list backlog --json`
   - `atoshell list done --json`
 - Run those reads one after another and stop at the first failure.
+- Do not wrap these commands in a generated script. Invoke the CLI directly from `request.project_root`, parse stdout, merge the arrays, write the response file, and stop.
+- Prefer direct shell invocations such as `atoshell list --json`; do not launch Atoshell through `ProcessStartInfo`, generated functions, or a hand-rolled process runner for this operation.
+- A direct shell invocation still must run after changing directory to `request.project_root`.
 - For `payload.status`, use `atoshell list --status <status> --json`.
 - For `payload.scope`, use the matching Atoshell scope command such as `atoshell list backlog --json` or `atoshell list done --json`.
-- Return tickets using the canonical Atoshell schema exactly as the CLI reports it.
+- Atoshell JSON is expected to already satisfy g8ldfish's canonical ticket schema. Do not inspect source files, docs, or tickets to synthesize missing fields.
+- Return tickets using the Atoshell CLI schema exactly as the CLI reports it. If required canonical fields are missing, write `{ "ok": false, "error": "..." }`.
+- The `tickets` response must be one flat array of ticket objects, not an array containing queue/backlog/done arrays.
+- When merging queue, backlog, and done results, concatenate the ticket objects into a single list. Do not write `[queue, backlog, done]`, `@($queue, $backlog, $done)`, or any other nested array shape.
 - Write `{ "ok": true, "tickets": [...] }`.
 
 ### `get_ticket`

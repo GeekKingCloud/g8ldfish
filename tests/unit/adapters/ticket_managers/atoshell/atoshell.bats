@@ -114,6 +114,8 @@ clean_output() {
 
   run grep -F 'atoshell list --json' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F "Before each Atoshell command, make the shell's current directory \`request.project_root\`; do not rely on the coding agent's default working directory." "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'atoshell list backlog --json' "$guide"
   [ "$status" -eq 0 ]
   run grep -F 'atoshell list done --json' "$guide"
@@ -122,7 +124,35 @@ clean_output() {
   [ "$status" -eq 0 ]
   run grep -F 'resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries`' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F 'Check only those exact executable names in the literal `request.environment.path_entries`. Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies.' "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'Run those reads one after another and stop at the first failure.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Treat every Atoshell adapter operation as a thin CLI call plus response shaping task.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not generate helper scripts, wrapper programs, or reusable adapter code for normal Atoshell operations.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not define shell functions, classes, `ProcessStartInfo` wrappers, temp-file stderr collectors, or custom launcher abstractions for normal Atoshell operations.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Treat `[]` from any Atoshell `--json` read as a valid empty ticket array.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'After the output file is written, stop. Do not perform extra parse checks, validation passes, or self-review turns.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'If you use PowerShell to shape JSON, use `ConvertFrom-Json -NoEnumerate` for Atoshell ticket arrays so single-item arrays remain arrays.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not wrap these commands in a generated script. Invoke the CLI directly from `request.project_root`, parse stdout, merge the arrays, write the response file, and stop.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Prefer direct shell invocations such as `atoshell list --json`; do not launch Atoshell through `ProcessStartInfo`, generated functions, or a hand-rolled process runner for this operation.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'A direct shell invocation still must run after changing directory to `request.project_root`.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F "Atoshell JSON is expected to already satisfy g8ldfish's canonical ticket schema. Do not inspect source files, docs, or tickets to synthesize missing fields." "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'If required canonical fields are missing, write `{ "ok": false, "error": "..." }`.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'The `tickets` response must be one flat array of ticket objects, not an array containing queue/backlog/done arrays.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'When merging queue, backlog, and done results, concatenate the ticket objects into a single list. Do not write `[queue, backlog, done]`, `@($queue, $backlog, $done)`, or any other nested array shape.' "$guide"
   [ "$status" -eq 0 ]
   run grep -F 'Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.' "$guide"
   [ "$status" -eq 0 ]
@@ -171,6 +201,18 @@ clean_output() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"## Adapter Guide"* ]]
   [[ "$output" == *"Treat this prompt, the operation request, and the embedded selected adapter guide as the complete instruction set for this adapter operation."* ]]
+  [[ "$output" == *"This is a bounded adapter command task, not an implementation or diagnosis task."* ]]
+  [[ "$output" == *"Execute only the minimum documented adapter command or commands needed for the requested operation."* ]]
+  [[ "$output" == *"Do not create helper scripts, wrapper programs, project files, or reusable tooling unless the adapter command cannot otherwise be launched."* ]]
+  [[ "$output" == *"Treat every Atoshell adapter operation as a thin CLI call plus response shaping task."* ]]
+  [[ "$output" == *"Before each Atoshell command, make the shell's current directory \`request.project_root\`"* ]]
+  [[ "$output" == *"Do not define shell functions, classes, \`ProcessStartInfo\` wrappers, temp-file stderr collectors, or custom launcher abstractions for normal Atoshell operations."* ]]
+  [[ "$output" == *"Treat \`[]\` from any Atoshell \`--json\` read as a valid empty ticket array."* ]]
+  [[ "$output" == *"ConvertFrom-Json -NoEnumerate"* ]]
+  [[ "$output" == *"Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies."* ]]
+  [[ "$output" == *"Atoshell JSON is expected to already satisfy g8ldfish's canonical ticket schema."* ]]
+  [[ "$output" == *"The \`tickets\` response must be one flat array of ticket objects"* ]]
+  [[ "$output" == *"Do not write \`[queue, backlog, done]\`, \`@(\$queue, \$backlog, \$done)\`, or any other nested array shape."* ]]
   [[ "$output" == *"Do not read memory files, AGENTS.md, STYLE.md, README.md, project source files, or unrelated repository files unless the selected adapter guide explicitly requires it for this operation."* ]]
   [[ "$output" == *"request.environment.path_entries"* ]]
   [[ "$output" == *"Do not directly read \`.atoshell/queue.json\`, \`.atoshell/backlog.json\`, or \`.atoshell/done.json\`."* ]]

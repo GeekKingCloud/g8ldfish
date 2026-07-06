@@ -210,6 +210,93 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq -r '.ok')" = "true" ]
 }
 
+@test "_adapter_operation_load_all_tickets caches repeated reads within one command" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  if [[ "$operation" == "list_tickets" ]]; then
+    count_file="$ORCHESTRATOR_PROJECT_ROOT/list-count.txt"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$count_file"
+    cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
+    exit 0
+  fi
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_load_all_tickets >/dev/null
+      _adapter_operation_load_all_tickets >/dev/null
+      cat "$PROJECT_ROOT/list-count.txt"
+    '
+  [ "$status" -eq 0 ]
+  [ "$output" = "1" ]
+}
+
+@test "adapter mutations invalidate the all-ticket cache" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  case "$operation" in
+    list_tickets)
+      count_file="$ORCHESTRATOR_PROJECT_ROOT/list-count.txt"
+      count=0
+      [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+      count=$((count + 1))
+      printf '%s\n' "$count" > "$count_file"
+      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[{"id":"1","title":"one","description":"one","status":"Backlog","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[]}]}
+JSON
+      ;;
+    set_ticket_status)
+      printf '{"ok":true,"summary":"moved"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      ;;
+    *)
+      printf '{"ok":false,"error":"unexpected operation"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      ;;
+  esac
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_load_all_tickets >/dev/null
+      _adapter_operation_set_ticket_status "1" "Ready"
+      _adapter_operation_load_all_tickets >/dev/null
+      cat "$PROJECT_ROOT/list-count.txt"
+    '
+  [ "$status" -eq 0 ]
+  [ "$output" = "2" ]
+}
+
 @test "successful adapter operation logs are verbose-only" {
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
@@ -361,6 +448,10 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" == *"# g8ldfish Adapter Operation"* ]]
   [[ "$output" == *"## Operation Request JSON"* ]]
+  [[ "$output" == *"This is a bounded adapter command task, not an implementation or diagnosis task."* ]]
+  [[ "$output" == *"Execute only the minimum documented adapter command or commands needed for the requested operation."* ]]
+  [[ "$output" == *"Do not create helper scripts, wrapper programs, project files, or reusable tooling unless the adapter command cannot otherwise be launched."* ]]
+  [[ "$output" == *"If a simple quoting, launch, or JSON parsing issue occurs, make at most one narrow correction."* ]]
   [[ "$output" == *"Do not directly read or mutate adapter-owned state files unless the selected adapter guide explicitly permits that operation."* ]]
   [[ "$output" == *"Treat g8ldfish's canonical ticket and comment schema as the boundary contract."* ]]
   [[ "$output" == *'`worker_adapter_context`: write `{ "ok": true, "worker_notes": "...", "env": { ... } }`.'* ]]
