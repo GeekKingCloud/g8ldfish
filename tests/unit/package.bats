@@ -22,7 +22,7 @@ _node_bash_path() {
     --arg expected_version "$expected_version" \
     '.name == "g8ldfish"
      and .version == $expected_version
-     and .license == "UNLICENSED"
+     and .license == "GPL-3.0-only"
      and .bin.g8ldfish == "bin/g8ldfish.js"
      and .bin.goldfish == "bin/g8ldfish.js"
      and .bin.gf == "bin/g8ldfish.js"
