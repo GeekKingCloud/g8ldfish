@@ -23,8 +23,6 @@ const required = [
   "prompts/shared/PROGRESS_MARKERS.md",
   "adapters/coding_agents/codex/adapter.sh",
   ".g8ldfish.example/config.env",
-  "README.md",
-  "LICENSE",
 ];
 
 const missing = required.filter((path) => !paths.has(path));

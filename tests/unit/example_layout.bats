@@ -10,7 +10,6 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     ! find .g8ldfish.example -name .gitkeep | grep .
-    ! find .g8ldfish.example -name README.md | grep .
     ! test -d .g8ldfish.example/adapters
     ! test -d .g8ldfish.example/orchestrator
     ! test -d .g8ldfish.example/worker

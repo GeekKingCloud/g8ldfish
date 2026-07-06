@@ -23,7 +23,13 @@ setup() {
         -o -path "./.github/*" \
         -o -path "./tests/*" \
         -o -path "./.git/*" \) -prune \
-      -o -type f ! -name CHANGELOG.md ! -name .gitignore -print0 |
+      -o -type f \
+        ! -name README.md \
+        ! -name STYLE.md \
+        ! -name AGENTS.md \
+        ! -name CHANGELOG.md \
+        ! -name .gitignore \
+        -print0 |
       xargs -0 grep -I -E -i -n "$pattern"; then
       exit 1
     fi

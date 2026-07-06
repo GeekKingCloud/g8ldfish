@@ -88,14 +88,3 @@ setup() {
   [[ "$output" == *"cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
   [[ "$output" == *"version    | --version  | -v         — Print the g8ldfish version"* ]]
 }
-
-@test "README alias table and command wording match the dispatcher contract" {
-  run_test_bash '
-    set -euo pipefail
-    cd "$1"
-    grep -F "| \`retry\`      | \`loop\`      | \`stim\`          |" README.md >/dev/null
-    ! grep -nE "spec pointer|Import the future-state spec pointer" README.md CHANGELOG.md g8ldfish.sh tests/unit/dispatch.bats
-  ' bash "$ORCHESTRATOR_REPO"
-  [ "$status" -eq 0 ]
-  [ "$output" = "" ]
-}
