@@ -12,6 +12,11 @@ Use this adapter skill when g8ldfish is executing adapter operations against a l
 - Prefer the installed `atoshell` command from `PATH`. Do not use project-local launcher overrides.
 - If the tool environment does not inherit g8ldfish's PATH, resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries` and invoke that PATH-resolved command by absolute path.
 - Check only those exact executable names in the literal `request.environment.path_entries`. Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies.
+- Resolution must select exactly one executable. Never join multiple candidate paths into one string, array expansion, or command name.
+- On Windows/PowerShell, prefer the first existing command in `request.environment.path_entries` order using this name priority for each directory: `atoshell.cmd`, `atoshell.exe`, `atoshell.bat`, then `atoshell`.
+- On POSIX shells, prefer the first executable command in `request.environment.path_entries` order using this name priority for each directory: `atoshell`, `atoshell.cmd`, `atoshell.exe`, then `atoshell.bat`.
+- If `Get-Command atoshell` returns more than one result, use only the first result's `.Source`. Do not invoke the whole result array.
+- If no single executable path or command name can be selected, write `{ "ok": false, "error": "..." }` instead of attempting a best-effort launcher.
 - Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.
 - Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.
 - If stdout is empty or malformed, write a failed adapter response and include any stderr or launcher output in the error message.

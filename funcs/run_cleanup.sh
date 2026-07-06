@@ -274,7 +274,7 @@ _clean_prepare_ticket_json() {
   local failure_count_before failure_action approval_pending_action
   local move_action size_action ready_status
 
-  _run_logf 'Preparing ticket #%s for %s.' "$ticket_id" "$label"
+  _run_verbose_logf 'Preparing ticket #%s for %s.' "$ticket_id" "$label"
   ticket_before="$(_clean_load_ticket_json "$ticket_id")"
   title="$(printf '%s\n' "$ticket_before" | jq -r '.title')"
   current_status="$(printf '%s\n' "$ticket_before" | jq -r '.status')"
@@ -287,7 +287,7 @@ _clean_prepare_ticket_json() {
   _adapter_operation_clear_ticket_failures "$ticket_id"
   if [[ "$failure_count_before" -gt 0 ]]; then
     failure_action='cleared'
-    _run_logf 'Cleared failure counter for ticket #%s (was %s).' "$ticket_id" "$failure_count_before"
+    _run_verbose_logf 'Cleared failure counter for ticket #%s (was %s).' "$ticket_id" "$failure_count_before"
   else
     failure_action='already_clear'
   fi
@@ -297,7 +297,7 @@ _clean_prepare_ticket_json() {
     _approval_pending_remove "$ticket_id"
     _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun."
     approval_pending_action='cleared'
-    _run_logf 'Cleared approval hold for ticket #%s.' "$ticket_id"
+    _run_verbose_logf 'Cleared approval hold for ticket #%s.' "$ticket_id"
   fi
 
   if [[ "$current_status" == "$ready_status" ]]; then
@@ -305,7 +305,7 @@ _clean_prepare_ticket_json() {
   else
     _adapter_operation_set_ticket_status "$ticket_id" "$ready_status"
     move_action='moved'
-    _run_logf 'Moved ticket #%s from %s to %s.' "$ticket_id" "$current_status" "$ready_status"
+    _run_verbose_logf 'Moved ticket #%s from %s to %s.' "$ticket_id" "$current_status" "$ready_status"
   fi
 
   size_action='skipped'
@@ -315,7 +315,7 @@ _clean_prepare_ticket_json() {
       [[ -n "$next_size" ]] || _error "Cannot scale ticket #$ticket_id beyond XL after timeout."
       _adapter_operation_set_ticket_size "$ticket_id" "$next_size"
       size_action='bumped'
-      _run_logf 'Scaled ticket #%s from %s to %s.' "$ticket_id" "$current_size" "$next_size"
+      _run_verbose_logf 'Scaled ticket #%s from %s to %s.' "$ticket_id" "$current_size" "$next_size"
     else
       size_action='not_timeout'
     fi
@@ -358,6 +358,42 @@ _clean_prepare_ticket_json() {
     }'
 }
 
+_clean_log_ticket_prep_summary() {
+  local label="$1" ticket_json="$2"
+  local count moved already_ready failures_cleared approvals_cleared sizes_bumped
+
+  count="$(printf '%s\n' "$ticket_json" | jq 'length')"
+  moved="$(printf '%s\n' "$ticket_json" | jq '[.[]? | select(.actions.move_ready == "moved")] | length')"
+  already_ready="$(printf '%s\n' "$ticket_json" | jq '[.[]? | select(.actions.move_ready == "already_ready")] | length')"
+  failures_cleared="$(printf '%s\n' "$ticket_json" | jq '[.[]? | select(.actions.failure_count.action == "cleared")] | length')"
+  approvals_cleared="$(printf '%s\n' "$ticket_json" | jq '[.[]? | select(.actions.approval_pending == "cleared")] | length')"
+  sizes_bumped="$(printf '%s\n' "$ticket_json" | jq '[.[]? | select(.actions.size == "bumped")] | length')"
+
+  _run_logf \
+    '%s checked %s ticket(s): %s moved to Ready, %s already Ready, %s failure counter(s) cleared, %s approval hold(s) cleared, %s size bump(s).' \
+    "$label" \
+    "$count" \
+    "$moved" \
+    "$already_ready" \
+    "$failures_cleared" \
+    "$approvals_cleared" \
+    "$sizes_bumped"
+}
+
+_clean_log_cleanup_summary() {
+  local registered_count="$1" unregistered_count="$2" archived_count="$3" deleted_branches_count="$4"
+  local archive_state="${5:-archived}" branch_state="${6:-deleted}"
+
+  _run_logf \
+    'Cleanup checked process/artifact state: %s registered process record(s), %s unregistered runtime process(es), run artifact archive: %s (%s), reset branch cleanup: %s (%s).' \
+    "$registered_count" \
+    "$unregistered_count" \
+    "$archive_state" \
+    "$archived_count" \
+    "$branch_state" \
+    "$deleted_branches_count"
+}
+
 # ── Startup And Process Cleanup ───────────────────────────────────────────────
 _clean_safe_startup_cleanup() {
   local stale_process_records_count="${1:-0}" stale_command_locks_count="${2:-0}"
@@ -368,7 +404,7 @@ _clean_safe_startup_cleanup() {
   runtime_cleanup_count="$(_cleanup_stale_project_runtime_servers)"
 
   _run_logf \
-    'Safe startup cleanup removed %s stale process record(s), cleared %s stale command lock(s), and stopped %s stale project runtime server process(es).' \
+    'Startup cleanup checked: %s stale process record(s) removed, %s stale command lock(s) cleared, %s stale project runtime server process(es) stopped.' \
     "$stale_process_records_count" \
     "$stale_command_locks_count" \
     "$runtime_cleanup_count"
@@ -899,7 +935,7 @@ _clean_prepare_runs_json() {
   local recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
-  local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count
+  local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
 
   if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
     [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
@@ -991,15 +1027,15 @@ _clean_prepare_runs_json() {
       --argjson ticket "$prepared_ticket_json" \
       '$existing + [$ticket]')"
   done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
-  _run_logf 'Prepared %s ticket(s).' "$(printf '%s\n' "$ticket_json" | jq 'length')"
+  _clean_log_ticket_prep_summary "$label" "$ticket_json"
 
   registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
   registered_processes_count="$(printf '%s\n' "$registered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed" or .action == "stale_record_removed" or .action == "not_live")] | length')"
-  _run_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
+  _run_verbose_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
 
   unregistered_processes_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
   unregistered_processes_count="$(printf '%s\n' "$unregistered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed")] | length')"
-  _run_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
+  _run_verbose_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
   stopped_processes_json="$(jq -nc \
     --argjson registered "$registered_processes_json" \
     --argjson unregistered "$unregistered_processes_json" \
@@ -1013,18 +1049,25 @@ _clean_prepare_runs_json() {
       _error "$(_clean_archive_failure_message "$archived_runs_json")"
     fi
     archived_run_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == true)] | length')"
+    archive_summary_label='archived'
   else
     archived_runs_json='[]'
     archived_run_count=0
+    archive_summary_label='skipped'
   fi
-  _run_logf 'Archived %s run artifact set(s).' "$archived_run_count"
+  _run_verbose_logf 'Archived %s run artifact set(s).' "$archived_run_count"
 
   if [[ "$delete_branches" == 'true' ]]; then
     deleted_branches_json="$(_clean_delete_reset_branches_json)"
-    _run_logf 'Deleted %s reset branch(es).' "$(printf '%s\n' "$deleted_branches_json" | jq 'length')"
+    deleted_branches_count="$(printf '%s\n' "$deleted_branches_json" | jq 'length')"
+    branch_summary_label='deleted'
+    _run_verbose_logf 'Deleted %s reset branch(es).' "$deleted_branches_count"
   else
     deleted_branches_json='[]'
+    deleted_branches_count=0
+    branch_summary_label='skipped'
   fi
+  _clean_log_cleanup_summary "$registered_processes_count" "$unregistered_processes_count" "$archived_run_count" "$deleted_branches_count" "$archive_summary_label" "$branch_summary_label"
 
   archived_worktrees_json="$(printf '%s\n' "$archived_runs_json" | jq -c '[.[]?.cleaned_worktrees[]?]')"
   archived_worktrees_count="$(printf '%s\n' "$archived_worktrees_json" | jq 'length')"

@@ -43,7 +43,7 @@ _run_retry_prep() {
 
   delete_branches='false'
   [[ "${RETRY_RESET:-false}" == 'true' ]] && delete_branches='true'
-  if ! clean_prep_json="$(_clean_prepare_retry_runs_json "$run_ids_to_clean_json" "$tickets_json" "$retry_backlog_mode" "${RETRY_SCALE:-false}" "$delete_branches" "$run_id")"; then
+  if ! clean_prep_json="$(_clean_prepare_retry_runs_json "$run_ids_to_clean_json" "$tickets_json" "$retry_backlog_mode" "${RETRY_SCALE:-false}" "$delete_branches" "Retry source run $run_id")"; then
     [[ -z "$clean_prep_json" ]] || printf '%s\n' "$clean_prep_json"
     exit 1
   fi

@@ -71,6 +71,31 @@ EOF
   [[ "$output" != *"wrong bash selected"* ]]
 }
 
+@test "retry non-verbose output summarizes prep without per-ticket cleanup chatter" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first retry","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"second retry","description":"two","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" --backlog
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Preparing retry from run 001."* ]]
+  [[ "$output" == *"Retry source run 001 checked 2 ticket(s): 2 moved to Ready, 0 already Ready, 0 failure counter(s) cleared, 0 approval hold(s) cleared, 0 size bump(s)."* ]]
+  [[ "$output" == *"Cleanup checked process/artifact state: 0 registered process record(s), 0 unregistered runtime process(es), run artifact archive: skipped (0), reset branch cleanup: skipped (0)."* ]]
+  [[ "$output" == *"Retry prepared 2 ticket(s) from run 001; launching fresh run 002."* ]]
+  [[ "$output" == *"Starting orchestration (parallel=1, quality=balanced)."* ]]
+  [[ "$output" == *"Loading 2 ticket detail(s) for this run."* ]]
+  [[ "$output" != *"selected="* ]]
+  [[ "$output" != *"Preparing ticket #1"* ]]
+  [[ "$output" != *"Preparing ticket #2"* ]]
+  [[ "$output" != *"Ticket #1 status set to Ready"* ]]
+  [[ "$output" != *"Stopped 0 registered process record(s)."* ]]
+  [[ "$output" != *"Archived 0 run artifact set(s)."* ]]
+}
+
 @test "retry surfaces adapter list failures without jq follow-on errors" {
   write_failed_run_summary 001 1
   export ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1

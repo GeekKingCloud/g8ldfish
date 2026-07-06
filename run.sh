@@ -166,7 +166,11 @@ max_parallel="${max_parallel:-1}"
 if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
-_run_logf 'Starting orchestration (parallel=%s, quality=%s, selected=%s).' "$max_parallel" "$QUALITY_PROFILE" "${tickets_csv:-all ready tickets}"
+if [[ -n "$tickets_csv" ]]; then
+  _run_logf 'Starting orchestration (parallel=%s, quality=%s, ticket_scope=%s).' "$max_parallel" "$QUALITY_PROFILE" "$tickets_csv"
+else
+  _run_logf 'Starting orchestration (parallel=%s, quality=%s).' "$max_parallel" "$QUALITY_PROFILE"
+fi
 _run_orchestration "$tickets_csv" "$max_parallel"
 if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then
   SUMMARY_JSON="$(jq -c \

@@ -8,7 +8,9 @@
 - Changed `g8ldfish run` to always start a fresh run and point run-id positionals to `resume`; `retry` keeps fresh-run recovery behavior.
 - Fixed runtime capability preflight so large ready-ticket queues do not exceed Windows/Git Bash argument limits.
 - Improved adapter-operation request context and missing ticket-manager CLI errors so Atoshell operations can resolve normal PATH-installed commands from nested coding-agent environments and fail with an actionable setup message when the CLI is unavailable.
+- Hardened Atoshell adapter-operation prompts so Windows/PowerShell command resolution must select one executable instead of invoking joined candidate paths.
 - Added `VERBOSE_OUTPUT=false` as the default output mode, with TTY-only coding-agent activity indicators and color-safe fixed prefixes for interactive runs.
+- Reduced non-verbose retry/run prep chatter while making retry's fresh-run launch explicit in normal output.
 - Fixed ticket-cache writes so adapter `get_ticket` failures cannot leave zero-byte run ticket files behind.
 - Documented the run/check/retry/reset/clean/cancel lifecycle and clarified command-specific `--dangerous` behavior for humans and agents.
 

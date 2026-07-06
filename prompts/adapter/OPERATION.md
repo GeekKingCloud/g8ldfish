@@ -14,6 +14,8 @@ Translate one g8ldfish adapter request into exactly one adapter response JSON ob
 - This is a bounded adapter command task, not an implementation or diagnosis task.
 - Execute only the minimum documented adapter command or commands needed for the requested operation.
 - Do not create helper scripts, wrapper programs, project files, or reusable tooling unless the adapter command cannot otherwise be launched.
+- If the adapter guide asks you to resolve a CLI from `request.environment.path_entries`, choose exactly one executable path or command name before invoking it.
+- Never invoke a whitespace-, comma-, or newline-joined list of candidate executable paths as a command. If you cannot identify one command, write a failed adapter response.
 - Do not inspect unrelated files, run exploratory commands, or perform extra validation beyond what is needed to parse the adapter command output and write the response contract.
 - If a simple quoting, launch, or JSON parsing issue occurs, make at most one narrow correction. If that correction fails, write a failed adapter response instead of continuing to self-repair.
 - Do not read memory files, AGENTS.md, STYLE.md, README.md, project source files, or unrelated repository files unless the selected adapter guide explicitly requires it for this operation.

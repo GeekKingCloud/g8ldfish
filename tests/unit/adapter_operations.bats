@@ -451,6 +451,8 @@ SCRIPT
   [[ "$output" == *"This is a bounded adapter command task, not an implementation or diagnosis task."* ]]
   [[ "$output" == *"Execute only the minimum documented adapter command or commands needed for the requested operation."* ]]
   [[ "$output" == *"Do not create helper scripts, wrapper programs, project files, or reusable tooling unless the adapter command cannot otherwise be launched."* ]]
+  [[ "$output" == *"choose exactly one executable path or command name before invoking it."* ]]
+  [[ "$output" == *"Never invoke a whitespace-, comma-, or newline-joined list of candidate executable paths as a command."* ]]
   [[ "$output" == *"If a simple quoting, launch, or JSON parsing issue occurs, make at most one narrow correction."* ]]
   [[ "$output" == *"Do not directly read or mutate adapter-owned state files unless the selected adapter guide explicitly permits that operation."* ]]
   [[ "$output" == *"Treat g8ldfish's canonical ticket and comment schema as the boundary contract."* ]]

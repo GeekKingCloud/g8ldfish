@@ -1251,7 +1251,7 @@ _run_orchestration() {
   export INTEGRATION_BRANCH INTEGRATION_DIR
   _run_logf 'Integration worktree ready: %s (%s).' "$INTEGRATION_BRANCH" "$INTEGRATION_DIR"
   _state_init
-  _run_logf 'Preparing %s ticket(s) for scheduling.' "$pending_count"
+  _run_logf 'Loading %s ticket detail(s) for this run.' "$pending_count"
   while IFS= read -r ticket_id; do
     [[ -n "$ticket_id" ]] || continue
     ticket_file="$RUN_DIR/tickets/${ticket_id}.json"

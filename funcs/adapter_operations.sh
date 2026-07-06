@@ -630,7 +630,7 @@ _adapter_operation_set_ticket_status() {
   response="$(_adapter_operation_run_operation_raw 'set_ticket_status' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_status'
   _adapter_operation_clear_all_tickets_cache
-  _run_logf 'Ticket #%s status set to %s.' "$ticket_id" "$new_status"
+  _run_verbose_logf 'Ticket #%s status set to %s.' "$ticket_id" "$new_status"
 }
 
 _adapter_operation_set_ticket_size() {
@@ -642,7 +642,7 @@ _adapter_operation_set_ticket_size() {
   response="$(_adapter_operation_run_operation_raw 'set_ticket_size' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_size'
   _adapter_operation_clear_all_tickets_cache
-  _run_logf 'Ticket #%s size set to %s.' "$ticket_id" "$new_size"
+  _run_verbose_logf 'Ticket #%s size set to %s.' "$ticket_id" "$new_size"
 }
 
 _adapter_operation_post_ticket_comment() {
@@ -653,7 +653,7 @@ _adapter_operation_post_ticket_comment() {
   response="$(_adapter_operation_run_operation_raw 'post_ticket_comment' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'post_ticket_comment'
   _adapter_operation_clear_all_tickets_cache
-  _run_logf 'Posted ticket #%s progress comment.' "$ticket_id"
+  _run_verbose_logf 'Posted ticket #%s progress comment.' "$ticket_id"
 }
 
 # ── Worker Prompt Context ─────────────────────────────────────────────────────

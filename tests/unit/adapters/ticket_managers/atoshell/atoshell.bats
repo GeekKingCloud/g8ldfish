@@ -126,6 +126,14 @@ clean_output() {
   [ "$status" -eq 0 ]
   run grep -F 'Check only those exact executable names in the literal `request.environment.path_entries`. Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies.' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F 'Resolution must select exactly one executable. Never join multiple candidate paths into one string, array expansion, or command name.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'On Windows/PowerShell, prefer the first existing command in `request.environment.path_entries` order using this name priority for each directory: `atoshell.cmd`, `atoshell.exe`, `atoshell.bat`, then `atoshell`.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'If `Get-Command atoshell` returns more than one result, use only the first result' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'If no single executable path or command name can be selected, write `{ "ok": false, "error": "..." }` instead of attempting a best-effort launcher.' "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'Run those reads one after another and stop at the first failure.' "$guide"
   [ "$status" -eq 0 ]
   run grep -F 'Treat every Atoshell adapter operation as a thin CLI call plus response shaping task.' "$guide"
@@ -210,6 +218,9 @@ clean_output() {
   [[ "$output" == *"Treat \`[]\` from any Atoshell \`--json\` read as a valid empty ticket array."* ]]
   [[ "$output" == *"ConvertFrom-Json -NoEnumerate"* ]]
   [[ "$output" == *"Do not modify PATH, create launchers, search the project, install tools, or retry with alternate launcher strategies."* ]]
+  [[ "$output" == *"Resolution must select exactly one executable. Never join multiple candidate paths into one string, array expansion, or command name."* ]]
+  [[ "$output" == *"On Windows/PowerShell, prefer the first existing command in \`request.environment.path_entries\` order using this name priority for each directory: \`atoshell.cmd\`, \`atoshell.exe\`, \`atoshell.bat\`, then \`atoshell\`."* ]]
+  [[ "$output" == *"If \`Get-Command atoshell\` returns more than one result, use only the first result"* ]]
   [[ "$output" == *"Atoshell JSON is expected to already satisfy g8ldfish's canonical ticket schema."* ]]
   [[ "$output" == *"The \`tickets\` response must be one flat array of ticket objects"* ]]
   [[ "$output" == *"Do not write \`[queue, backlog, done]\`, \`@(\$queue, \$backlog, \$done)\`, or any other nested array shape."* ]]

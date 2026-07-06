@@ -169,14 +169,15 @@ _activity_start() {
   _activity_enabled || return 0
   _activity_stop
   _ACTIVITY_MESSAGE="$(_terminal_safe_line "$message")"
+  printf '\033[?25l' >&2
   (
     local i=0 frame
     while true; do
       frame="${frames[$i]}"
       if _color_output_enabled; then
-        printf '\r  %s%s%s %s ' "$(_color_code active)" "$frame" "$(_color_code reset)" "$_ACTIVITY_MESSAGE" >&2
+        printf '\r\033[K  %s%s%s %s ' "$(_color_code active)" "$frame" "$(_color_code reset)" "$_ACTIVITY_MESSAGE" >&2
       else
-        printf '\r  %s %s ' "$frame" "$_ACTIVITY_MESSAGE" >&2
+        printf '\r\033[K  %s %s ' "$frame" "$_ACTIVITY_MESSAGE" >&2
       fi
       i=$(( (i + 1) % ${#frames[@]} ))
       sleep 0.2
@@ -190,7 +191,7 @@ _activity_stop() {
   kill "$_ACTIVITY_PID" >/dev/null 2>&1 || true
   wait "$_ACTIVITY_PID" >/dev/null 2>&1 || true
   _ACTIVITY_PID=""
-  printf '\r\033[K' >&2
+  printf '\r\033[K\033[?25h' >&2
 }
 
 _activity_install_traps() {

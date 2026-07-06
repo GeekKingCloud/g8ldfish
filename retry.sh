@@ -159,6 +159,12 @@ fi
 
 # ── Delegate cleanup then launch ──────────────────────────────────────────────
 _run_retry_prep
+next_run_id="$(_next_fresh_run_id)"
+_run_logf \
+  'Retry prepared %s ticket(s) from run %s; launching fresh run %s.' \
+  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq '.tickets | length')" \
+  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq -r '.run_id')" \
+  "$next_run_id"
 
 run_args=()
 run_args+=(--g8ldfish-internal-retry-launch)
