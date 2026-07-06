@@ -7,13 +7,13 @@
 # Aliases: scavenge, sweep
 #
 # Options:
-#   --backlog    — Move all Backlog tickets back to Ready
-#   --scale      — Increase timeout-failed tickets by one size tier
-#   --dangerous  — Allow destructive cleanup in non-interactive mode
+#   --backlog    Move all Backlog tickets back to Ready
+#   --scale      Increase timeout-failed tickets by one size tier
+#   --dangerous  Allow destructive cleanup in non-interactive mode
 # Options (Output):
-#   --json|-j    — Emit machine-readable output
-#   --quiet|-q   — Suppress human-readable output
-#   --help|-h    — Show clean usage help and exit
+#   --json|-j    Emit machine-readable output
+#   --quiet|-q   Suppress human-readable output
+#   --help|-h    Show clean usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

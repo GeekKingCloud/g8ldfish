@@ -345,7 +345,7 @@ _agent_task_validate_quality_review() {
   }' "$output_file"
 }
 
-# ── Scan Sufficiency Review Validation ────────────────────────────────────
+# ── Scan sufficiency review validation ────────────────────────────────────────
 _agent_task_scan_sufficiency_default_json() {
   jq -nc '{
     ok:false,

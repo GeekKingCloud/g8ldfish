@@ -49,7 +49,7 @@ These notes describe the original standalone execution orchestrator baseline. g8
 ### Command Surface
 
 - `g8ldfish init` creates project-local `.g8ldfish/` runtime state with a generated, documented config template.
-- `g8ldfish scan` creates execution-facing project context from the repo or supplied source material; `g8ldfish spec --from` imports the shared future-state spec pointer.
+- `g8ldfish scan` creates execution-facing project context from the repo or supplied source material; `g8ldfish spec --from` aggregates shared future-state spec material.
 - `g8ldfish run` orchestrates ready tickets, manages run/worktree state, streams progress markers, and writes JSON summaries.
 - `g8ldfish retry` prepares failed, blocked, stale, approval-pending, or timeout-affected work for another run.
 - `g8ldfish clean` prepares broken or abandoned run state for a fresh explicit run without launching workers.

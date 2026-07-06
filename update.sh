@@ -7,8 +7,8 @@
 # Aliases: migrate, patch
 #
 # Options:
-#   --walk       — Search parent directories for a project .g8ldfish/ folder
-#   --help|-h   — Show update usage help and exit
+#   --walk      Search parent directories for a project .g8ldfish/ folder
+#   --help|-h  Show update usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -95,7 +95,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Project Discovery ─────────────────────────────────────────────────────────
+# ── Project discovery ─────────────────────────────────────────────────────────
 resolve_update_project_root() {
   local dir="$PWD"
   if [[ "$walk" != 'true' ]]; then

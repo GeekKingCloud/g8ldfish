@@ -7,12 +7,12 @@
 # Aliases: peek, ping
 #
 # Options:
-#   --ticket <id>  — Diagnose one ticket within the selected run
-#   --fix          — Allow the coding agent to attempt safe repairs after writing the check report
+#   --ticket <id>  Diagnose one ticket within the selected run
+#   --fix          Allow the coding agent to attempt safe repairs after writing the check report
 # Options (Output):
-#   --json|-j      — Emit machine-readable output
-#   --quiet|-q     — Suppress human-readable output
-#   --help|-h      — Show check usage help and exit
+#   --json|-j      Emit machine-readable output
+#   --quiet|-q     Suppress human-readable output
+#   --help|-h      Show check usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -63,7 +63,7 @@ _setup
 _ensure_config
 _load_config
 
-# ── Build Deterministic Report Input ──────────────────────────────────────────
+# ── Build deterministic report input ──────────────────────────────────────────
 RUN_ID="$(_check_run_selector "$run_requested")"
 RUN_DIR="$(_orchestrator_runs_root)/$RUN_ID"
 export RUN_ID RUN_DIR
@@ -78,7 +78,7 @@ fi
 CHECK_REPORT_META_JSON="$(_check_ensure_agent_report_json "$RUN_ID" "$CHECK_REPORT_JSON" "$fix" "$ticket_id")"
 CHECK_REPORT_JSON="$(jq -nc --argjson report "$CHECK_REPORT_JSON" --argjson check_report "$CHECK_REPORT_META_JSON" '$report + {check_report:$check_report}')"
 
-# ── Optional Agent Fix ────────────────────────────────────────────────────────
+# ── Optional agent fix ────────────────────────────────────────────────────────
 if [[ "$fix" == "true" ]]; then
   CHECK_FIX_JSON="$(_check_run_agent_fix_json "$RUN_ID" "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON")"
   CHECK_REPORT_JSON="$(jq -nc --argjson report "$CHECK_REPORT_JSON" --argjson fix "$CHECK_FIX_JSON" '$report + {fix:$fix}')"

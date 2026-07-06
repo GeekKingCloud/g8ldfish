@@ -157,7 +157,7 @@ if [[ "$dangerous_mode" == 'true' ]]; then
   export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
 
-# ── Delegate Cleanup Then Launch ──────────────────────────────────────────────
+# ── Delegate cleanup then launch ──────────────────────────────────────────────
 _run_retry_prep
 
 run_args=()

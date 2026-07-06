@@ -53,11 +53,27 @@ teardown() {
   ! grep -q '^GIT_REMOTE=' "$CONFIG_FILE"
 }
 
-@test "init ignores extra arguments like other no-flag commands" {
+@test "init --help prints usage without creating project state" {
   cd "$PROJECT_ROOT"
 
-  run bash "$ORCHESTRATOR_REPO/init.sh" --help --json ignored
+  run bash "$ORCHESTRATOR_REPO/init.sh" --help
   [ "$status" -eq 0 ]
-  [ -f "$CONFIG_FILE" ]
-  [[ "$output" != *"Usage:"* ]]
+  [[ "$output" == *"Usage:"* ]]
+  [[ "$output" == *"g8ldfish init"* ]]
+  [[ "$output" == *"Aliases: spawn, boot"* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
+}
+
+@test "init rejects unknown options and arguments" {
+  cd "$PROJECT_ROOT"
+
+  run bash "$ORCHESTRATOR_REPO/init.sh" --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Error: unknown option "--json".'* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
+
+  run bash "$ORCHESTRATOR_REPO/init.sh" ignored
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Error: unexpected argument "ignored".'* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
 }

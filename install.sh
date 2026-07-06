@@ -51,19 +51,26 @@ show_help() {
   awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$0"
 }
 
+safe_arg() {
+  printf '%s' "$1" |
+    LC_ALL=C sed -E $'s/\x1B\\][^\x07\x1B]*(\x07|\x1B\\\\)//g; s/\x1B[P_^X][^\x1B]*(\x1B\\\\)//g; s/\x1B\\[[0-?]*[ -/]*[@-~]//g; s/\x1B\\].*//g; s/\x1B[P_^X].*//g; s/\x1B[@-Z\\\\-_]//g; s/\x1B//g' |
+    LC_ALL=C tr '\n\t' '  ' |
+    LC_ALL=C tr -d '\000-\010\013\014\015-\037\177'
+}
+
 for arg in "$@"; do
   case "$arg" in
     --help|-h) show_help; exit 0 ;;
     --json|-j|--quiet|-q)
-      printf 'Error: unknown option for install: %s\n' "$arg" >&2
+      printf 'Error: unknown option "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
     -*)
-      printf 'Error: unknown option for install: %s\n' "$arg" >&2
+      printf 'Error: unknown option "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
     *)
-      printf 'Error: unexpected argument for install: %s\n' "$arg" >&2
+      printf 'Error: unexpected argument "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
   esac

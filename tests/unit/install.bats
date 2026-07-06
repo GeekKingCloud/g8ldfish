@@ -154,7 +154,7 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh" --json
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: --json"* ]]
+  [[ "$output" == *'Error: unknown option "--json".'* ]]
 
   run env \
     HOME="$TEST_HOME" \
@@ -162,7 +162,19 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh" -j
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: -j"* ]]
+  [[ "$output" == *'Error: unknown option "-j".'* ]]
+}
+
+@test "install unknown option strips terminal controls from human error" {
+  run env \
+    HOME="$TEST_HOME" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    bash "$ORCHESTRATOR_REPO/install.sh" $'--bad\e]52;c;SGVsbG8=\aopt'
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--badopt"* ]]
+  [[ "$output" != *$'\e'* ]]
+  [[ "$output" != *$'\a'* ]]
 }
 
 @test "install updates an existing checkout and refreshes g8ldfish wrappers" {

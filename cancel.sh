@@ -7,9 +7,9 @@
 # Aliases: forget, terminate
 #
 # Options (Output):
-#   --json|-j   — Emit machine-readable output
-#   --quiet|-q  — Suppress human-readable output
-#   --help|-h   — Show cancel usage help and exit
+#   --json|-j   Emit machine-readable output
+#   --quiet|-q  Suppress human-readable output
+#   --help|-h   Show cancel usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -46,7 +46,7 @@ _setup
 _ensure_config
 _configure_output_mode
 
-# ── Cancellation State ────────────────────────────────────────────────────────
+# ── Cancellation state ────────────────────────────────────────────────────────
 CANCEL_ITEMS_JSON='[]'
 declare -A CANCEL_HANDLED_PIDS=()
 
@@ -82,7 +82,7 @@ _cancel_add_item() {
     }]')"
 }
 
-# ── Stop Registered Pids ──────────────────────────────────────────────────────
+# ── Stop registered pids ──────────────────────────────────────────────────────
 _cancel_wait_until_not_live() {
   local pid="$1" deadline_epoch="$2"
 
@@ -125,7 +125,7 @@ _cancel_stop_pid() {
   printf '%s' "$action"
 }
 
-# ── Runtime Registry And Lock Cleanup ─────────────────────────────────────────
+# ── Runtime registry and lock cleanup ─────────────────────────────────────────
 _cancel_registry_records() {
   local registry_root="" record_file="" pid="" command_name="" stage="" run_id="" log_path="" action=""
 
@@ -167,7 +167,7 @@ _cancel_command_lock() {
   _cancel_add_item 'command_lock' "$pid" "$action" "$command_name" '' '' '' "$lock_file"
 }
 
-# ── Scoped Unregistered Process Cleanup ───────────────────────────────────────
+# ── Scoped unregistered process cleanup ───────────────────────────────────────
 # This is a last pass over command lines that mention this project's g8ldfish runtime
 # paths; it must not stop unrelated user processes.
 _cancel_unregistered_runtime_processes() {
@@ -183,7 +183,7 @@ _cancel_registry_records
 _cancel_command_lock
 _cancel_unregistered_runtime_processes
 
-# ── Result Summary ────────────────────────────────────────────────────────────
+# ── Result summary ────────────────────────────────────────────────────────────
 cancelled_count="$(jq '[.[] | select(.action == "terminated" or .action == "killed")] | length' <<< "$CANCEL_ITEMS_JSON")"
 stale_count="$(jq '[.[] | select(.action == "stale_record_removed" or .action == "not_live")] | length' <<< "$CANCEL_ITEMS_JSON")"
 failed_count="$(jq '[.[] | select(.action == "stop_failed")] | length' <<< "$CANCEL_ITEMS_JSON")"

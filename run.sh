@@ -7,14 +7,14 @@
 # Aliases: swim, execute
 #
 # Options:
-#   --parallel <n>     — Maximum concurrent workers (1-5)
-#   --tickets <ids>    — Comma-separated ticket ids to run
-#   --quality <profile> — Quality gate profile: fast, balanced, or strict
-#   --dangerous        — Auto-accept worker actions by forcing dangerous worker policy mode for this run
+#   --parallel <n>      Maximum concurrent workers (1-5)
+#   --tickets <ids>     Comma-separated ticket ids to run
+#   --quality <profile> Quality gate profile: fast, balanced, or strict
+#   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
 # Options (Output):
-#   --json|-j          — Emit machine-readable output
-#   --quiet|-q         — Suppress human-readable output
-#   --help|-h          — Show run usage help and exit
+#   --json|-j           Emit machine-readable output
+#   --quiet|-q          Suppress human-readable output
+#   --help|-h           Show run usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail

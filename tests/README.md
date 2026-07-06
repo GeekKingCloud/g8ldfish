@@ -40,7 +40,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/spec.bats`** — future-state spec aggregation and preserved spec references.
 - **`unit/stale_attempt_recovery.bats`** — stale worker attempt recovery before scheduling.
 - **`unit/state.bats`** — run-state JSON helpers and state mutation safety.
-- **`unit/style.bats`** — shell section-banner style checks.
+- **`unit/style.bats`** — shell section-banner attachment, common lifecycle banner casing, and dispatcher alias alignment.
 - **`unit/tickets.bats`** — canonical ticket schema, filtering, dependency ordering, and ticket-policy helpers.
 - **`unit/uninstall.bats`** — uninstall behavior and command-wrapper removal.
 - **`unit/update.bats`** — git/package update paths, project sync, config migration, and install metadata.

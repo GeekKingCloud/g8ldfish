@@ -13,10 +13,10 @@
 #   update     | migrate    | patch      — Update a local g8ldfish install
 # Usage:
 #   scan       | snoop      | probe      — Create or distill worker-facing project context
-#   spec       | case       | eval       — Import the future-state spec pointer
+#   spec       | case       | eval       — Aggregate future-state spec material
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
 #   resume     | awaken     | unpause    — Resume an existing run without retry prep
-#   retry      | loop       | stim                  — Prepare and rerun a failed run or selected tickets
+#   retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets
 #   clean      | scavenge   | sweep      — Prepare a fresh run without launching workers
 #   check      | peek       | ping       — Report run status, issues, and next steps
 #   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
@@ -56,10 +56,10 @@ show_help() {
   printf 'Commands:\n'
   printf '  init       | spawn      | boot       — Set up .g8ldfish runtime state for a project\n'
   printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
-  printf '  spec       | case       | eval       — Import the future-state spec pointer\n'
+  printf '  spec       | case       | eval       — Aggregate future-state spec material\n'
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
   printf '  resume     | awaken     | unpause    — Resume an existing run without retry prep\n'
-  printf '  retry      | loop       | stim                  — Prepare and rerun a failed run or selected tickets\n'
+  printf '  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets\n'
   printf '  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers\n'
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
@@ -99,7 +99,7 @@ show_menu() {
   printf '\n'
   printf '  1) init       — Set up .g8ldfish/ runtime state for a project\n'
   printf '  2) scan       — Create or distill worker-facing project context\n'
-  printf '  3) spec       — Import the future-state spec pointer\n'
+  printf '  3) spec       — Aggregate future-state spec material\n'
   printf '  4) run        — Orchestrate ready tickets with short-lived workers\n'
   printf '  5) resume     — Resume an existing run without retry prep\n'
   printf '  6) retry      — Prepare and rerun a failed run or selected tickets\n'

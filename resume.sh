@@ -62,6 +62,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Delegate To Run ───────────────────────────────────────────────────────────
+# ── Delegate to run ───────────────────────────────────────────────────────────
 run_args+=("$run_requested")
 exec "${BASH:-bash}" "$ORCHESTRATOR_DIR/run.sh" "${run_args[@]}"
