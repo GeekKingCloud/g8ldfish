@@ -552,6 +552,7 @@ _adapter_operation_load_all_tickets() {
   fi
 
   if ! tickets_json="$(_adapter_operation_list_tickets '{}')"; then
+    [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
     return 1
   fi
   mkdir -p "$(dirname "$cache_file")"
