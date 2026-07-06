@@ -414,7 +414,10 @@ SCRIPT
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
   [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "manual_review" ]
   [ "$(jq -r '.tickets[0].status' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" = "Backlog" ]
-  [[ "$(jq -r '.tickets[0].comments[-1].text' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" == *"quality review could not verify integration readiness"* ]]
+  comments="$(adapter_ticket_comments_text 1)"
+  [[ "$comments" == *"needs human follow-up"* ]]
+  [[ "$comments" == *"Quality review could not inspect enough evidence."* ]]
+  [[ "$comments" != *"proof-only blocker"* ]]
   ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-auth-config.txt >/dev/null 2>&1
 }
 
