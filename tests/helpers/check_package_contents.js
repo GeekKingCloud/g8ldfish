@@ -13,6 +13,7 @@ const paths = new Set(pack.files.map((file) => file.path));
 const required = [
   "package.json",
   "g8ldfish.sh",
+  "resume.sh",
   "bin/g8ldfish.js",
   "bin/g8ldfish",
   "bin/goldfish",

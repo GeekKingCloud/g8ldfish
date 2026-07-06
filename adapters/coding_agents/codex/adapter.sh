@@ -35,18 +35,45 @@ _codex_run_filtered() (
   return "$status"
 )
 
+_codex_add_writable_dir() {
+  local dir="${1:-}" existing_arg
+  [[ -n "$dir" ]] || return 0
+  mkdir -p "$dir"
+  for existing_arg in "${workspace_args[@]:-}"; do
+    [[ "$existing_arg" == "$dir" ]] && return 0
+  done
+  workspace_args+=(--add-dir "$dir")
+}
+
+_codex_add_writable_file_parent() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || return 0
+  _codex_add_writable_dir "$(dirname "$file")"
+}
+
 g8ldfish_coding_agent_launch() {
   local -a policy_args=()
+  local -a workspace_args=()
   local -a prompt_args=()
   local -a model_args=()
 
   if g8ldfish_coding_agent_is_dangerous; then
     policy_args+=(--dangerously-bypass-approvals-and-sandbox --ignore-rules)
+  else
+    workspace_args+=(--sandbox workspace-write)
+    _codex_add_writable_dir "${ORCHESTRATOR_RUN_DIR:-}"
+    _codex_add_writable_dir "${ORCHESTRATOR_REQUESTS_DIR:-}"
+    _codex_add_writable_dir "${ORCHESTRATOR_TEMP_ROOT:-}"
+    _codex_add_writable_dir "${ORCHESTRATOR_TICKET_SCRATCHPAD_DIR:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_AGENT_CHANGELOG_FILE:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_AGENT_LESSONS_FILE:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_COMPLETION_REPORT_FILE:-}"
   fi
 
   if g8ldfish_coding_agent_is_resume; then
     prompt_args=(resume "$G8LDFISH_BOOT_RESUME_SESSION_ID")
     _codex_run_filtered codex exec "${prompt_args[@]}" --skip-git-repo-check --json --disable plugins --color never \
+      ${workspace_args[@]+"${workspace_args[@]}"} \
       ${policy_args[@]+"${policy_args[@]}"} \
       -
     exit $?
@@ -59,6 +86,7 @@ g8ldfish_coding_agent_launch() {
   _codex_run_filtered codex exec \
     ${model_args[@]+"${model_args[@]}"} \
     --skip-git-repo-check --json --disable plugins --color never \
+    ${workspace_args[@]+"${workspace_args[@]}"} \
     ${policy_args[@]+"${policy_args[@]}"} \
     - < "$G8LDFISH_BOOT_PROMPT_FILE"
 }

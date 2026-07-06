@@ -10,6 +10,68 @@ teardown() {
   teardown_temp_test_root
 }
 
+@test "available proof runtimes include browser when a browser command is on PATH" {
+  setup_mock_command_path
+  write_mock_command chrome <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    ORCHESTRATOR_ROOT="$TEST_ROOT/orchestrator" \
+    RUN_DIR="$TEST_ROOT/orchestrator/runs/001" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      mkdir -p "$RUN_DIR"
+      source "$ORCHESTRATOR_REPO/funcs/agent/capabilities.sh"
+      _available_proof_runtimes_json
+    '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'index("browser") != null')" = "true" ]
+}
+
+@test "capability preflight marks browser target runtime available when browser proof is possible" {
+  setup_mock_command_path
+  write_mock_command chrome <<'SCRIPT'
+#!/usr/bin/env bash
+exit 0
+SCRIPT
+  tickets_file="$TEST_ROOT/tickets.json"
+  cat > "$tickets_file" <<'JSON'
+[
+  {
+    "id": "1",
+    "title": "Browser proof",
+    "description": "## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: browser\n- Required Proof:\n  - Prove the app in a real browser.",
+    "status": "Ready",
+    "disciplines": ["Frontend"]
+  }
+]
+JSON
+  pending_json='["1"]'
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    ORCHESTRATOR_ROOT="$TEST_ROOT/orchestrator" \
+    RUN_DIR="$TEST_ROOT/orchestrator/runs/001" \
+    TICKETS_FILE="$tickets_file" \
+    PENDING_JSON="$pending_json" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      mkdir -p "$RUN_DIR"
+      source "$ORCHESTRATOR_REPO/funcs/agent/capabilities.sh"
+      source "$ORCHESTRATOR_REPO/funcs/orchestration/capability_preflight.sh"
+      tickets_json="$(cat "$TICKETS_FILE")"
+      requirements="$(_capability_preflight_inferred_requirements_json "$tickets_json" "$PENDING_JSON" "")"
+      _capability_preflight_probe_requirements_json "$requirements"
+    '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.[] | select(.id == "target_runtime_browser") | .status')" = "available" ]
+}
+
 @test "capability preflight handles large selected ticket queues without argv overflow" {
   tickets_file="$TEST_ROOT/tickets.json"
   {

@@ -15,7 +15,8 @@
 #   scan       | snoop      | probe      — Create or distill worker-facing project context
 #   spec       | case       | eval       — Import the future-state spec pointer
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
-#   retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets
+#   resume     | awaken     | unpause    — Resume an existing run without retry prep
+#   retry      | loop       | stim                  — Prepare and rerun a failed run or selected tickets
 #   clean      | scavenge   | sweep      — Prepare a fresh run without launching workers
 #   check      | peek       | ping       — Report run status, issues, and next steps
 #   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
@@ -57,7 +58,8 @@ show_help() {
   printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
   printf '  spec       | case       | eval       — Import the future-state spec pointer\n'
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
-  printf '  retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets\n'
+  printf '  resume     | awaken     | unpause    — Resume an existing run without retry prep\n'
+  printf '  retry      | loop       | stim                  — Prepare and rerun a failed run or selected tickets\n'
   printf '  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers\n'
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
@@ -99,31 +101,33 @@ show_menu() {
   printf '  2) scan       — Create or distill worker-facing project context\n'
   printf '  3) spec       — Import the future-state spec pointer\n'
   printf '  4) run        — Orchestrate ready tickets with short-lived workers\n'
-  printf '  5) retry      — Prepare and rerun a failed run or selected tickets\n'
-  printf '  6) clean      — Prepare a fresh run without launching workers\n'
-  printf '  7) check      — Report run status, issues, and next steps\n'
-  printf '  8) cancel     — Stop live g8ldfish work for this project\n'
-  printf '  9) update     — Update a local g8ldfish install\n'
-  printf ' 10) uninstall  — Remove a local g8ldfish install\n'
-  printf ' 11) install    — Install g8ldfish locally\n'
-  printf ' 12) version    — Print the g8ldfish version\n'
+  printf '  5) resume     — Resume an existing run without retry prep\n'
+  printf '  6) retry      — Prepare and rerun a failed run or selected tickets\n'
+  printf '  7) clean      — Prepare a fresh run without launching workers\n'
+  printf '  8) check      — Report run status, issues, and next steps\n'
+  printf '  9) cancel     — Stop live g8ldfish work for this project\n'
+  printf ' 10) update     — Update a local g8ldfish install\n'
+  printf ' 11) uninstall  — Remove a local g8ldfish install\n'
+  printf ' 12) install    — Install g8ldfish locally\n'
+  printf ' 13) version    — Print the g8ldfish version\n'
   printf '\n'
   local choice=""
-  _tty_read choice 'Choose a command [1-12]: '
+  _tty_read choice 'Choose a command [1-13]: '
   printf '\n'
   case "$choice" in
-    1|init|spawn|boot)              CMD="init"       ;;
-    2|scan|snoop|probe)             CMD="scan"       ;;
-    3|spec|case|eval)               CMD="spec"       ;;
-    4|run|swim|execute)             CMD="run"        ;;
-    5|retry|continue|loop|stim)     CMD="retry"      ;;
-    6|clean|scavenge|sweep)         CMD="clean"      ;;
-    7|check|peek|ping)              CMD="check"      ;;
-    8|cancel|forget|terminate)      CMD="cancel"     ;;
-    9|update|migrate|patch)         CMD="update"     ;;
-    10|uninstall|flush|purge)       CMD="uninstall"  ;;
-    11|install)                     CMD="install"    ;;
-    12|version)                     CMD="version"    ;;
+    1|init|spawn|boot)                 CMD="init"       ;;
+    2|scan|snoop|probe)                CMD="scan"       ;;
+    3|spec|case|eval)                  CMD="spec"       ;;
+    4|run|swim|execute)                CMD="run"        ;;
+    5|resume|awaken|unpause)           CMD="resume"     ;;
+    6|retry|loop|stim)                 CMD="retry"      ;;
+    7|clean|scavenge|sweep)            CMD="clean"      ;;
+    8|check|peek|ping)                 CMD="check"      ;;
+    9|cancel|forget|terminate)         CMD="cancel"     ;;
+    10|update|migrate|patch)           CMD="update"     ;;
+    11|uninstall|flush|purge)          CMD="uninstall"  ;;
+    12|install)                        CMD="install"    ;;
+    13|version)                        CMD="version"    ;;
     *)
       printf 'Error: unknown choice: %s\n' "$(_terminal_safe_line "$choice")" >&2
       exit 1
@@ -165,17 +169,18 @@ done
 
 # ── Normalise command ─────────────────────────────────────────────────────────
 case "$CMD" in
-  install)                     CMD="install"    ;;
-  uninstall|flush|purge)       CMD="uninstall"  ;;
-  init|spawn|boot)             CMD="init"       ;;
-  update|migrate|patch)        CMD="update"     ;;
-  scan|snoop|probe)            CMD="scan"       ;;
-  spec|case|eval)              CMD="spec"       ;;
-  run|swim|execute)            CMD="run"        ;;
-  retry|continue|loop|stim)    CMD="retry"      ;;
-  clean|scavenge|sweep)        CMD="clean"      ;;
-  check|peek|ping)             CMD="check"      ;;
-  cancel|forget|terminate)     CMD="cancel"     ;;
+  install)                        CMD="install"    ;;
+  uninstall|flush|purge)          CMD="uninstall"  ;;
+  init|spawn|boot)                CMD="init"       ;;
+  update|migrate|patch)           CMD="update"     ;;
+  scan|snoop|probe)               CMD="scan"       ;;
+  spec|case|eval)                 CMD="spec"       ;;
+  run|swim|execute)               CMD="run"        ;;
+  resume|awaken|unpause)          CMD="resume"     ;;
+  retry|loop|stim)                CMD="retry"      ;;
+  clean|scavenge|sweep)           CMD="clean"      ;;
+  check|peek|ping)                CMD="check"      ;;
+  cancel|forget|terminate)        CMD="cancel"     ;;
   help|--help|-h)
     show_help
     exit 0

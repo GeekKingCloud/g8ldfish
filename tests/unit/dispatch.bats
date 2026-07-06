@@ -21,7 +21,7 @@ _terminal_safe_line() { printf '%s' "$1"; }
 SCRIPT
 
   local command_name
-  for command_name in init scan spec run retry clean check cancel install update uninstall; do
+  for command_name in init scan spec run resume retry clean check cancel install update uninstall; do
     cat > "$stub_repo/$command_name.sh" <<SCRIPT
 #!/usr/bin/env bash
 printf '%s\n' "$command_name"
@@ -41,6 +41,7 @@ SCRIPT
   [[ "$output" == *"spec"* ]]
   [[ "$output" != *"  context"* ]]
   [[ "$output" == *"run"* ]]
+  [[ "$output" == *"resume"* ]]
   [[ "$output" == *"retry"* ]]
   [[ "$output" == *"clean"* ]]
   [[ "$output" == *"check"* ]]
@@ -58,7 +59,8 @@ SCRIPT
   [[ "$output" == *"  scan       | snoop      | probe      — Create or distill worker-facing project context"* ]]
   [[ "$output" == *"  spec       | case       | eval       — Import the future-state spec pointer"* ]]
   [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
-  [[ "$output" == *"  retry      | continue   | loop       | stim  — Prepare and rerun a failed run or selected tickets"* ]]
+  [[ "$output" == *"  resume     | awaken     | unpause    — Resume an existing run without retry prep"* ]]
+  [[ "$output" == *"  retry      | loop       | stim                  — Prepare and rerun a failed run or selected tickets"* ]]
   [[ "$output" == *"  clean      | scavenge   | sweep      — Prepare a fresh run without launching workers"* ]]
   [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
   [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
@@ -90,7 +92,8 @@ case:spec
 eval:spec
 swim:run
 execute:run
-continue:retry
+awaken:resume
+unpause:resume
 scavenge:clean
 sweep:clean
 loop:retry
@@ -106,6 +109,12 @@ EOF
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" context
   [ "$status" -eq 1 ]
   [[ "$output" == *"unknown command: context"* ]]
+}
+
+@test "g8ldfish.sh does not expose removed continue alias" {
+  run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" continue
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown command: continue"* ]]
 }
 
 @test "g8ldfish.sh accepts --help and -h" {

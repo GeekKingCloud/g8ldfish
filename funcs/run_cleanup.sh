@@ -132,7 +132,7 @@ _clean_repair_missing_result_files() {
 _clean_ticket_candidates_json() {
   local run_id="$1"
   local summary_file state_file summary_ids_json state_ids_json in_progress_ids_json approval_ids_json
-  local in_progress_status
+  local in_progress_status all_tickets_json
 
   if [[ -n "$run_id" ]]; then
     summary_file="$(_run_summary_file_for_id "$run_id")"
@@ -164,7 +164,8 @@ _clean_ticket_candidates_json() {
   fi
 
   in_progress_status="$(_adapter_operation_in_progress_status)"
-  in_progress_ids_json="$(_adapter_operation_load_all_tickets | jq -c --arg status "$in_progress_status" '[.[]? | select((.status // "") == $status) | .id | tostring]')"
+  all_tickets_json="$(_adapter_operation_load_all_tickets)"
+  in_progress_ids_json="$(printf '%s\n' "$all_tickets_json" | jq -c --arg status "$in_progress_status" '[.[]? | select((.status // "") == $status) | .id | tostring]')"
   approval_ids_json="$(_current_approval_pending_ids_json)"
 
   jq -nc \
@@ -176,9 +177,10 @@ _clean_ticket_candidates_json() {
 }
 
 _clean_all_backlog_ids_json() {
-  local backlog_status
+  local backlog_status all_tickets_json
   backlog_status="$(_adapter_operation_backlog_status)"
-  _adapter_operation_load_all_tickets | jq -c --arg status "$backlog_status" '
+  all_tickets_json="$(_adapter_operation_load_all_tickets)"
+  printf '%s\n' "$all_tickets_json" | jq -c --arg status "$backlog_status" '
     [.[]?
      | (.id | tostring) as $id
      | select((.status // "") == $status)
@@ -188,9 +190,10 @@ _clean_all_backlog_ids_json() {
 
 _clean_without_backlog_ids_json() {
   local selected_ids_json="$1"
-  local backlog_status
+  local backlog_status all_tickets_json
   backlog_status="$(_adapter_operation_backlog_status)"
-  _adapter_operation_load_all_tickets | jq -c --argjson selected "$selected_ids_json" --arg status "$backlog_status" '
+  all_tickets_json="$(_adapter_operation_load_all_tickets)"
+  printf '%s\n' "$all_tickets_json" | jq -c --argjson selected "$selected_ids_json" --arg status "$backlog_status" '
     [.[]?
      | (.id | tostring) as $id
      | select(($selected | index($id)) != null)
@@ -201,14 +204,16 @@ _clean_without_backlog_ids_json() {
 
 _clean_backlog_failed_ids_json() {
   local run_ids_json="$1" failed_ids_json='[]' run_id failure_ids_json
-  local backlog_status
+  local backlog_status all_tickets_json summary_failed_ids_json
   while IFS= read -r run_id; do
     [[ -n "$run_id" ]] || continue
-    failed_ids_json="$(jq -nc --argjson a "$failed_ids_json" --argjson b "$(_clean_summary_failed_ids_json "$run_id")" '$a + $b | unique')"
+    summary_failed_ids_json="$(_clean_summary_failed_ids_json "$run_id")"
+    failed_ids_json="$(jq -nc --argjson a "$failed_ids_json" --argjson b "$summary_failed_ids_json" '$a + $b | unique')"
   done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
   failure_ids_json="$(_clean_ids_from_failure_counts_json)"
   backlog_status="$(_adapter_operation_backlog_status)"
-  _adapter_operation_load_all_tickets | jq -c --argjson failed "$failed_ids_json" --argjson failures "$failure_ids_json" --arg status "$backlog_status" '
+  all_tickets_json="$(_adapter_operation_load_all_tickets)"
+  printf '%s\n' "$all_tickets_json" | jq -c --argjson failed "$failed_ids_json" --argjson failures "$failure_ids_json" --arg status "$backlog_status" '
     [.[]?
      | (.id | tostring) as $id
      | select((.status // "") == $status)
@@ -229,9 +234,11 @@ _clean_load_ticket_json() {
 
 _clean_validate_scale_targets() {
   local tickets_json="$1" scale_ids_json="$2" scale_enabled="${3:-false}" max_ids
+  local all_tickets_json
   [[ "$scale_enabled" == 'true' ]] || return 0
 
-  max_ids="$(_adapter_operation_load_all_tickets | jq -r --argjson selected "$tickets_json" --argjson scale "$scale_ids_json" '
+  all_tickets_json="$(_adapter_operation_load_all_tickets)"
+  max_ids="$(printf '%s\n' "$all_tickets_json" | jq -r --argjson selected "$tickets_json" --argjson scale "$scale_ids_json" '
     [.[]?
      | (.id | tostring) as $id
      | select(($selected | index($id)) != null and ($scale | index($id)) != null)
@@ -874,7 +881,7 @@ _clean_prepare_runs_json() {
   local recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
-  local archived_worktrees_json archived_worktrees_count
+  local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count
 
   recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"
   recovered_attempts_count="$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
@@ -894,24 +901,27 @@ _clean_prepare_runs_json() {
     while IFS= read -r clean_run_id; do
       clean_run_id="${clean_run_id//$'\r'/}"
       [[ -n "$clean_run_id" ]] || continue
+      candidates_json="$(_clean_ticket_candidates_json "$clean_run_id")"
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
-        --argjson candidates "$(_clean_ticket_candidates_json "$clean_run_id")" \
+        --argjson candidates "$candidates_json" \
         '$existing + $candidates | unique')"
     done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
   fi
 
   case "$backlog_mode" in
     all)
+      backlog_ids_json="$(_clean_all_backlog_ids_json)"
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
-        --argjson backlog "$(_clean_all_backlog_ids_json)" \
+        --argjson backlog "$backlog_ids_json" \
         '$existing + $backlog | unique')"
       ;;
     failed|'')
+      backlog_ids_json="$(_clean_backlog_failed_ids_json "$run_ids_json")"
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
-        --argjson backlog "$(_clean_backlog_failed_ids_json "$run_ids_json")" \
+        --argjson backlog "$backlog_ids_json" \
         '$existing + $backlog | unique')"
       ;;
     leave)
@@ -936,9 +946,10 @@ _clean_prepare_runs_json() {
   while IFS= read -r ticket_id; do
     ticket_id="${ticket_id//$'\r'/}"
     [[ -n "$ticket_id" ]] || continue
+    prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"
     ticket_json="$(jq -nc \
       --argjson existing "$ticket_json" \
-      --argjson ticket "$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")" \
+      --argjson ticket "$prepared_ticket_json" \
       '$existing + [$ticket]')"
   done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
   _run_logf 'Prepared %s ticket(s).' "$(printf '%s\n' "$ticket_json" | jq 'length')"
@@ -978,6 +989,7 @@ _clean_prepare_runs_json() {
 
   archived_worktrees_json="$(printf '%s\n' "$archived_runs_json" | jq -c '[.[]?.cleaned_worktrees[]?]')"
   archived_worktrees_count="$(printf '%s\n' "$archived_worktrees_json" | jq 'length')"
+  runtime_stop_failed_count="$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
 
   jq -n \
     --argjson run_ids "$run_ids_json" \
@@ -988,7 +1000,7 @@ _clean_prepare_runs_json() {
     --argjson total_stopped_processes_count "$total_stopped_processes_count" \
     --argjson registered_processes_count "$registered_processes_count" \
     --argjson unregistered_processes_count "$unregistered_processes_count" \
-    --argjson runtime_stop_failed_count "$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')" \
+    --argjson runtime_stop_failed_count "$runtime_stop_failed_count" \
     --argjson archived_runs "$archived_runs_json" \
     --argjson archived_worktrees "$archived_worktrees_json" \
     --argjson archived_worktrees_count "$archived_worktrees_count" \

@@ -4,7 +4,7 @@
 # Usage:
 #   g8ldfish retry [latest|RUN_ID] [options]
 #
-# Aliases: continue, loop, stim
+# Aliases: loop, stim
 #
 # Options:
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly

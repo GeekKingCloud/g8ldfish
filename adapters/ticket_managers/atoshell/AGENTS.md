@@ -11,6 +11,8 @@ Use this adapter skill when g8ldfish is executing adapter operations against a l
 - Prefer the installed `atoshell` command from `PATH`. Do not use project-local launcher overrides.
 - If the tool environment does not inherit g8ldfish's PATH, resolve `atoshell`, `atoshell.cmd`, `atoshell.exe`, or `atoshell.bat` only from `request.environment.path_entries` and invoke that PATH-resolved command by absolute path.
 - Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.
+- Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.
+- If stdout is empty or malformed, write a failed adapter response and include any stderr or launcher output in the error message.
 - Write exactly one JSON object to the requested output file.
 
 ## Inputs

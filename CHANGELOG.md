@@ -4,7 +4,8 @@
 
 - Changed run scratch cleanup so completed runs, fresh runs, and `clean` remove disposable `runs/<id>/tmp/` data and g8ldfish-owned worktrees while preserving small run evidence.
 - Changed normal `retry` to preserve selected failed-run scratch for `check` and diagnosis; `retry --reset --dangerous` and `clean --dangerous` remain the explicit cleanup/reset paths.
-- Added `continue` as an alias for `retry` so G8ldfish and Lumberhack share the same recovery spelling.
+- Added `g8ldfish resume [latest|RUN_ID]` as the explicit same-run continuation command, with `awaken` and `unpause` aliases.
+- Changed `g8ldfish run` to always start a fresh run and point run-id positionals to `resume`; `retry` keeps fresh-run recovery behavior.
 - Fixed runtime capability preflight so large ready-ticket queues do not exceed Windows/Git Bash argument limits.
 - Improved adapter-operation request context and missing ticket-manager CLI errors so Atoshell operations can resolve normal PATH-installed commands from nested coding-agent environments and fail with an actionable setup message when the CLI is unavailable.
 - Added `VERBOSE_OUTPUT=false` as the default output mode, with TTY-only coding-agent activity indicators and color-safe fixed prefixes for interactive runs.

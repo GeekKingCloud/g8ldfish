@@ -17,7 +17,7 @@ This file is for coding agents working on g8ldfish itself.
 - g8ldfish executes already-defined tickets; planning and queue generation happen outside g8ldfish
 - Ticket persistence lives behind adapter skills
 - g8ldfish exchanges tickets through its canonical ticket and comment schema
-- Operator happy path: after `init` and any needed `scan`/`spec` context refresh, the user should normally run `g8ldfish run` and read its summary. `check`, `cancel`, `retry`, and `clean` are recovery/diagnostic/maintenance commands for specific situations, not prerequisites for normal use.
+- Operator happy path: after `init` and any needed `scan`/`spec` context refresh, the user should normally run `g8ldfish run` and read its summary. `resume`, `check`, `cancel`, `retry`, and `clean` are recovery/diagnostic/maintenance commands for specific situations, not prerequisites for normal use.
 
 ## Hard boundaries
 
@@ -32,9 +32,10 @@ This file is for coding agents working on g8ldfish itself.
 - `g8ldfish init`
 - `g8ldfish scan [--from PATH|--form PATH] [--json|-j] [--quiet|-q] [project-path]`
 - `g8ldfish spec [--from PATH|--form PATH] [--json|-j] [--quiet|-q] [project-path]`
-- `g8ldfish run [ID|latest] [--parallel N] [--tickets ids] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
+- `g8ldfish run [--parallel N] [--tickets ids] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
+- `g8ldfish resume [ID|latest] [--parallel N] [--tickets ids] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
 - `g8ldfish retry [ID|latest] [--tickets ids] [--backlog] [--leave] [--reset] [--scale] [--parallel N] [--quality fast|balanced|strict] [--dangerous] [--json|-j] [--quiet|-q]`
-- `g8ldfish continue` is an alias for `g8ldfish retry`.
+- `g8ldfish awaken` and `g8ldfish unpause` are aliases for `g8ldfish resume`.
 - `g8ldfish clean [--backlog] [--scale] [--dangerous] [--json|-j] [--quiet|-q]`
 - `g8ldfish check [ID|latest] [--ticket ID] [--fix] [--json|-j] [--quiet|-q]`
 - `g8ldfish cancel [--json|-j] [--quiet|-q]`
@@ -52,6 +53,7 @@ Operator command groups:
 |-------|----------|----------------|-------------|
 | Setup/context | `init`, `scan`, `spec` | Project path, adapter config, and optional source files/folders | `.g8ldfish/` runtime state plus current-state and target-state context |
 | Happy path | `run` | Ready tickets from the selected adapter | Integrated worker commits, run summary, PR-ready branch when all gates pass |
+| Resume | `resume` | Existing run state | Continued scheduling inside the selected run id |
 | Diagnose/stop | `check`, `cancel` | Existing run artifacts or current project runtime state | Human report/next steps, or stopped live g8ldfish processes |
 | Retry/reset | `retry`, `clean` | Failed/blocked/stale run state and explicit dangerous approval when required | Preserved or archived run evidence, prepared tickets, and optional fresh run launch |
 | Tool install | `install`, `update`, `uninstall` | Local install target or existing checkout | Local command wrappers and updated/removed tool files |
@@ -69,8 +71,8 @@ Install behavior:
 
 Run lifecycle defaults:
 
-- Without a run id, `g8ldfish run` creates the next fresh run id.
-- `g8ldfish run latest` and `g8ldfish run <id>` resume an existing run; unknown bare positionals fail instead of being treated as project paths.
+- `g8ldfish run` creates the next fresh run id.
+- `g8ldfish resume`, `g8ldfish resume latest`, and `g8ldfish resume <id>` resume an existing run; unknown bare positionals on `run` fail with guidance to use `resume`.
 - `QUALITY_PROFILE` defaults to `balanced`; `fast` skips the post-worker quality review, `balanced` reviews higher-risk non-Research successes before integration, and `strict` reviews every non-Research success before integration.
 - A run is finalized only after the backlog is complete.
 - The integration branch is configured by `G8LDFISH_BRANCH`, defaults to `g8ldfish`, and is the durable PR source branch for integrated ticket commits.

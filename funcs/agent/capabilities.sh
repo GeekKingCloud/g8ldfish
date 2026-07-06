@@ -42,6 +42,43 @@ _current_host_runtime() {
   esac
 }
 
+_browser_proof_runtime_available() {
+  local candidate
+  if command -v google-chrome >/dev/null 2>&1 \
+    || command -v chrome >/dev/null 2>&1 \
+    || command -v chromium >/dev/null 2>&1 \
+    || command -v chromium-browser >/dev/null 2>&1 \
+    || command -v msedge >/dev/null 2>&1 \
+    || command -v microsoft-edge >/dev/null 2>&1 \
+    || command -v firefox >/dev/null 2>&1; then
+    return 0
+  fi
+
+  case "$(_current_host_runtime)" in
+    windows)
+      for candidate in \
+        '/c/Program Files/Google/Chrome/Application/chrome.exe' \
+        '/c/Program Files (x86)/Google/Chrome/Application/chrome.exe' \
+        '/c/Program Files/Microsoft/Edge/Application/msedge.exe' \
+        '/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+      do
+        [[ -f "$candidate" ]] && return 0
+      done
+      ;;
+    macos)
+      for candidate in \
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' \
+        '/Applications/Firefox.app/Contents/MacOS/firefox'
+      do
+        [[ -x "$candidate" ]] && return 0
+      done
+      ;;
+  esac
+
+  return 1
+}
+
 _normalize_runtime_name() {
   local raw="${1:-}"
   raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
@@ -103,6 +140,9 @@ _available_proof_runtimes_json() {
 
   default_runtime="$(_current_host_runtime)"
   base_json="$(printf '%s\n' "$default_runtime" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
+  if _browser_proof_runtime_available; then
+    base_json="$(jq -nc --argjson base "$base_json" '$base + ["browser"] | unique')"
+  fi
   granted_json="$(_granted_runtime_capabilities_json)"
   jq -cn \
     --argjson base "$base_json" \

@@ -159,7 +159,7 @@ SCRIPT
   [[ "$output" == *"- [low/cleanup] The worker left a stale generated artifact note."* ]]
   [[ "$output" == *"Exit: 124"* ]]
   [[ "$output" == *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
-  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then g8ldfish run 001"* ]]
+  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then g8ldfish resume 001"* ]]
 }
 
 @test "check json reports issues and next steps" {
@@ -188,7 +188,7 @@ SCRIPT
   [ "$(jq -r '.status' <<< "$output")" = "active" ]
   [ "$(jq -r '.next_steps[0].reason' <<< "$output")" = "active" ]
   [ "$(jq -r '.next_steps[0].recommended_next_step' <<< "$output")" = "continue_run" ]
-  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish run 001" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish resume 001" ]
 }
 
 @test "check report prompt includes file-backed role and repository instructions" {

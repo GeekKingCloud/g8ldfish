@@ -66,6 +66,42 @@ SCRIPT
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
+@test "codex coding-agent adapter grants approval-aware workers writable report directories" {
+cat > "$BIN_DIR/codex" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
+cat > "$CODEX_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/codex"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_RUN_DIR="$TEST_ROOT/run-001" \
+    ORCHESTRATOR_REQUESTS_DIR="$TEST_ROOT/run-001/requests" \
+    ORCHESTRATOR_TEMP_ROOT="$TEST_ROOT/run-001/tmp/1" \
+    ORCHESTRATOR_TICKET_SCRATCHPAD_DIR="$TEST_ROOT/run-001/scratchpad/ticket-1" \
+    ORCHESTRATOR_AGENT_CHANGELOG_FILE="$TEST_ROOT/worker/temp/001-1_CHANGELOG.md" \
+    ORCHESTRATOR_AGENT_LESSONS_FILE="$TEST_ROOT/worker/temp/001-1_LESSONS_LEARNED.md" \
+    ORCHESTRATOR_COMPLETION_REPORT_FILE="$TEST_ROOT/run-001/notes/1.attempt-1.completion.json" \
+    CODEX_ARGS_LOG="$TEST_ROOT/args.log" \
+    CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -Fxq -- '--sandbox' "$TEST_ROOT/args.log"
+  grep -Fxq -- 'workspace-write' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--add-dir' "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/requests" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/tmp/1" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/scratchpad/ticket-1" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/worker/temp" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/notes" "$TEST_ROOT/args.log"
+  ! grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
+}
+
 @test "codex coding-agent adapter passes model only on fresh launch" {
 cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash

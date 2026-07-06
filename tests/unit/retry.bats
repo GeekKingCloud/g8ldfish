@@ -71,6 +71,28 @@ EOF
   [[ "$output" != *"wrong bash selected"* ]]
 }
 
+@test "retry surfaces adapter list failures without jq follow-on errors" {
+  write_failed_run_summary 001 1
+  export ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  if [[ "$operation" == "list_tickets" ]]; then
+    printf '{"ok":false,"error":"adapter list unavailable"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+  else
+    printf '{"ok":true,"complete_statuses":["Done"],"integrated_success_status":"Done","ready_status":"Ready","backlog_status":"Backlog","in_progress_status":"In Progress","worker_notes":"","env":{}}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+  fi
+  exit 0
+fi
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"adapter list unavailable"* ]]
+  [[ "$output" != *"jq: invalid JSON text passed to --argjson"* ]]
+}
+
 @test "retry passes quality profile through to launched run" {
   write_backlog <<'JSON'
 {"tickets":[

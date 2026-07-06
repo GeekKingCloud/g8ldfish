@@ -2,7 +2,7 @@
 # run.sh — Orchestrate ready tickets with short-lived workers
 #
 # Usage:
-#   g8ldfish run [latest|RUN_ID] [options]
+#   g8ldfish run [options]
 #
 # Aliases: swim, execute
 #
@@ -30,6 +30,7 @@ max_parallel=''
 quality_profile_override=''
 dangerous_mode='false'
 internal_retry_launch='false'
+internal_resume='false'
 stale_process_records_json='[]'
 stale_command_locks_json='[]'
 stale_process_records_count=0
@@ -78,6 +79,9 @@ while [[ $# -gt 0 ]]; do
     --g8ldfish-internal-retry-launch)
       internal_retry_launch='true'
       shift ;;
+    --g8ldfish-internal-resume)
+      internal_resume='true'
+      shift ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
       export ORCHESTRATOR_JSON
@@ -91,10 +95,13 @@ while [[ $# -gt 0 ]]; do
       exit 0 ;;
     *)
       if [[ -n "$run_requested" ]]; then
-        _error "Only one run id may be provided. Use: g8ldfish run [latest|RUN_ID]."
+        _error "Only one run id may be provided. Use: g8ldfish resume [latest|RUN_ID]."
+      fi
+      if [[ "$internal_resume" != 'true' ]]; then
+        _error 'Run ids are resumed with g8ldfish resume [latest|RUN_ID]. Use g8ldfish run to start a fresh run.'
       fi
       if ! run_requested="$(normalize_run_selector "$1")"; then
-        _error "Unknown run id: $1. Use 'g8ldfish run', 'g8ldfish run latest', or 'g8ldfish run RUN_ID'."
+        _error "Unknown run id: $1. Use 'g8ldfish resume', 'g8ldfish resume latest', or 'g8ldfish resume RUN_ID'."
       fi
       shift ;;
   esac

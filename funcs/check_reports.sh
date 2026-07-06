@@ -50,20 +50,20 @@ _check_issue_next_step() {
       printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       ;;
     await_dependencies:*:*|*:await_dependencies:*)
-      printf 'Finish or rerun unfinished dependencies, then g8ldfish run %s' "$run_id"
+      printf 'Finish or rerun unfinished dependencies, then g8ldfish resume %s' "$run_id"
       ;;
     await_approval:*:*|*:capability_request_pending:*)
-      printf 'Resolve the pending approval, then g8ldfish run %s' "$run_id"
+      printf 'Resolve the pending approval, then g8ldfish resume %s' "$run_id"
       ;;
     await_runtime:*:*|await_target_runtime:*:*)
-      printf 'Grant or attach the required target runtime, then g8ldfish run %s' "$run_id"
+      printf 'Grant or attach the required target runtime, then g8ldfish resume %s' "$run_id"
       ;;
     manual_review:*:*|*:manual_review:*)
       printf 'Inspect the ticket log and completion report, then retry or edit manually'
       ;;
     *)
       if [[ "$category" == 'blocked' ]]; then
-        printf 'Clear the blocker, then g8ldfish run %s' "$run_id"
+        printf 'Clear the blocker, then g8ldfish resume %s' "$run_id"
       elif [[ -n "$id" ]]; then
         printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       else
@@ -107,7 +107,7 @@ _check_next_steps_json() {
         fi
         ;;
       active)
-        steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"active",recommended_next_step:"continue_run",command:("g8ldfish run " + $run_id)}]')"
+        steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"active",recommended_next_step:"continue_run",command:("g8ldfish resume " + $run_id)}]')"
         ;;
       *)
         steps_json="$(jq -nc --arg run_id "$run_id" '[{ticket_id:null,category:"run",reason:"unknown","recommended_next_step":"inspect_run","command:"Inspect run " + $run_id + " artifacts."}]')"
@@ -122,7 +122,7 @@ _check_report_json() {
   local run_id="$1" summary_file state_file summary_json next_steps_json
 
   summary_file="$(_run_summary_file_for_id "$run_id")"
-  [[ -f "$summary_file" ]] || _error "Run $run_id has no summary yet. Use 'g8ldfish run $run_id' to continue it or inspect .g8ldfish/internal/orchestrator/runs/$run_id."
+  [[ -f "$summary_file" ]] || _error "Run $run_id has no summary yet. Use 'g8ldfish resume $run_id' to continue it or inspect .g8ldfish/internal/orchestrator/runs/$run_id."
   state_file="$(_orchestrator_runs_root)/$run_id/state.json"
   summary_json="$(jq -c '.' "$summary_file")"
   next_steps_json="$(_check_next_steps_json "$run_id" "$summary_json")"

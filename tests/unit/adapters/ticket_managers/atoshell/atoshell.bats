@@ -124,6 +124,10 @@ clean_output() {
   [ "$status" -eq 0 ]
   run grep -F 'Run those reads one after another and stop at the first failure.' "$guide"
   [ "$status" -eq 0 ]
+  run grep -F 'Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'If stdout is empty or malformed, write a failed adapter response and include any stderr or launcher output in the error message.' "$guide"
+  [ "$status" -eq 0 ]
   run grep -F 'atoshell list --status <status> --json' "$guide"
   [ "$status" -eq 0 ]
   run grep -F 'atoshell show <id> --json' "$guide"
@@ -170,6 +174,7 @@ clean_output() {
   [[ "$output" == *"Do not read memory files, AGENTS.md, STYLE.md, README.md, project source files, or unrelated repository files unless the selected adapter guide explicitly requires it for this operation."* ]]
   [[ "$output" == *"request.environment.path_entries"* ]]
   [[ "$output" == *"Do not directly read \`.atoshell/queue.json\`, \`.atoshell/backlog.json\`, or \`.atoshell/done.json\`."* ]]
+  [[ "$output" == *"Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse."* ]]
   [[ "$output" == *"Do not ask for elevated, unsandboxed, network, or out-of-band command execution."* ]]
   [[ "$output" == *"atoshell list --json"* ]]
   [[ "$output" == *"atoshell move <id> <status-or-column>"* ]]

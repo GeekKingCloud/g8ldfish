@@ -1767,7 +1767,7 @@ SCRIPT
   [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
 }
 
-@test "run latest resumes the latest existing run" {
+@test "resume latest resumes the latest existing run" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
@@ -1783,13 +1783,13 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" latest --quiet --json
+  run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
 }
 
-@test "run numeric id resumes the normalized existing run" {
+@test "resume numeric id resumes the normalized existing run" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
@@ -1805,25 +1805,37 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" 1 --quiet --json
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 1 --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+}
+
+@test "run positional latest points users to resume" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" latest --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Run ids are resumed with g8ldfish resume [latest|RUN_ID]"* ]]
+}
+
+@test "run numeric positional points users to resume" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" 1 --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Run ids are resumed with g8ldfish resume [latest|RUN_ID]"* ]]
 }
 
 @test "run unknown positional fails instead of treating it as a project path" {
   run bash "$ORCHESTRATOR_REPO/run.sh" banana --json
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Unknown run id: banana"* ]]
+  [[ "$output" == *"Run ids are resumed with g8ldfish resume [latest|RUN_ID]"* ]]
 }
 
-@test "run missing numeric id fails without creating it" {
+@test "resume missing numeric id fails without creating it" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
 ]}
 JSON
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" 12 --quiet --json
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 12 --quiet --json
   [ "$status" -ne 0 ]
   [[ "$output" == *"Run id not found: 012"* ]]
   [ ! -d "$ORCHESTRATOR_ROOT/runs/012" ]

@@ -299,7 +299,7 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
 }
 
-@test "run latest recovers stale completed attempt before scheduling" {
+@test "resume latest recovers stale completed attempt before scheduling" {
   write_recovery_ticket "In Progress"
   write_recovery_state
   write_stale_process_record
@@ -310,7 +310,7 @@ printf 'worker should not run\n' >&2
 exit 99
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" latest --quiet --json
+  run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
 
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "001" ]

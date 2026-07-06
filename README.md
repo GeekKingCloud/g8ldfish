@@ -71,8 +71,9 @@ g8ldfish owns execution only:
 - `init` (`spawn`, `boot`) creates `.g8ldfish/` runtime state for a project
 - `scan` (`snoop`, `probe`) creates worker-facing project context from the repo or source material
 - `spec` (`case`, `eval`) imports a future-state product/spec pointer into g8ldfish
-- `run` (`swim`, `execute`) orchestrates ready tickets in parallel
-- `retry` (`continue`, `loop`, `stim`) prepares a failed, blocked, or approval-held ticket for another pass
+- `run` (`swim`, `execute`) starts a fresh orchestration pass over ready tickets
+- `resume` (`awaken`, `unpause`) continues an existing run without retry prep
+- `retry` (`loop`, `stim`) prepares a failed, blocked, or approval-held ticket for another pass in a fresh run
 - `clean` (`scavenge`, `sweep`) prepares stale run state for a fresh run without launching workers
 - `check` (`peek`, `ping`) reports run status, ticket errors, evidence paths, and recommended next steps
 - `cancel` (`forget`, `terminate`) stops live g8ldfish work recorded for the current project
@@ -90,6 +91,7 @@ The normal operator path is intentionally small: initialize/configure the projec
 | Add or refresh current-state context | `g8ldfish scan [--from PATH]` | Repository or explicit source files/folders | `.g8ldfish/project-context/analysis.md` and scan review artifacts |
 | Add or refresh target-state spec | `g8ldfish spec --from PATH` | Product, design, architecture, or proof source files/folders | `.g8ldfish/spec/spec.md` and preserved references |
 | Happy path execution | `g8ldfish run` | Ready tickets from the selected adapter | Integrated worker commits, run state, progress logs, and `summary.json` |
+| Resume an existing run | `g8ldfish resume [RUN]` | Existing run artifacts | The selected run id continues from recorded state |
 | Understand a problem | `g8ldfish check [RUN] [--ticket ID]` | Existing run artifacts | Human-readable report, issue details, evidence paths, and next-step commands |
 | Stop live work | `g8ldfish cancel` | Current project | Stops registered live g8ldfish processes without changing ticket queues |
 | Try failed work again | `g8ldfish retry [RUN]` | Failed, blocked, in-progress, or approval-pending run state | Preserved failed-run evidence and a fresh launched run |
@@ -99,11 +101,12 @@ The normal operator path is intentionally small: initialize/configure the projec
 
 ### Execution Lifecycle
 
-Use `run` when you want a new attempt from the current Ready queue. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when the failed run's scratch and worktrees may help the next attempt continue from the useful part of the failure. Use `clean` when you want to abandon old scratch and leave the project ready for a later fresh run.
+Use `run` when you want a new attempt from the current Ready queue. Use `resume` when you want the same run id to continue from its existing run state. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when the failed run's scratch and worktrees may help a fresh follow-up run continue from the useful part of the failure. Use `clean` when you want to abandon old scratch and leave the project ready for a later fresh run.
 
 | Intent | Command | Scratch behavior | Ticket/queue behavior | Starts workers |
 |--------|---------|------------------|-----------------------|----------------|
 | Start current Ready work from scratch | `g8ldfish run` | Removes previous run tmp/worktree scratch before creating the next fresh run id | Uses current Ready tickets | Yes |
+| Continue the same run id | `g8ldfish resume [RUN]` | Keeps selected run scratch/worktrees and continues from recorded state | Uses the selected run state and current adapter queue | Yes |
 | Inspect a failed or incomplete run | `g8ldfish check [RUN]` | Preserves run tmp/worktree scratch for diagnosis | Does not mutate tickets | No |
 | Retry failed work with preserved diagnosis state | `g8ldfish retry [RUN]` | Preserves the selected source run scratch and launches a fresh run id | Moves retryable failed, blocked, in-progress, approval-held, and default Backlog tickets back to Ready | Yes |
 | Retry after abandoning bad continuation state | `g8ldfish retry --reset --dangerous` | Archives non-temp evidence, removes tmp/worktrees/temporary worker branches, then launches a fresh run id | Resets retryable tickets from selected run evidence | Yes |
@@ -155,15 +158,13 @@ g8ldfish spec --form ./IDEA.md /abs/path/to/project
 ### `g8ldfish run`
 Aliases: `swim`, `execute`
 
-Run the orchestrator against ready tickets.
+Start a fresh orchestrator run against ready tickets.
 
 ```bash
 g8ldfish run
 g8ldfish run --parallel 4
 g8ldfish run --tickets 12,14
 g8ldfish run --quality strict
-g8ldfish run latest
-g8ldfish run 12
 g8ldfish run --dangerous
 ```
 
@@ -181,7 +182,7 @@ Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/t
 
 Workers must write a structured completion report to `ORCHESTRATOR_COMPLETION_REPORT_FILE`. For proof-sensitive tickets, g8ldfish treats worker success as phased work: implementation, local verification, target-runtime proof, and cleanup.
 
-Without a run id, g8ldfish creates the next fresh run id. Passing `latest` or a numeric run id as the bare positional argument resumes that existing run; unknown positionals fail instead of being treated as project paths. `--parallel` accepts values from `1` through `5`; when greater than `1`, g8ldfish asks the coding agent to assign conflict lanes so independent tickets can share a batch while likely-overlapping work is serialized.
+`g8ldfish run` always creates the next fresh run id. Use `g8ldfish resume [latest|RUN_ID]` to continue an existing run; run ids are not accepted as positional `run` arguments. `--parallel` accepts values from `1` through `5`; when greater than `1`, g8ldfish asks the coding agent to assign conflict lanes so independent tickets can share a batch while likely-overlapping work is serialized.
 
 g8ldfish keeps one durable integration branch, configured by `G8LDFISH_BRANCH` and defaulting to `g8ldfish`. Worker branches and worktrees are temporary; each successfully integrated ticket still lands as its own `worker: #<id> <title>` commit on the g8ldfish branch.
 
@@ -191,8 +192,23 @@ When `--tickets` selects a ticket whose dependencies are neither complete nor in
 
 Before scheduling the next batch, `g8ldfish run` asks the selected adapter to recover stale `In Progress` tickets when that adapter supports such recovery. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
 
+### `g8ldfish resume`
+Aliases: `awaken`, `unpause`
+
+Resume the latest or selected existing run without retry prep, cleanup, ticket reset, or fresh run-id creation.
+
+With no run id, `g8ldfish resume` resumes the latest existing run. Use this when a run was interrupted or paused but its current run state is still the correct source of truth. Use `retry` instead when you want g8ldfish to prepare failed or blocked tickets and launch a new run id.
+
+```bash
+g8ldfish resume
+g8ldfish resume latest
+g8ldfish resume 12
+g8ldfish awaken
+g8ldfish unpause
+```
+
 ### `g8ldfish retry`
-Aliases: `continue`, `loop`, `stim`
+Aliases: `loop`, `stim`
 
 Prepare the latest failed, blocked, in-progress, or approval-pending run for another attempt by moving stale tickets back to `Ready`, preserving selected run evidence and scratch for diagnosis, clearing failure counters and approval holds, and then launching a fresh `g8ldfish run`.
 
@@ -329,8 +345,9 @@ g8ldfish -v
 | `scan`       | `snoop`     | `probe`         |
 | `spec`       | `case`      | `eval`          |
 | `run`        | `swim`      | `execute`       |
+| `resume`     | `awaken`    | `unpause`       |
 | `clean`      | `scavenge`  | `sweep`         |
-| `retry`      | `continue`  | `loop`, `stim`  |
+| `retry`      |             | `loop`, `stim`  |
 | `check`      | `peek`      | `ping`          |
 | `cancel`     | `forget`    | `terminate`     |
 | `version`    |             |                 |
