@@ -30,7 +30,10 @@ _run_retry_prep() {
       ticket_id="$(printf '%s\n' "$tickets_json" | _jq_text '.[0]')"
     fi
   else
-    tickets_json="$(_clean_ticket_candidates_json "$run_id")"
+    if ! tickets_json="$(_clean_ticket_candidates_json "$run_id")"; then
+      [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
+      exit 1
+    fi
     if [[ "$(printf '%s\n' "$tickets_json" | jq 'length')" -eq 1 ]]; then
       ticket_id="$(printf '%s\n' "$tickets_json" | _jq_text '.[0]')"
     elif [[ "$(printf '%s\n' "$tickets_json" | jq 'length')" -eq 0 ]]; then

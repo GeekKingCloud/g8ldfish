@@ -883,14 +883,18 @@ _clean_prepare_runs_json() {
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
   local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count
 
-  recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"
+  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
+    return 1
+  fi
   recovered_attempts_count="$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
   recovered_ticket_ids_json="$(printf '%s\n' "$recovered_attempts_json" | jq -c '[.[]? | select(.status == "recovered") | .ticket_id] | unique')"
   if [[ "$recovered_attempts_count" -gt 0 ]]; then
     _run_logf 'Recovered %s stale completed worker attempt(s) before prep.' "$recovered_attempts_count"
   fi
 
-  repaired_results_json="$(_clean_repair_missing_result_files "$run_ids_json")"
+  if ! repaired_results_json="$(_clean_repair_missing_result_files "$run_ids_json")"; then
+    return 1
+  fi
   repaired_results_count="$(printf '%s\n' "$repaired_results_json" | jq 'length')"
   if [[ "$repaired_results_count" -gt 0 ]]; then
     _run_logf 'Repaired %s missing worker result file(s) before prep.' "$repaired_results_count"
@@ -901,7 +905,9 @@ _clean_prepare_runs_json() {
     while IFS= read -r clean_run_id; do
       clean_run_id="${clean_run_id//$'\r'/}"
       [[ -n "$clean_run_id" ]] || continue
-      candidates_json="$(_clean_ticket_candidates_json "$clean_run_id")"
+      if ! candidates_json="$(_clean_ticket_candidates_json "$clean_run_id")"; then
+        return 1
+      fi
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
         --argjson candidates "$candidates_json" \
@@ -911,21 +917,27 @@ _clean_prepare_runs_json() {
 
   case "$backlog_mode" in
     all)
-      backlog_ids_json="$(_clean_all_backlog_ids_json)"
+      if ! backlog_ids_json="$(_clean_all_backlog_ids_json)"; then
+        return 1
+      fi
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
         --argjson backlog "$backlog_ids_json" \
         '$existing + $backlog | unique')"
       ;;
     failed|'')
-      backlog_ids_json="$(_clean_backlog_failed_ids_json "$run_ids_json")"
+      if ! backlog_ids_json="$(_clean_backlog_failed_ids_json "$run_ids_json")"; then
+        return 1
+      fi
       ticket_ids_json="$(jq -nc \
         --argjson existing "$ticket_ids_json" \
         --argjson backlog "$backlog_ids_json" \
         '$existing + $backlog | unique')"
       ;;
     leave)
-      ticket_ids_json="$(_clean_without_backlog_ids_json "$ticket_ids_json")"
+      if ! ticket_ids_json="$(_clean_without_backlog_ids_json "$ticket_ids_json")"; then
+        return 1
+      fi
       ;;
     *)
       _error "Invalid clean backlog mode: $backlog_mode"
@@ -941,12 +953,14 @@ _clean_prepare_runs_json() {
   fi
   ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(select(($recovered | index(.)) == null))')"
   scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(select(($recovered | index(.)) == null))')"
-  _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled"
+  _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled" || return 1
 
   while IFS= read -r ticket_id; do
     ticket_id="${ticket_id//$'\r'/}"
     [[ -n "$ticket_id" ]] || continue
-    prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"
+    if ! prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"; then
+      return 1
+    fi
     ticket_json="$(jq -nc \
       --argjson existing "$ticket_json" \
       --argjson ticket "$prepared_ticket_json" \

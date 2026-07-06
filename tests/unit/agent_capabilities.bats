@@ -110,15 +110,15 @@ JSON
 
 @test "capability preflight marks missing target proof runtime as pending proof" {
   run_capability_helper '
-    non_host="browser"
-    tickets_json="$(jq -nc --arg runtime "$non_host" '"'"'[{id:"2",title:"Manual target proof",description:("## Verification Contract\n\n- Completion Mode: target_runtime_required\n- Target Runtime: " + $runtime),status:"Ready",priority:"P1",size:"S"}]'"'"')"
+    missing_runtime="xr-headset"
+    tickets_json="$(jq -nc --arg runtime "$missing_runtime" '"'"'[{id:"2",title:"Manual target proof",description:("## Verification Contract\n\n- Completion Mode: target_runtime_required\n- Target Runtime: " + $runtime),status:"Ready",priority:"P1",size:"S"}]'"'"')"
     pending_json="$(jq -nc '"'"'["2"]'"'"')"
     preflight="$(_run_capability_preflight_json "$tickets_json" "$pending_json")"
     printf "%s\n" "$preflight"
   '
   [ "$status" -eq 0 ]
   [ "$(printf "%s\n" "$output" | jq -r '.decision.status')" = "ready_with_pending_target_proof" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.capabilities[] | select(.id == "target_runtime_browser") | .status')" = "target_runtime_unavailable" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.capabilities[] | select(.id == "target_runtime_xr-headset") | .status')" = "target_runtime_unavailable" ]
 }
 
 @test "_ticket_effective_execution_mode honors dangerous ticket grants" {
