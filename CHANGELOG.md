@@ -94,7 +94,7 @@ These notes describe the original standalone execution orchestrator baseline. g8
 
 - `AGENTS.md` documents g8ldfish's product model, hard boundaries, worker environment, adapter contract, canonical schema, and cross-platform test guidance.
 - OS-specific testing guidance is organized under Windows, macOS, and Linux subsections.
-- g8ldfish ships with the GeekKingCloud proprietary software notice.
+- g8ldfish is licensed under the GNU General Public License, version 3.
 
 ### Compatibility Notes
 
