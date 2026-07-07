@@ -852,7 +852,9 @@ SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/run.sh"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Safe startup cleanup removed 1 stale process record(s), cleared 1 stale command lock(s)"* ]]
+  [[ "$output" == *"Startup cleanup checked:"* ]]
+  [[ "$output" == *"stale process record(s)"* ]]
+  [[ "$output" == *"stale command lock(s)"* ]]
   [ ! -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
   [ ! -d "$ORCHESTRATOR_ROOT/runtime/command-lock" ]
 }
