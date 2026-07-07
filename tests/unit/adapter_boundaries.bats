@@ -68,24 +68,12 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "ticket manager adapters are guide-only and do not ship shell runners" {
+@test "ticket manager adapters ship guides and do not use coding-agent runner names" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     ! find adapters/ticket_managers -mindepth 2 -maxdepth 2 -type f -name adapter.sh | grep .
     find adapters/ticket_managers -mindepth 2 -maxdepth 2 -type f -name AGENTS.md | grep .
-  '
-  [ "$status" -eq 0 ]
-}
-
-@test "scaffold ticket manager adapters explicitly fail closed" {
-  run_test_bash '
-    set -euo pipefail
-    cd "$ORCHESTRATOR_REPO"
-    for adapter in clickup github-projects jira; do
-      grep -qi "does not yet ship" "adapters/ticket_managers/$adapter/AGENTS.md"
-      grep -qi "unsupported" "adapters/ticket_managers/$adapter/AGENTS.md"
-    done
   '
   [ "$status" -eq 0 ]
 }

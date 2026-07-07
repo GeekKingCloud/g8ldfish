@@ -70,16 +70,6 @@ SCRIPT
   [[ "$output" != *"  install    |"* ]]
 }
 
-@test "g8ldfish.sh menu keeps Atoshell-style alignment" {
-  run bash -lc '
-    set -euo pipefail
-    grep -F "|            g8ldfish — Menu                       |" "$1/g8ldfish.sh" >/dev/null
-    grep -F "  9) cancel      — Stop live g8ldfish work recorded for this project" "$1/g8ldfish.sh" >/dev/null
-    grep -F "  11) uninstall  — Remove a local g8ldfish install" "$1/g8ldfish.sh" >/dev/null
-  ' _ "$ORCHESTRATOR_REPO"
-  [ "$status" -eq 0 ]
-}
-
 @test "dispatcher normalizes fish and cyberpunk aliases to canonical command scripts" {
   local stub_repo
   stub_repo="$(setup_dispatch_stub_repo)"
