@@ -105,7 +105,7 @@ show_menu() {
   printf '  6) retry       — Prepare and rerun a failed run or selected tickets\n'
   printf '  7) clean       — Prepare a fresh run without launching workers\n'
   printf '  8) check       — Report run status, issues, and next steps\n'
-  printf '  9) cancel      — Stop live g8ldfish work for this project\n'
+  printf '  9) cancel      — Stop live g8ldfish work recorded for this project\n'
   printf '  10) update     — Update a local g8ldfish install\n'
   printf '  11) uninstall  — Remove a local g8ldfish install\n'
   printf '  12) install    — Install g8ldfish locally\n'

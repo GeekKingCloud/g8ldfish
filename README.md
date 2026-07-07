@@ -48,7 +48,7 @@ Run `g8ldfish` with no arguments for an interactive menu:
   6) retry       — Prepare and rerun a failed run or selected tickets
   7) clean       — Prepare a fresh run without launching workers
   8) check       — Report run status, issues, and next steps
-  9) cancel      — Stop live g8ldfish work for this project
+  9) cancel      — Stop live g8ldfish work recorded for this project
   10) update     — Update a local g8ldfish install
   11) uninstall  — Remove a local g8ldfish install
   12) install    — Install g8ldfish locally
