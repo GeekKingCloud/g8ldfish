@@ -9,7 +9,7 @@
 # Setup:
 #   install                              — Install g8ldfish locally
 #   uninstall  | flush      | purge      — Remove a local g8ldfish install
-#   init       | spawn      | boot       — Set up .g8ldfish runtime state for a project
+#   init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project
 #   update     | migrate    | patch      — Update a local g8ldfish install
 # Usage:
 #   scan       | snoop      | probe      — Create or distill worker-facing project context
@@ -54,7 +54,7 @@ print_version() {
 show_help() {
   printf 'Usage: g8ldfish <command> [options]\n\n'
   printf 'Commands:\n'
-  printf '  init       | spawn      | boot       — Set up .g8ldfish runtime state for a project\n'
+  printf '  init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project\n'
   printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
   printf '  spec       | case       | eval       — Aggregate future-state spec material\n'
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
