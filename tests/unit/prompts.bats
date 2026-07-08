@@ -38,6 +38,7 @@ setup() {
       prompts/tasks/SCAN_SUFFICIENCY.md \
       prompts/tasks/TICKET_CONTRACT_ASSESS.md \
       prompts/tasks/COMPLETION_ASSESS.md \
+      prompts/tasks/ORCHESTRATOR_BRIEF.md \
       prompts/tasks/PR_DRAFT.md \
       prompts/tasks/FOLLOW_UP_COMMENT.md
     do

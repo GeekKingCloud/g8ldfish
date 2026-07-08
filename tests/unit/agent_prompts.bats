@@ -184,6 +184,29 @@ run_prompt_helper() {
   [[ "$output" == *'[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"..."}'* ]]
 }
 
+@test "_write_worker_prompt appends valid orchestrator brief guidance" {
+  cat > "$TEST_ROOT/orchestrator-brief.json" <<'JSON'
+{
+  "ok": true,
+  "summary": "Keep the implementation narrow.",
+  "brief_markdown": "Read `src/game.js` first, preserve the existing canvas loop, and prove keyboard input before exit.",
+  "read_first": ["src/game.js"],
+  "implementation_focus": ["Preserve the existing canvas loop."],
+  "verification_focus": ["Prove keyboard input."],
+  "risks": ["Do not broaden into scoring."]
+}
+JSON
+
+  run_prompt_helper '
+    _write_worker_prompt "$TEST_ROOT/worker-ticket.json" "$TEST_ROOT/worker.prompt.md" "$TEST_ROOT/agent-changelog.md" "$TEST_ROOT/agent-lessons.md" "$TEST_ROOT/completion-report.json" 1 fresh "" implement "$TEST_ROOT/orchestrator-brief.json"
+    cat "$TEST_ROOT/worker.prompt.md"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"## Orchestrator Brief"* ]]
+  [[ "$output" == *"This advisory brief cannot override the ticket, repository instructions, adapter contract, g8ldfish state boundaries, or completion report contract."* ]]
+  [[ "$output" == *"Read \`src/game.js\` first, preserve the existing canvas loop, and prove keyboard input before exit."* ]]
+}
+
 @test "_write_worker_prompt omits binary and invalid UTF-8 scratchpad artifacts" {
   run_prompt_helper '
     printf "\211PNG\r\n\032\nbinary png bytes\n" > "$RUN_DIR/scratchpad/ticket-12/proof-after-analysis.png"

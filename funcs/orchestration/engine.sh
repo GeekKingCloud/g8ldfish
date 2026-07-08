@@ -275,6 +275,7 @@ _execute_worker_job() {
   local phase_meta_json bootstrap_context_json request_json decision_json request_inbox_dir result_tmp
   local explicit_implementation_status explicit_local_verification_status explicit_cleanup_status
   local coding_agent_selection_json selected_coding_agent selected_coding_agent_model
+  local orchestrator_brief_json orchestrator_brief_file
   local worker_data=() line
 
   ticket_id=$(_jq_text '.id' "$ticket_file")
@@ -382,6 +383,8 @@ _execute_worker_job() {
   coding_agent_selection_json="$(_coding_agent_selection_for_ticket_json "$ticket_file")"
   selected_coding_agent="$(printf '%s\n' "$coding_agent_selection_json" | jq -r '.adapter')"
   selected_coding_agent_model="$(printf '%s\n' "$coding_agent_selection_json" | jq -r '.model // empty')"
+  orchestrator_brief_json="$(_orchestrator_brief_json "$ticket_file" "$worktree" "$attempt" "$retry_mode" "$execution_phase" "$previous_result_file" "$verification_contract_json" "$coding_agent_selection_json")"
+  orchestrator_brief_file="$(printf '%s\n' "$orchestrator_brief_json" | jq -r '.output_file // empty')"
   worker_start_epoch="$(date -u +%s)"
   worker_started_at="$(_timestamp_at_epoch "$worker_start_epoch")"
   worker_forced_end="$(_timestamp_at_epoch "$((worker_start_epoch + worker_timeout_seconds))")"
@@ -389,7 +392,7 @@ _execute_worker_job() {
   : > "$agent_lessons_file"
   rm -f "$completion_report_file"
   rm -f "$timeout_meta_file"
-  _write_worker_prompt "$ticket_file" "$prompt_file" "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase"
+  _write_worker_prompt "$ticket_file" "$prompt_file" "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" "$orchestrator_brief_file"
   _run_logf 'Worker ticket #%s launching %s agent %s (model=%s, started_at=%s, timeout_w_buffer=%ss, forced_end=%s, log=%s).' "$ticket_id" "$selected_coding_agent" "$agent_id" "${selected_coding_agent_model:-default}" "$worker_started_at" "$worker_timeout_seconds" "$worker_forced_end" "$log_file"
 
   commit_sha=''
@@ -608,6 +611,7 @@ _execute_worker_job() {
     --arg verify_cmd_timeout_seconds "$verify_cmd_timeout_seconds" \
     --argjson worker_exit_code "$worker_rc" \
     --argjson coding_agent_selection "$coding_agent_selection_json" \
+    --argjson orchestrator_brief "$orchestrator_brief_json" \
     --argjson worker_base_timeout_seconds "$worker_base_timeout_seconds" \
     --argjson worker_timeout_seconds "$worker_timeout_seconds" \
     --argjson worker_timeout_fail_buffer_seconds "$worker_timeout_fail_buffer_seconds" \
@@ -626,7 +630,8 @@ _execute_worker_job() {
       worker_timeout_seconds:$worker_timeout_seconds,
       coding_agent:$coding_agent_selection.adapter,
       coding_agent_model:$coding_agent_selection.model,
-      coding_agent_route:$coding_agent_selection
+      coding_agent_route:$coding_agent_selection,
+      orchestrator_brief:$orchestrator_brief
     }
     + (if $worker_log_excerpt == "" then {} else {failure_log_excerpt:$worker_log_excerpt} end)
     + (if $verify_cmd_exit_code == "" then {} else {verify_stage:"worker_verify_cmd",verify_cmd_exit_code:($verify_cmd_exit_code|tonumber),verify_cmd_timeout_seconds:(if ($verify_cmd_timeout_seconds | test("^[0-9]+$")) then ($verify_cmd_timeout_seconds | tonumber) else null end),verify_cmd_timed_out:($verify_cmd_exit_code == "124")} end)

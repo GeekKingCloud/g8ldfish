@@ -33,6 +33,7 @@ run_agent_task_helper() {
       "$(_agent_task_ticket_contract_prompt_asset)" \
       "$(_agent_task_completion_prompt_asset)" \
       "$(_agent_task_quality_review_prompt_asset)" \
+      "$(_agent_task_orchestrator_brief_prompt_asset)" \
       "$(_agent_task_pr_draft_prompt_asset)" \
       "$(_agent_task_follow_up_comment_prompt_asset)"
     do
@@ -100,6 +101,21 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(wc -l < "$PROJECT_ROOT/agent-task-ids.txt" | tr -d ' ')" = "2" ]
   [ "$(sort -u "$PROJECT_ROOT/agent-task-ids.txt" | wc -l | tr -d ' ')" = "2" ]
+}
+
+@test "agent task directory allocation does not reuse claimed task directories" {
+  run_agent_task_helper '
+    task_root="$TEST_ROOT/agent-tasks"
+    first="$(_agent_task_next_dir orchestrator_brief "$task_root")"
+    second="$(_agent_task_next_dir orchestrator_brief "$task_root")"
+    test -d "$first"
+    test -d "$second"
+    test "$first" != "$second"
+    printf "%s\n%s\n" "$first" "$second"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"/orchestrator_brief/001"* ]]
+  [[ "$output" == *"/orchestrator_brief/002"* ]]
 }
 
 @test "agent task launch fails when advisory work mutates a non-disposable worktree" {
@@ -172,6 +188,178 @@ JSON
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
   [[ "$output" == *"Deterministic ticket parsing will be used."* ]]
+}
+
+@test "orchestrator brief validator accepts only bounded advisory schema" {
+  cat > "$TEST_ROOT/orchestrator-brief.json" <<'JSON'
+{
+  "ok": true,
+  "summary": "Keep the canvas shell small and verifiable.",
+  "brief_markdown": "Read the canvas shell first, keep the implementation narrow, and prove keyboard control locally.",
+  "read_first": ["src/game.js"],
+  "implementation_focus": ["Build only the static shell requested by this ticket."],
+  "verification_focus": ["Run the existing smoke command."],
+  "risks": ["Do not broaden into scoring or level design."]
+}
+JSON
+
+  run_agent_task_helper '_agent_task_validate_orchestrator_brief "$TEST_ROOT/orchestrator-brief.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.implementation_focus[0]')" = "Build only the static shell requested by this ticket." ]
+
+  printf '{"ok":true,"summary":"missing brief","brief_markdown":"","read_first":[],"implementation_focus":[],"verification_focus":[],"risks":[]}\n' > "$TEST_ROOT/orchestrator-brief.json"
+  run_agent_task_helper '_agent_task_validate_orchestrator_brief "$TEST_ROOT/orchestrator-brief.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"Normal worker prompt context will be used."* ]]
+
+  printf '{"ok":true,"summary":"bad arrays","brief_markdown":"brief","read_first":[{"path":"src/game.js"}],"implementation_focus":[],"verification_focus":[],"risks":[]}\n' > "$TEST_ROOT/orchestrator-brief.json"
+  run_agent_task_helper '_agent_task_validate_orchestrator_brief "$TEST_ROOT/orchestrator-brief.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
+  jq -nc --arg brief "$(printf 'x%.0s' {1..4001})" '{ok:true,summary:"too long",brief_markdown:$brief,read_first:[],implementation_focus:[],verification_focus:[],risks:[]}' > "$TEST_ROOT/orchestrator-brief.json"
+  run_agent_task_helper '_agent_task_validate_orchestrator_brief "$TEST_ROOT/orchestrator-brief.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+}
+
+@test "orchestrator brief task uses orchestrator route and writes validated artifacts" {
+  cat > "$TEST_ROOT/brief-ticket.json" <<'JSON'
+{
+  "id": "5",
+  "title": "Build focused canvas shell",
+  "description": "Create the smallest working canvas shell.",
+  "status": "Ready",
+  "priority": "P1",
+  "size": "S",
+  "disciplines": ["Frontend"]
+}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "orchestrator_brief" ]]; then
+  printf '%s:%s\n' "$ORCHESTRATOR_CODING_AGENT" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" > "$TEST_ROOT/orchestrator-brief-route.txt"
+  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{
+  "ok": true,
+  "summary": "Focus the worker on the shell.",
+  "brief_markdown": "Keep the canvas shell narrow and prove the local smoke path.",
+  "read_first": ["README.md"],
+  "implementation_focus": ["Build the shell only."],
+  "verification_focus": ["Run the configured local verification."],
+  "risks": ["Do not add unrelated gameplay systems."]
+}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export RUN_ID RUN_DIR
+    export ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY=1
+    ORCHESTRATOR_CODING_AGENT_DEFAULT=stub
+    ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=orchestrator-model
+    export ORCHESTRATOR_CODING_AGENT_DEFAULT ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT
+    mkdir -p "$RUN_DIR"
+    _orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.brief_markdown')" = "Keep the canvas shell narrow and prove the local smoke path." ]
+  [[ "$(printf '%s\n' "$output" | jq -r '.output_file')" == "$ORCHESTRATOR_ROOT/agent_tasks/orchestrator_brief/"*"/output.json" ]]
+  [ "$(cat "$TEST_ROOT/orchestrator-brief-route.txt")" = "stub:orchestrator-model" ]
+}
+
+@test "orchestrator brief task normalizes invalid raw output before prompt use" {
+  cat > "$TEST_ROOT/brief-ticket.json" <<'JSON'
+{
+  "id": "5",
+  "title": "Build focused canvas shell",
+  "description": "Create the smallest working canvas shell.",
+  "status": "Ready",
+  "priority": "P1",
+  "size": "S",
+  "disciplines": ["Frontend"]
+}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "orchestrator_brief" ]]; then
+  long_brief="$(printf 'x%.0s' {1..4001})"
+  jq -nc --arg brief "$long_brief" '{ok:true,summary:"too long",brief_markdown:$brief,read_first:[],implementation_focus:[],verification_focus:[],risks:[]}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export RUN_ID RUN_DIR
+    export ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY=1
+    mkdir -p "$RUN_DIR"
+    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}")"
+    output_file="$(printf "%s\n" "$result" | jq -r ".output_file")"
+    printf "%s\n" "$result"
+    jq -r ".ok" "$output_file"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p' | jq -r '.ok')" = "false" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2p')" = "false" ]
+}
+
+@test "orchestrator brief task normalizes raw output when the agent exits nonzero" {
+  cat > "$TEST_ROOT/brief-ticket.json" <<'JSON'
+{
+  "id": "5",
+  "title": "Build focused canvas shell",
+  "description": "Create the smallest working canvas shell.",
+  "status": "Ready",
+  "priority": "P1",
+  "size": "S",
+  "disciplines": ["Frontend"]
+}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "orchestrator_brief" ]]; then
+  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{
+  "ok": true,
+  "summary": "Looks valid but the agent failed.",
+  "brief_markdown": "This raw output must not reach the worker prompt.",
+  "read_first": [],
+  "implementation_focus": [],
+  "verification_focus": [],
+  "risks": []
+}
+JSON
+  exit 23
+fi
+exit 1
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export RUN_ID RUN_DIR
+    export ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY=1
+    mkdir -p "$RUN_DIR"
+    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}")"
+    output_file="$(printf "%s\n" "$result" | jq -r ".output_file")"
+    printf "%s\n" "$result"
+    jq -r ".ok" "$output_file"
+    jq -r ".brief_markdown" "$output_file"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p' | jq -r '.ok')" = "false" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2p')" = "false" ]
+  [ "$(printf '%s\n' "$output" | sed -n '3p')" = "" ]
 }
 
 @test "completion assessment validator falls back conservatively on invalid output" {

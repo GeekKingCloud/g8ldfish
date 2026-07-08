@@ -14,7 +14,7 @@ _agent_task_root() {
 
 _agent_task_next_dir() {
   local task_name="$1"
-  local root="${2:-}" next_id
+  local root="${2:-}" next_id next_num attempts=0
   [[ -n "$root" ]] || root="$(_agent_task_root)"
   root="$root/$task_name"
   mkdir -p "$root"
@@ -25,11 +25,20 @@ _agent_task_next_dir() {
       | tail -n 1
   )"
   if [[ -z "$next_id" ]]; then
-    next_id='001'
+    next_num=1
   else
-    next_id="$(printf '%03d' "$((10#$next_id + 1))")"
+    next_num=$((10#$next_id + 1))
   fi
-  printf '%s/%s\n' "$root" "$next_id"
+  while :; do
+    next_id="$(printf '%03d' "$next_num")"
+    if mkdir "$root/$next_id" 2>/dev/null; then
+      printf '%s/%s\n' "$root" "$next_id"
+      return 0
+    fi
+    next_num=$((next_num + 1))
+    attempts=$((attempts + 1))
+    [[ "$attempts" -lt 1000 ]] || _error "Could not allocate agent task directory under $root"
+  done
 }
 
 # ── Prompt Assembly ───────────────────────────────────────────────────────────
@@ -394,6 +403,161 @@ _agent_task_validate_scan_sufficiency_review() {
   }' "$output_file"
 }
 
+# ── Orchestrator Brief Validation ─────────────────────────────────────────────
+_agent_task_orchestrator_brief_default_json() {
+  jq -nc '{
+    ok:false,
+    error:"Orchestrator brief unavailable.",
+    summary:"Normal worker prompt context will be used.",
+    brief_markdown:"",
+    read_first:[],
+    implementation_focus:[],
+    verification_focus:[],
+    risks:[]
+  }'
+}
+
+_agent_task_validate_orchestrator_brief() {
+  local output_file="$1"
+  if [[ ! -s "$output_file" ]]; then
+    _agent_task_orchestrator_brief_default_json
+    return 0
+  fi
+  if ! jq -e '
+    type == "object"
+    and ((.ok // false) | type == "boolean")
+    and (
+      (.ok == false and ((.error // "") | type == "string"))
+      or
+      (.ok == true
+       and ((.summary // "") | type == "string")
+       and ((.summary // "") | length <= 500)
+       and ((.brief_markdown // "") | type == "string")
+       and ((.brief_markdown // "") | length > 0)
+       and ((.brief_markdown // "") | length <= 4000)
+       and ((.read_first // []) | type == "array")
+       and ((.read_first // []) | length <= 12)
+       and all(.read_first[]?; type == "string" and length <= 500)
+       and ((.implementation_focus // []) | type == "array")
+       and ((.implementation_focus // []) | length <= 12)
+       and all(.implementation_focus[]?; type == "string" and length <= 500)
+       and ((.verification_focus // []) | type == "array")
+       and ((.verification_focus // []) | length <= 12)
+       and all(.verification_focus[]?; type == "string" and length <= 500)
+       and ((.risks // []) | type == "array")
+       and ((.risks // []) | length <= 12)
+       and all(.risks[]?; type == "string" and length <= 500))
+    )
+  ' "$output_file" > /dev/null 2>&1; then
+    _agent_task_orchestrator_brief_default_json
+    return 0
+  fi
+  jq -c '. + {
+    summary: (.summary // ""),
+    brief_markdown: (.brief_markdown // ""),
+    read_first: (.read_first // []),
+    implementation_focus: (.implementation_focus // []),
+    verification_focus: (.verification_focus // []),
+    risks: (.risks // [])
+  }' "$output_file"
+}
+
+_agent_task_write_orchestrator_brief_request() {
+  local request_file="$1" ticket_file="$2" worktree="$3" attempt="$4" retry_mode="$5" execution_phase="$6"
+  local previous_result_file="${7:-}" verification_contract_json="${8:-{}}" coding_agent_selection_json="${9:-{}}"
+
+  jq -n \
+    --slurpfile ticket "$ticket_file" \
+    --arg project_root "$PROJECT_ROOT" \
+    --arg config_root "$CONFIG_ROOT" \
+    --arg run_id "${RUN_ID:-}" \
+    --arg run_dir "${RUN_DIR:-}" \
+    --arg worktree "$worktree" \
+    --arg attempt "$attempt" \
+    --arg retry_mode "$retry_mode" \
+    --arg execution_phase "$execution_phase" \
+    --arg previous_result_file "$previous_result_file" \
+    --arg project_context_file "$(_shared_project_context_current_file)" \
+    --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
+    --arg spec_file "$(_shared_spec_file)" \
+    --arg research_file "$(_shared_research_file)" \
+    --arg synthesis_file "$(_run_synthesis_file)" \
+    --arg run_state_file "$(_run_state_file)" \
+    --argjson verification_contract "$verification_contract_json" \
+    --argjson coding_agent_selection "$coding_agent_selection_json" \
+    '{
+      task:"orchestrator_brief",
+      project_root:$project_root,
+      config_root:$config_root,
+      run_id:$run_id,
+      run_dir:$run_dir,
+      worktree:$worktree,
+      attempt:($attempt | tonumber),
+      retry_mode:$retry_mode,
+      execution_phase:$execution_phase,
+      previous_result_file:(if $previous_result_file == "" then null else $previous_result_file end),
+      project_context_file:$project_context_file,
+      project_context_metadata_file:$project_context_metadata_file,
+      spec_file:$spec_file,
+      research_file:$research_file,
+      synthesis_file:$synthesis_file,
+      run_state_file:$run_state_file,
+      ticket:$ticket[0],
+      verification_contract:$verification_contract,
+      worker_coding_agent_selection:$coding_agent_selection
+    }' > "$request_file"
+}
+
+_orchestrator_brief_json() {
+  local ticket_file="$1" worktree="$2" attempt="$3" retry_mode="$4" execution_phase="$5" previous_result_file="$6" verification_contract_json="$7" coding_agent_selection_json="$8"
+  local report_dir request_file output_file prompt_file log_file validated_json
+
+  if [[ "${ORCHESTRATOR_BRIEF_ENABLED:-1}" == '0' ]]; then
+    _agent_task_orchestrator_brief_default_json
+    return 0
+  fi
+
+  report_dir="$(_agent_task_next_dir 'orchestrator_brief')"
+  request_file="$report_dir/request.json"
+  output_file="$report_dir/output.json"
+  prompt_file="$report_dir/prompt.md"
+  log_file="$report_dir/task.log"
+  mkdir -p "$report_dir"
+  _agent_task_write_orchestrator_brief_request \
+    "$request_file" \
+    "$ticket_file" \
+    "$worktree" \
+    "$attempt" \
+    "$retry_mode" \
+    "$execution_phase" \
+    "$previous_result_file" \
+    "$verification_contract_json" \
+    "$coding_agent_selection_json"
+
+  if ! _agent_task_run \
+    'orchestrator_brief' \
+    "$(_agent_task_orchestrator_brief_prompt_asset)" \
+    "$request_file" \
+    "$output_file" \
+    "$prompt_file" \
+    "$log_file" \
+    "$worktree" \
+    "${SYNTHESIS_TIMEOUT:-300}"; then
+    validated_json="$(_agent_task_orchestrator_brief_default_json)"
+    printf '%s\n' "$validated_json" > "$output_file"
+    printf '%s\n' "$validated_json" \
+      | jq -c --arg request_file "$request_file" --arg output_file "$output_file" --arg prompt_file "$prompt_file" --arg log_file "$log_file" \
+          '. + {request_file:$request_file, output_file:$output_file, prompt_file:$prompt_file, log_file:$log_file}'
+    return 0
+  fi
+
+  validated_json="$(_agent_task_validate_orchestrator_brief "$output_file")"
+  printf '%s\n' "$validated_json" > "$output_file"
+  printf '%s\n' "$validated_json" \
+    | jq -c --arg request_file "$request_file" --arg output_file "$output_file" --arg prompt_file "$prompt_file" --arg log_file "$log_file" \
+        '. + {request_file:$request_file, output_file:$output_file, prompt_file:$prompt_file, log_file:$log_file}'
+}
+
 # ── Markdown Draft Validation ─────────────────────────────────────────────────
 _agent_task_validate_markdown_result() {
   local output_file="$1" field_name="$2"
@@ -439,4 +603,8 @@ _agent_task_quality_review_prompt_asset() {
 
 _agent_task_scan_sufficiency_prompt_asset() {
   printf '%s\n' 'prompts/tasks/SCAN_SUFFICIENCY.md'
+}
+
+_agent_task_orchestrator_brief_prompt_asset() {
+  printf '%s\n' 'prompts/tasks/ORCHESTRATOR_BRIEF.md'
 }

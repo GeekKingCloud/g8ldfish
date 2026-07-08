@@ -999,8 +999,8 @@ CODING_AGENT_DEFAULT=$(_config_default_value CODING_AGENT_DEFAULT)
 # original model.
 CODING_AGENT_MODEL_DEFAULT=$(_config_default_value CODING_AGENT_MODEL_DEFAULT)
 # Optional coding-agent adapter for run-level g8ldfish tasks,
-# such as scan/spec aggregation, batch assessment, reevaluation, recovery, and
-# check reports. Leave blank to use CODING_AGENT_DEFAULT.
+# such as scan/spec aggregation, worker handoff briefs, batch assessment,
+# reevaluation, recovery, and check reports. Leave blank to use CODING_AGENT_DEFAULT.
 ORCHESTRATOR_CODING_AGENT_DEFAULT=$(_config_default_value ORCHESTRATOR_CODING_AGENT_DEFAULT)
 # Optional model passed to fresh orchestrator-task sessions. Leave blank to
 # inherit CODING_AGENT_MODEL_DEFAULT when ORCHESTRATOR_CODING_AGENT_DEFAULT is blank,
@@ -1067,6 +1067,11 @@ ENABLE_INDEPENDENT_VERIFY=$(_config_default_value ENABLE_INDEPENDENT_VERIFY)
 ADAPTER_TIMEOUT=$(_config_default_value ADAPTER_TIMEOUT)
 # Time budget for synthesis workers, in seconds.
 SYNTHESIS_TIMEOUT=$(_config_default_value SYNTHESIS_TIMEOUT)
+# Final reevaluation gets separate attempts because it is the final PR trust gate.
+REEVALUATION_MAX_ATTEMPTS=$(_config_default_value REEVALUATION_MAX_ATTEMPTS)
+REEVALUATION_TIMEOUT_ATTEMPT_1=$(_config_default_value REEVALUATION_TIMEOUT_ATTEMPT_1)
+REEVALUATION_TIMEOUT_ATTEMPT_2=$(_config_default_value REEVALUATION_TIMEOUT_ATTEMPT_2)
+REEVALUATION_TIMEOUT_ATTEMPT_3=$(_config_default_value REEVALUATION_TIMEOUT_ATTEMPT_3)
 EOF
 }
 
@@ -1475,6 +1480,8 @@ _load_config() {
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
   export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
+  export REEVALUATION_MAX_ATTEMPTS REEVALUATION_TIMEOUT_ATTEMPT_1
+  export REEVALUATION_TIMEOUT_ATTEMPT_2 REEVALUATION_TIMEOUT_ATTEMPT_3
   export MAX_FAILURES QUALITY_PROFILE ENABLE_INDEPENDENT_VERIFY
   export VERBOSE_OUTPUT
   export CODING_AGENT_DEFAULT CODING_AGENT_MODEL_DEFAULT

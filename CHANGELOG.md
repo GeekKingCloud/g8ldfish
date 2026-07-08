@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added an orchestrator brief agent task before worker launches so run-level context can be compressed into a validated, advisory handoff for the selected worker.
+- Added a dedicated final reevaluation retry budget with three default attempts at 300s, 420s, and 600s.
+- Changed exhausted final-review infrastructure failures to report `unconfirmed` instead of making the product goal look definitively failed.
+- Improved run/check output for completed ticket lists, empty fields, PR readiness, and final-review recovery guidance.
 - Changed run scratch cleanup so completed runs, fresh runs, and `clean` remove disposable `runs/<id>/tmp/` data and g8ldfish-owned worktrees while preserving small run evidence.
 - Changed normal `retry` to preserve selected failed-run scratch for `check` and diagnosis; `retry --reset --dangerous` and `clean --dangerous` remain the explicit cleanup/reset paths.
 - Added `g8ldfish resume [latest|RUN_ID]` as the explicit same-run continuation command, with `awaken` and `unpause` aliases.
