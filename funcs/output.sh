@@ -155,6 +155,7 @@ _activity_enabled() {
 
 _activity_start() {
   local message="$1"
+  local frame_width=8
   # The non-ASCII bubble and reversed C are intentional g8ldfish branding for
   # interactive terminals. This path is TTY-only and never touches JSON stdout.
   local frames=(
@@ -170,14 +171,15 @@ _activity_start() {
   _activity_stop
   _ACTIVITY_MESSAGE="$(_terminal_safe_line "$message")"
   printf '\033[?25l' >&2
+  printf '  \033[s%*s %s ' "$frame_width" "" "$_ACTIVITY_MESSAGE" >&2
   (
     local i=0 frame
     while true; do
       frame="${frames[$i]}"
       if _color_output_enabled; then
-        printf '\r\033[K  %s%s%s %s ' "$(_color_code active)" "$frame" "$(_color_code reset)" "$_ACTIVITY_MESSAGE" >&2
+        printf '\033[u%s%s%s' "$(_color_code active)" "$frame" "$(_color_code reset)" >&2
       else
-        printf '\r\033[K  %s %s ' "$frame" "$_ACTIVITY_MESSAGE" >&2
+        printf '\033[u%s' "$frame" >&2
       fi
       i=$(( (i + 1) % ${#frames[@]} ))
       sleep 0.2
