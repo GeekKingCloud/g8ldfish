@@ -102,6 +102,10 @@ _check_next_steps_json() {
       completed)
         if [[ "$(printf '%s\n' "$summary_json" | jq -r '.ready_for_pr // false')" == 'true' ]]; then
           steps_json="$(jq -nc --arg pr_message "$(printf '%s\n' "$summary_json" | jq -r '.pr_message_file // empty')" '[{ticket_id:null,category:"run",reason:"completed",recommended_next_step:"review_pr",command:(if $pr_message == "" then "Review the completed run summary." else "Review PR message: " + $pr_message end)}]')"
+        elif [[ "$(printf '%s\n' "$summary_json" | jq -r '.spec_reevaluation.status // empty')" == 'unconfirmed' ]]; then
+          steps_json="$(jq -nc \
+            --arg fix "$(printf '%s\n' "$summary_json" | jq -r '.recovery.recommended_fix // "Rerun the final review before preparing a PR."')" \
+            '[{ticket_id:null,category:"run",reason:"final_review_unconfirmed",recommended_next_step:"final_review_recovery",command:$fix}]')"
         else
           steps_json='[{"ticket_id":null,"category":"run","reason":"completed","recommended_next_step":"none","command":"No retry needed."}]'
         fi
@@ -615,13 +619,13 @@ _print_check_report() {
     print_field 'Ticket' "$(printf '%s\n' "$report_json" | jq -r '.ticket_id')"
   fi
   print_field 'Status' "$(printf '%s\n' "$report_json" | jq -r '.status')"
-  print_field 'Goal status' "$(printf '%s\n' "$report_json" | jq -r '.goal_status // ""')"
-  print_field 'Ready for PR' "$(printf '%s\n' "$report_json" | jq -r '.ready_for_pr')"
-  print_field 'Processed' "$(printf '%s\n' "$report_json" | jq -r '.processed | join(", ")')"
-  print_field 'Failed' "$(printf '%s\n' "$report_json" | jq -r '.failed | join(", ")')"
-  print_field 'Blocked' "$(printf '%s\n' "$report_json" | jq -r '.blocked | join(", ")')"
-  print_field 'Pending proof' "$(printf '%s\n' "$report_json" | jq -r '.pending_proof | join(", ")')"
-  print_field 'Awaiting approval' "$(printf '%s\n' "$report_json" | jq -r '.approval_needed | join(", ")')"
+  print_field 'Final review' "$(printf '%s\n' "$report_json" | jq -r '.spec_reevaluation.status // "-"')"
+  print_field 'PR readiness' "$(printf '%s\n' "$report_json" | jq -r 'if .ready_for_pr == true then "ready" elif .ready_for_pr == false then "not ready" else "-" end')"
+  print_field 'Completed' "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
+  print_field 'Failed' "$(printf '%s\n' "$report_json" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
+  print_field 'Blocked' "$(printf '%s\n' "$report_json" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')"
+  print_field 'Pending proof' "$(printf '%s\n' "$report_json" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')"
+  print_field 'Awaiting approval' "$(printf '%s\n' "$report_json" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')"
   summary_file="$(printf '%s\n' "$report_json" | jq -r '.summary_file // empty')"
   [[ -n "$summary_file" ]] || summary_file='not written'
   print_field 'Summary' "$summary_file"
@@ -631,9 +635,30 @@ _print_check_report() {
   if [[ "$(printf '%s\n' "$report_json" | jq -r 'has("fix")')" == "true" ]]; then
     print_field 'Fix report' "$(printf '%s\n' "$report_json" | jq -r '.fix.fix_file')"
   fi
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
+    _print_check_recovery_guidance "$report_json"
+  fi
 
   _print_check_issues "$report_json"
   _print_check_next_steps "$report_json"
+}
+
+_print_check_recovery_guidance() {
+  local report_json="$1"
+
+  _out ''
+  print_section 'Recovery Guidance'
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.error // empty')" != '' ]]; then
+    print_field 'Error' "$(printf '%s\n' "$report_json" | jq -r '.recovery.error')"
+  fi
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix // empty')" != '' ]]; then
+    print_field 'Recommended fix' "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix')"
+  fi
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.agent_fix_prompt // empty')" != '' ]]; then
+    _out ''
+    print_section 'Agent Fix Prompt'
+    printf '%s\n' "$report_json" | jq -r '.recovery.agent_fix_prompt'
+  fi
 }
 
 _print_check_issues() {

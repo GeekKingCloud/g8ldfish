@@ -242,8 +242,18 @@ _write_pr_message_artifact() {
       if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.reason // empty')" != '' ]]; then
         printf -- '- Reason: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.reason')"
       fi
+      if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.error // empty')" != '' ]]; then
+        printf -- '- Error: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.error')"
+      fi
+      if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix // empty')" != '' ]]; then
+        printf -- '- Recommended fix: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix')"
+      fi
       if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id // empty')" != '' ]]; then
         printf -- '- Child g8ldfish run: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.child_orchestrator_run_id')"
+      fi
+      if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt // empty')" != '' ]]; then
+        printf '\n## Agent Fix Prompt\n\n'
+        printf '%s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt')"
       fi
     fi
     if [[ -s "$(_shared_changelog_file)" ]]; then

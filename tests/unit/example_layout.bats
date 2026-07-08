@@ -94,7 +94,7 @@ setup() {
       .backlog_complete == true and
       .rolled_up_branch == \"g8ldfish\" and
       (.spec_reevaluation | type == \"object\") and
-      (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\"]))
+      (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\",\"error\",\"recommended_fix\",\"agent_fix_prompt\"]))
     " .g8ldfish.example/internal/orchestrator/runs/001/summary.json >/dev/null
   '
   [ "$status" -eq 0 ]

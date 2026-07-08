@@ -35,6 +35,9 @@
     "status": "not_needed",
     "reason": null,
     "round": 0,
-    "parent_run_id": null
+    "parent_run_id": null,
+    "error": null,
+    "recommended_fix": null,
+    "agent_fix_prompt": null
   }
 }

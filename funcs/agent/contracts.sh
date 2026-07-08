@@ -576,11 +576,13 @@ _default_spec_reevaluation_json() {
   local status="${1:-failed}"
   local summary_text="${2:-Spec reevaluation did not complete cleanly.}"
   local pr_summary="${3:-The integrated branch still needs manual spec reevaluation before it is ready for a trustworthy PR.}"
+  local validation_status="${4:-}"
 
   jq -nc \
     --arg status "$status" \
     --arg summary_text "$summary_text" \
     --arg pr_summary "$pr_summary" \
+    --arg validation_status "$validation_status" \
     '{
       status: $status,
       goal_accomplished: ($status == "accomplished"),
@@ -588,7 +590,7 @@ _default_spec_reevaluation_json() {
       why_not: (if $status == "accomplished" then [] else [$summary_text] end),
       evidence: [],
       pr_summary: $pr_summary
-    }'
+    } + (if $validation_status == "" then {} else {validation_status:$validation_status} end)'
 }
 
 _read_spec_reevaluation_json() {
@@ -598,24 +600,27 @@ _read_spec_reevaluation_json() {
     _default_spec_reevaluation_json \
       'failed' \
       'Spec reevaluation did not produce its JSON report.' \
-      'Spec reevaluation did not finish cleanly, so the PR draft should call that out before merging.'
+      'Spec reevaluation did not finish cleanly, so the PR draft should call that out before merging.' \
+      'missing_json'
     return 0
   fi
 
   if ! jq -e '
-    (.status == "accomplished" or .status == "partially_accomplished" or .status == "not_accomplished" or .status == "failed" or .status == "not_run")
+    (.status == "accomplished" or .status == "partially_accomplished" or .status == "not_accomplished" or .status == "unconfirmed" or .status == "failed" or .status == "not_run")
     and (.goal_accomplished | type == "boolean")
     and (.summary | type == "string")
     and (.why_not | type == "array")
     and (.evidence | type == "array")
     and (.pr_summary | type == "string")
+    and ((.status == "accomplished") == (.goal_accomplished == true))
     and all(.why_not[]?; type == "string")
     and all(.evidence[]?; type == "string")
   ' "$report_file" > /dev/null 2>&1; then
     _default_spec_reevaluation_json \
       'failed' \
       'Spec reevaluation wrote invalid JSON.' \
-      'The reevaluation artifact was invalid, so the PR draft should not claim the spec is met.'
+      'The reevaluation artifact was invalid, so the PR draft should not claim the spec is met.' \
+      'invalid_json'
     return 0
   fi
 
@@ -711,6 +716,12 @@ _write_recovery_plan_from_json() {
     printf -- '- Status: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.status')"
     printf -- '- Failure mode: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.failure_mode')"
     printf -- '- Summary: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.summary')"
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.error // empty')" != '' ]]; then
+      printf -- '- Error: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.error')"
+    fi
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix // empty')" != '' ]]; then
+      printf -- '- Recommended fix: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix')"
+    fi
     printf '\n## Unmet Goals\n\n'
     if [[ "$(printf '%s\n' "$recovery_json" | jq '.unmet_goals | length')" -gt 0 ]]; then
       printf '%s\n' "$recovery_json" | jq -r '.unmet_goals[] | "- " + .'
@@ -728,6 +739,10 @@ _write_recovery_plan_from_json() {
       printf '%s\n' "$recovery_json" | jq -r '.repairs[] | "- " + .'
     else
       printf -- '- No automatic repair actions were deemed safe.\n'
+    fi
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt // empty')" != '' ]]; then
+      printf '\n## Agent Fix Prompt\n\n'
+      printf '%s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt')"
     fi
   } > "$report_file"
 }

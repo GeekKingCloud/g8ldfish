@@ -62,12 +62,14 @@ JSON
   run_recovery_helper '
     printf "a=%s\n" "$(_goal_status_from_reevaluation_json "{\"status\":\"accomplished\"}")"
     printf "p=%s\n" "$(_goal_status_from_reevaluation_json "{\"status\":\"partially_accomplished\"}")"
+    printf "u=%s\n" "$(_goal_status_from_reevaluation_json "{\"status\":\"unconfirmed\"}")"
     printf "n=%s\n" "$(_goal_status_from_reevaluation_json "{\"status\":\"failed\"}")"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"a=accomplished"* ]]
   [[ "$output" == *"p=partially_accomplished"* ]]
-  [[ "$output" == *"n=not_accomplished"* ]]
+  [[ "$output" == *"u=unconfirmed"* ]]
+  [[ "$output" == *"n=unconfirmed"* ]]
 }
 
 @test "_post_reevaluation_recovery_json returns not_needed when the goal is accomplished" {
@@ -90,4 +92,6 @@ JSON
   [ -f "$RUN_DIR/recovery-plan.md" ]
   grep -q '^# Recovery Plan' "$RUN_DIR/recovery-plan.md"
   grep -q '^## Repairs' "$RUN_DIR/recovery-plan.md"
+  grep -q 'Recommended fix:' "$RUN_DIR/recovery-plan.md"
+  grep -q '^## Agent Fix Prompt' "$RUN_DIR/recovery-plan.md"
 }

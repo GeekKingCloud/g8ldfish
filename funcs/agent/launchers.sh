@@ -1138,7 +1138,7 @@ _run_verifier_agent() {
 }
 
 _run_reevaluation_agent() {
-  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6"
+  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6" timeout_seconds="${7:-${SYNTHESIS_TIMEOUT:-300}}"
 
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
@@ -1159,9 +1159,9 @@ _run_reevaluation_agent() {
     export ORCHESTRATOR_AGENT_ID="$agent_id"
     export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="reevaluate"
-    export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
     cd "$worktree"
-    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'reevaluate' "$reevaluation_report_file" '' 'Spec reevaluation worker'
+    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "$timeout_seconds" "$log_file" "$agent_id" 'reevaluate' "$reevaluation_report_file" '' 'Spec reevaluation worker'
   )
 }
 
@@ -1221,43 +1221,137 @@ _run_batch_assessment_agent() {
   )
 }
 
+_reevaluation_timeout_seconds() {
+  local attempt="$1" configured=""
+  case "$attempt" in
+    1) configured="${REEVALUATION_TIMEOUT_ATTEMPT_1:-}" ;;
+    2) configured="${REEVALUATION_TIMEOUT_ATTEMPT_2:-}" ;;
+    3) configured="${REEVALUATION_TIMEOUT_ATTEMPT_3:-}" ;;
+    *) configured="${REEVALUATION_TIMEOUT_ATTEMPT_3:-}" ;;
+  esac
+
+  if _timeout_is_positive_integer "$configured"; then
+    printf '%s\n' "$configured"
+  elif _timeout_is_positive_integer "${SYNTHESIS_TIMEOUT:-}"; then
+    printf '%s\n' "$SYNTHESIS_TIMEOUT"
+  else
+    printf '300\n'
+  fi
+}
+
 _run_spec_reevaluation() {
   local worktree="$1" processed_json="$2" failed_json="$3" blocked_json="$4"
   local prompt_file log_file reevaluation_json_file reevaluation_report_file reevaluation_agent_id
+  local attempt_json_file attempt_report_file
   local reevaluation_rc reevaluation_json timeout_meta_file timeout_meta_json summary_text pr_summary
+  local max_attempts attempt timeout_seconds attempts_json attempt_json attempt_status
 
   prompt_file="$RUN_DIR/notes/spec-reevaluation.prompt.md"
   log_file="$RUN_DIR/logs/spec-reevaluation.log"
   reevaluation_json_file="$(_run_spec_reevaluation_json_file)"
   reevaluation_report_file="$(_run_spec_reevaluation_report_file)"
-  reevaluation_agent_id="${RUN_ID}-spec-reevaluation"
-  timeout_meta_file="$(_agent_timeout_meta_file "$reevaluation_agent_id")"
-
-  rm -f "$reevaluation_json_file" "$timeout_meta_file"
-  : > "$reevaluation_report_file"
-  _write_spec_reevaluation_prompt "$prompt_file" "$reevaluation_json_file" "$reevaluation_report_file" "$processed_json" "$failed_json" "$blocked_json"
-
-  if _run_reevaluation_agent "$worktree" "$prompt_file" "$log_file" "$reevaluation_agent_id" "$reevaluation_json_file" "$reevaluation_report_file"; then
-    reevaluation_rc=0
-  else
-    reevaluation_rc=$?
+  attempts_json='[]'
+  max_attempts="${REEVALUATION_MAX_ATTEMPTS:-3}"
+  if ! _timeout_is_positive_integer "$max_attempts"; then
+    max_attempts=3
   fi
 
-  if [[ "$reevaluation_rc" -ne 0 ]]; then
+  rm -f "$reevaluation_json_file"
+  : > "$reevaluation_report_file"
+
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    timeout_seconds="$(_reevaluation_timeout_seconds "$attempt")"
+    reevaluation_agent_id="${RUN_ID}-spec-reevaluation-attempt-${attempt}"
+    timeout_meta_file="$(_agent_timeout_meta_file "$reevaluation_agent_id")"
+    attempt_json_file="$RUN_DIR/spec-reevaluation.attempt-${attempt}.json"
+    attempt_report_file="$RUN_DIR/spec-reevaluation.attempt-${attempt}.md"
+    if [[ "$attempt" -gt 1 ]]; then
+      prompt_file="$RUN_DIR/notes/spec-reevaluation.attempt-${attempt}.prompt.md"
+      log_file="$RUN_DIR/logs/spec-reevaluation.attempt-${attempt}.log"
+    fi
+
+    rm -f "$attempt_json_file" "$timeout_meta_file"
+    : > "$attempt_report_file"
+    _write_spec_reevaluation_prompt "$prompt_file" "$attempt_json_file" "$attempt_report_file" "$processed_json" "$failed_json" "$blocked_json"
+    _run_logf 'Final spec reevaluation attempt %s/%s started (budget=%ss).' "$attempt" "$max_attempts" "$timeout_seconds"
+
+    if _run_reevaluation_agent "$worktree" "$prompt_file" "$log_file" "$reevaluation_agent_id" "$attempt_json_file" "$attempt_report_file" "$timeout_seconds"; then
+      reevaluation_rc=0
+    else
+      reevaluation_rc=$?
+    fi
+
     timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
-    summary_text='Spec reevaluation failed before it could finish assessing the integrated branch.'
-    pr_summary='The run rolled up successfully, but the final spec reevaluation did not complete cleanly. The PR draft should call out that this branch still needs a manual end-to-end read against the spec.'
+    attempt_json="$(jq -nc \
+      --argjson attempt "$attempt" \
+      --argjson timeout "$timeout_seconds" \
+      --argjson rc "$reevaluation_rc" \
+      --arg log_file "$log_file" \
+      --arg json_file "$attempt_json_file" \
+      --arg report_file "$attempt_report_file" \
+      --argjson timeout_meta "$timeout_meta_json" \
+      '{
+        attempt:$attempt,
+        timeout_seconds:$timeout,
+        exit_code:$rc,
+        log_file:$log_file,
+        json_file:$json_file,
+        report_file:$report_file,
+        timed_out:($rc == 124),
+        timeout_meta:$timeout_meta
+      }')"
+    attempts_json="$(jq -nc --argjson existing "$attempts_json" --argjson attempt_json "$attempt_json" '$existing + [$attempt_json]')"
+
+    if [[ "$reevaluation_rc" -eq 0 ]]; then
+      reevaluation_json="$(_read_spec_reevaluation_json "$attempt_json_file")"
+      attempt_status="$(printf '%s\n' "$reevaluation_json" | jq -r '.validation_status // empty')"
+      if [[ "$attempt_status" == 'invalid_json' || "$attempt_status" == 'missing_json' ]]; then
+        attempts_json="$(jq -nc --argjson attempts "$attempts_json" --argjson attempt "$attempt" --arg validation_status "$attempt_status" '[
+          $attempts[]
+          | if .attempt == $attempt then . + {validation_status:$validation_status} else . end
+        ]')"
+        _write_spec_reevaluation_report_from_json "$reevaluation_json" "$attempt_report_file"
+        _run_logf 'Final spec reevaluation attempt %s/%s produced invalid or missing JSON; retrying if budget remains.' "$attempt" "$max_attempts"
+        reevaluation_rc=1
+        continue
+      fi
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" '
+        .attempts = $attempts
+        | .final_review_attempt = ($attempts | length)
+        | .final_review_attempts = ($attempts | length)
+        | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
+        | .review_infrastructure_status = "completed"
+      ')"
+      printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
+      cp "$attempt_report_file" "$reevaluation_report_file"
+      _run_logf 'Final spec reevaluation attempt %s/%s finished cleanly.' "$attempt" "$max_attempts"
+      break
+    fi
+
+    _run_logf 'Final spec reevaluation attempt %s/%s failed with exit code %s.' "$attempt" "$max_attempts" "$reevaluation_rc"
+  done
+
+  if [[ "$reevaluation_rc" -ne 0 ]]; then
+    summary_text='Final review could not confirm whether the integrated branch satisfies the shared spec.'
+    pr_summary='The run integrated all scheduled tickets, but g8ldfish could not complete the final review. Treat the branch as implementation-complete but not PR-ready until an agent or human reruns the end-to-end spec review.'
     if [[ "$reevaluation_rc" -eq 124 ]]; then
-      summary_text='Spec reevaluation timed out before it could finish assessing the integrated branch.'
-      pr_summary='The run rolled up successfully, but the final spec reevaluation timed out. The PR draft should explicitly note that end-to-end spec validation still needs a manual pass.'
+      summary_text='Final review timed out before it could confirm whether the integrated branch satisfies the shared spec.'
+      pr_summary='The run integrated all scheduled tickets, but the final review timed out. Treat the branch as implementation-complete but not PR-ready until an agent or human reruns the end-to-end spec review.'
     fi
-    reevaluation_json="$(_default_spec_reevaluation_json 'failed' "$summary_text" "$pr_summary")"
-    if [[ "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" != '' ]]; then
-      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --arg timeout_summary "$(printf '%s\n' "$timeout_meta_json" | jq -r '.timeout_summary // empty')" '.evidence += [$timeout_summary]')"
-    fi
-    printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
-  else
-    reevaluation_json="$(_read_spec_reevaluation_json "$reevaluation_json_file")"
+    reevaluation_json="$(_default_spec_reevaluation_json 'unconfirmed' "$summary_text" "$pr_summary")"
+    reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" '
+      .attempts = $attempts
+      | .final_review_attempt = ($attempts | length)
+      | .final_review_attempts = ($attempts | length)
+      | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
+      | .review_infrastructure_status = "failed"
+      | .evidence += ($attempts | map(
+          "Final review attempt " + (.attempt | tostring) + " exited " + (.exit_code | tostring)
+          + " after a " + (.timeout_seconds | tostring) + "s budget."
+          + (if ((.validation_status // "") != "") then " Artifact validation: " + .validation_status + "." else "" end)
+          + (if ((.timeout_meta.timeout_summary // "") != "") then " " + .timeout_meta.timeout_summary else "" end)
+        ))
+    ')"
     printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
   fi
 

@@ -1289,6 +1289,208 @@ SCRIPT
   grep -q 'The integrated branch appears to meet the stated product goal' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
 }
 
+@test "run retries final reevaluation with escalating budgets before accepting a clean review" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+REEVALUATION_MAX_ATTEMPTS=3
+REEVALUATION_TIMEOUT_ATTEMPT_1=300
+REEVALUATION_TIMEOUT_ATTEMPT_2=420
+REEVALUATION_TIMEOUT_ATTEMPT_3=600
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf '%s\n' "$ORCHESTRATOR_TIMEOUT" >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-budgets.log"
+    attempt_count="$(wc -l < "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-budgets.log" | tr -d ' ')"
+    if [[ "$attempt_count" -lt 3 ]]; then
+      exit 124
+    fi
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "accomplished",
+  "goal_accomplished": true,
+  "summary": "The integrated branch satisfies the shared spec after retry.",
+  "why_not": [],
+  "evidence": ["done.txt exists after the final review retry."],
+  "pr_summary": "Ready after final review retry."
+}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "accomplished" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "3" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_budget_seconds')" = "600" ]
+  [ "$(tr '\n' ',' < "$PROJECT_ROOT/reevaluation-budgets.log" | sed 's/,$//')" = "300,420,600" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.md" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/logs/spec-reevaluation.attempt-3.log" ]
+}
+
+@test "run retries invalid final reevaluation artifacts before accepting a clean review" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    attempts_file="$ORCHESTRATOR_PROJECT_ROOT/reevaluation-invalid-attempts.log"
+    printf 'attempt\n' >> "$attempts_file"
+    attempt_count="$(wc -l < "$attempts_file" | tr -d ' ')"
+    if [[ "$attempt_count" -eq 1 ]]; then
+      printf 'not json\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+      exit 0
+    fi
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "accomplished",
+  "goal_accomplished": true,
+  "summary": "The integrated branch satisfies the shared spec after invalid output retry.",
+  "why_not": [],
+  "evidence": ["The second final review artifact was valid."],
+  "pr_summary": "Ready after final review artifact retry."
+}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "2" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].validation_status')" = "invalid_json" ]
+}
+
+@test "run does not retry a valid not-accomplished final reevaluation verdict" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'attempt\n' >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-verdict-attempts.log"
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "not_accomplished",
+  "goal_accomplished": false,
+  "summary": "The final review found a real product gap.",
+  "why_not": ["Expected product behavior is still missing."],
+  "evidence": ["The implementation was reviewed and did not satisfy the spec."],
+  "pr_summary": "Not ready because the final review found a product gap."
+}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_accomplished" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(wc -l < "$PROJECT_ROOT/reevaluation-verdict-attempts.log" | tr -d ' ')" = "1" ]
+}
+
+@test "run does not retry a valid partially-accomplished final reevaluation verdict" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'attempt\n' >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-partial-attempts.log"
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "partially_accomplished",
+  "goal_accomplished": false,
+  "summary": "The final review found partial progress with a remaining product gap.",
+  "why_not": ["One spec item is still incomplete."],
+  "evidence": ["The implementation was reviewed and partially satisfies the spec."],
+  "pr_summary": "Not ready because final review found a remaining product gap."
+}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "partially_accomplished" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(wc -l < "$PROJECT_ROOT/reevaluation-partial-attempts.log" | tr -d ' ')" = "1" ]
+}
+
+@test "run reports final review as unconfirmed after reevaluation attempts are exhausted" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+REEVALUATION_MAX_ATTEMPTS=3
+REEVALUATION_TIMEOUT_ATTEMPT_1=300
+REEVALUATION_TIMEOUT_ATTEMPT_2=420
+REEVALUATION_TIMEOUT_ATTEMPT_3=600
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf '%s\n' "$ORCHESTRATOR_TIMEOUT" >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-failed-budgets.log"
+    exit 124
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.goal_status')" = "unconfirmed" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "unconfirmed" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "3" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.review_infrastructure_status')" = "failed" ]
+  [ "$(printf '%s' "$output" | jq -r '.recovery.status')" = "manual_review_required" ]
+  [ "$(printf '%s' "$output" | jq -r '.recovery.recommended_fix')" != "null" ]
+  [ "$(printf '%s' "$output" | jq -r '.recovery.agent_fix_prompt')" != "null" ]
+  grep -q '^## Agent Fix Prompt' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+}
+
 @test "run keeps the final PR draft honest when the backlog is complete but the spec is still unmet" {
   mkdir -p "$CONFIG_ROOT/spec"
   cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
@@ -2047,9 +2249,8 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   "status": "accomplished",
   "goal_accomplished": true,
   "summary": "Spec satisfied.",
-  "remaining_gaps": [],
+  "why_not": [],
   "evidence": ["Routed reevaluation ran."],
-  "recommended_next_step": "prepare_pr",
   "pr_summary": "Ready."
 }
 JSON

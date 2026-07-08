@@ -113,6 +113,44 @@ write_active_run() {
 JSON
 }
 
+write_unconfirmed_run() {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results" "$ORCHESTRATOR_ROOT/runs/001/logs" "$ORCHESTRATOR_ROOT/runs/001/notes"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/summary.json" <<'JSON'
+{
+  "status": "completed",
+  "run_id": "001",
+  "run_dir": "RUN_DIR",
+  "state_file": "STATE_FILE",
+  "goal_status": "unconfirmed",
+  "ready_for_pr": false,
+  "processed": ["1"],
+  "failed": [],
+  "blocked": [],
+  "pending_proof": [],
+  "approval_needed": [],
+  "issues": [],
+  "backlog_complete": true,
+  "spec_reevaluation": {
+    "status": "unconfirmed",
+    "goal_accomplished": false,
+    "summary": "Final review timed out before it could confirm whether the integrated branch satisfies the shared spec.",
+    "why_not": ["Final review timed out before it could confirm whether the integrated branch satisfies the shared spec."],
+    "evidence": ["Final review attempt 3 exited 124 after a 600s budget."],
+    "pr_summary": "The run integrated all scheduled tickets, but the final review timed out."
+  },
+  "recovery": {
+    "status": "manual_review_required",
+    "reason": "Final review timed out before it could confirm whether the integrated branch satisfies the shared spec.",
+    "round": 0,
+    "parent_run_id": null,
+    "error": "Final review used 3 attempt(s); last attempt 3 log: logs/spec-reevaluation.attempt-3.log.",
+    "recommended_fix": "Rerun or repair the final review proof path, then confirm the durable integration branch against the spec before preparing a PR.",
+    "agent_fix_prompt": "Inspect g8ldfish run 001 final review artifacts and rerun the final review honestly."
+  }
+}
+JSON
+}
+
 write_presummary_run() {
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001/runtime/adapter"
   cat > "$ORCHESTRATOR_ROOT/runs/001/state.json" <<'JSON'
@@ -255,6 +293,26 @@ SCRIPT
   [[ "$output" == *"inspect_pre_summary_failure"* ]]
   [[ "$output" != *"Ticket null"* ]]
   [[ "$output" != *"has no summary yet"* ]]
+}
+
+@test "check prints final-review recovery guidance and empty lists clearly" {
+  write_unconfirmed_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Final review        unconfirmed"* ]]
+  [[ "$output" == *"PR readiness        not ready"* ]]
+  [[ "$output" == *"Failed              -"* ]]
+  [[ "$output" == *"Blocked             -"* ]]
+  [[ "$output" == *"Pending proof       -"* ]]
+  [[ "$output" == *"Awaiting approval   -"* ]]
+  [[ "$output" == *"Recovery Guidance"* ]]
+  [[ "$output" == *"Recommended fix"* ]]
+  [[ "$output" == *"Agent Fix Prompt"* ]]
+  [[ "$output" == *"final_review_unconfirmed"* ]]
+  [[ "$output" != *"No retry needed."* ]]
 }
 
 @test "check report prompt includes file-backed role and repository instructions" {

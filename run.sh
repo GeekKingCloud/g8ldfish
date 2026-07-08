@@ -210,21 +210,37 @@ else
   print_banner 'g8ldfish run'
   print_field 'Run' "$RUN_ID"
   print_field 'Status' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status')"
-  print_field 'Processed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.processed | join(", ")')"
-  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.failed | join(", ")')"
-  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.blocked | join(", ")')"
-  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pending_proof | join(", ")')"
-  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.approval_needed | join(", ")')"
-  print_field 'Quality profile' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.quality_profile // ""')"
-  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // ""')"
-  print_field 'Spec goal' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.status // ""')"
-  print_field 'Goal status' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.goal_status // ""')"
-  print_field 'Ready for PR' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.ready_for_pr')"
+  print_field 'Completed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
+  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
+  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')"
+  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')"
+  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')"
+  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // "-"')"
+  print_field 'Final review' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.status // "-"')"
+  print_field 'PR readiness' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if .ready_for_pr == true then "ready" else "not ready" end')"
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
-    print_field 'Recovery' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status')"
+    print_field 'Manual follow-up' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status')"
   fi
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file // empty')" != '' ]]; then
-    print_field 'PR message' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file')"
+    _out ''
+    print_section 'PR Message'
+    printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.pr_summary // "No PR summary was generated."'
+    print_field 'PR message file' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file')"
+  fi
+  if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
+    _out ''
+    print_section 'Recovery Guidance'
+    if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.error // empty')" != '' ]]; then
+      print_field 'Error' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.error')"
+    fi
+    if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.recommended_fix // empty')" != '' ]]; then
+      print_field 'Recommended fix' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.recommended_fix')"
+    fi
+    if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.agent_fix_prompt // empty')" != '' ]]; then
+      _out ''
+      print_section 'Agent Fix Prompt'
+      printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.agent_fix_prompt'
+    fi
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
   CHECK_REPORT_JSON="$(jq -nc \
