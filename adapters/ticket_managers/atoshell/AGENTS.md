@@ -18,8 +18,11 @@ Use this adapter skill when g8ldfish is executing adapter operations against a l
 - If `Get-Command atoshell` returns more than one result, use only the first result's `.Source`. Do not invoke the whole result array.
 - If no single executable path or command name can be selected, write `{ "ok": false, "error": "..." }` instead of attempting a best-effort launcher.
 - Run Atoshell commands sequentially. Do not launch multiple Atoshell reads or mutations in parallel.
-- Capture command stdout and stderr separately. Parse only stdout as JSON; do not merge stderr or process launcher messages into the JSON text you parse.
-- If stdout is empty or malformed, write a failed adapter response and include any stderr or launcher output in the error message.
+- Capture command stdout as the JSON payload. Do not merge stderr or process launcher messages into JSON you parse.
+- Do not use file-descriptor juggling, custom stream swapping, or shell-specific redirection tricks such as `1>&3`, `3>&1`, or process substitution.
+- Do not launch `pwsh`, `powershell`, `bash`, or another shell just to run an Atoshell command. Use the command execution surface to run the selected Atoshell executable directly with arguments from `request.project_root`.
+- Do not create stderr temp files or generated stream-capture scripts for normal Atoshell operations.
+- If stdout is empty or malformed, write a failed adapter response and include any safely available stderr or launcher output in the error message.
 - Write exactly one JSON object to the requested output file.
 
 ## Inputs
@@ -73,6 +76,9 @@ g8ldfish may also provide:
 - If a launch, quoting, or JSON parsing issue happens, make at most one narrow correction. If the corrected command still fails, write `{ "ok": false, "error": "..." }`.
 - After the output file is written, stop. Do not perform extra parse checks, validation passes, or self-review turns.
 - If you use PowerShell to shape JSON, use `ConvertFrom-Json -NoEnumerate` for Atoshell ticket arrays so single-item arrays remain arrays.
+- In PowerShell, append parsed ticket arrays by enumerating their objects into one result list. Do not assign or append the queue/backlog/done arrays as three elements of the final `tickets` property.
+- In PowerShell, invoke Atoshell with a simple call such as `$jsonText = (& $cmd show $ticketId --json | Out-String).Trim()`. Do not use `1>&3`, `3>&1`, generated stream-capture functions, or multiline process wrappers.
+- Prefer no PowerShell wrapper at all for reads: run commands like `atoshell show <id> --json` or `atoshell list --json` directly, then parse the command stdout you receive.
 
 ### `list_tickets`
 

@@ -57,14 +57,17 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq '.tickets | length')" -eq 0 ]
 }
 
-@test "_adapter_operation_run_operation_raw uses the coding-agent adapter even when a ticket-manager runner exists" {
-  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
+@test "_adapter_operation_run_operation_raw prefers an adapter-owned operation runner when present" {
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'runner-called\n' > "$ORCHESTRATOR_PROJECT_ROOT/runner.log"
+cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
 exit 0
 SCRIPT
-  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/adapter.sh"
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
 
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
@@ -92,9 +95,114 @@ SCRIPT
       _adapter_operation_run_operation_raw list_tickets "{}"
     ' <<< 'leaked-stdin'
   [ "$status" -eq 0 ]
-  [ ! -f "$PROJECT_ROOT/runner.log" ]
+  [ "$(cat "$PROJECT_ROOT/runner.log")" = "runner-called" ]
+  [ ! -f "$PROJECT_ROOT/agent.log" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.ok')" = "true" ]
+}
+
+@test "_adapter_operation_run_operation_raw falls back to the coding-agent adapter when no operation runner exists" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  printf 'agent-called\n' > "$ORCHESTRATOR_PROJECT_ROOT/agent.log"
+  cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_run_operation_raw list_tickets "{}"
+    '
+  [ "$status" -eq 0 ]
   [ "$(cat "$PROJECT_ROOT/agent.log")" = "agent-called" ]
   [ "$(printf "%s\n" "$output" | jq -r '.ok')" = "true" ]
+}
+
+@test "_adapter_operation_run_operation_raw does not fall back to the coding-agent adapter after runner failure" {
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'runner-called\n' > "$ORCHESTRATOR_PROJECT_ROOT/runner.log"
+cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":false,"error":"runner failed deliberately"}
+JSON
+exit 42
+SCRIPT
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  printf 'agent-called\n' > "$ORCHESTRATOR_PROJECT_ROOT/agent.log"
+  cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[]}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_run_operation_raw list_tickets "{}"
+    '
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PROJECT_ROOT/runner.log")" = "runner-called" ]
+  [ ! -f "$PROJECT_ROOT/agent.log" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"runner failed deliberately"* ]]
+}
+
+@test "_adapter_operation_run_operation_raw bounds adapter-owned operation runners with ADAPTER_TIMEOUT" {
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+sleep 30
+SCRIPT
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ADAPTER_TIMEOUT=1 \
+    ORCHESTRATOR_QUIET=true \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      start="$(date +%s)"
+      rc=0
+      ( _adapter_operation_run_operation_raw list_tickets "{}" ) || rc=$?
+      elapsed=$(( $(date +%s) - start ))
+      [[ "$elapsed" -lt 15 ]]
+      exit "$rc"
+    '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not write"* ]]
 }
 
 @test "_adapter_operation_run_operation_raw scopes git safe directories to project run and repo" {
@@ -135,12 +243,12 @@ SCRIPT
   ! grep -Eq '^GIT_CONFIG_VALUE_[0-9]+=\*$' "$PROJECT_ROOT/adapter-git-values.txt"
 }
 
-@test "_load_config does not expose ticket-manager adapter runner files" {
-  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
+@test "_load_config does not expose ticket-manager operation runner files" {
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 :
 SCRIPT
-  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/adapter.sh"
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
 
   run env \
     ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
@@ -181,7 +289,7 @@ SCRIPT
   [ "$output" = "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" ]
 }
 
-@test "_adapter_operation_run_operation_raw executes agent-first adapter operations" {
+@test "_adapter_operation_run_operation_raw executes coding-agent fallback adapter operations" {
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -295,6 +403,100 @@ SCRIPT
     '
   [ "$status" -eq 0 ]
   [ "$output" = "2" ]
+}
+
+@test "list_tickets rejects nested ticket arrays instead of repairing adapter output" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[[{"id":"1","title":"one","description":"one","status":"Ready","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[]}]]}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_list_tickets "{}"
+    '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tickets must be one flat array of ticket objects"* ]]
+}
+
+@test "list_tickets rejects nested non-canonical tickets before normalization" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
+{"ok":true,"tickets":[[{"id":"1","title":"one","body":"wrong schema","status":"Ready","priority":"P1","size":"S","depends_on":[],"comments":[{"body":"wrong"}]}]]}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_list_tickets "{}"
+    '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"did not produce the canonical ticket schema"* ]]
+}
+
+@test "ticket_policy invalid JSON fails before status helpers return empty strings" {
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
+  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
+  case "$operation" in
+    ticket_policy)
+      printf 'not-json\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      ;;
+    *)
+      printf '{"ok":false,"error":"unexpected operation"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      ;;
+  esac
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_JSON=false \
+    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      _adapter_operation_in_progress_status
+    '
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Adapter operation 'ticket_policy' returned invalid JSON."* ]]
+  [[ "$output" != *"In Progress"* ]]
 }
 
 @test "successful adapter operation logs are verbose-only" {

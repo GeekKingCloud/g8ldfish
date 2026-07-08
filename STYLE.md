@@ -9,7 +9,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Shared bootstrap helpers live in `funcs/helpers.sh`.
 - Config loading lives in `funcs/config.sh`.
 - Adapter selection and folder-name path resolution live in `funcs/config.sh`.
-- Agent-first adapter-operation prompt assembly, dispatch, and validation live in `funcs/adapter_operations.sh`.
+- Adapter-operation request assembly, optional adapter-owned operation dispatch, coding-agent fallback prompts, and validation live in `funcs/adapter_operations.sh`.
 - Ticket and ordering helpers live in `funcs/tickets.sh`.
 - Worker prompts, contracts, and launch flow live in `funcs/agent/*.sh`.
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.

@@ -118,18 +118,121 @@ _check_next_steps_json() {
   printf '%s\n' "$steps_json"
 }
 
-_check_report_json() {
-  local run_id="$1" summary_file state_file summary_json next_steps_json
+_check_adapter_artifacts_json() {
+  local run_id="$1"
+  local adapter_dir file artifact_json
 
+  adapter_dir="$(_orchestrator_runs_root)/$run_id/runtime/adapter"
+  [[ -d "$adapter_dir" ]] || {
+    printf '[]\n'
+    return 0
+  }
+
+  for file in "$adapter_dir"/*-output.json; do
+    [[ -f "$file" ]] || continue
+    if artifact_json="$(jq -c --arg file "$file" --arg name "$(basename "$file")" '{
+      file: $file,
+      name: $name,
+      ok: (.ok // null),
+      error: (.error // null),
+      tickets_type: (if has("tickets") then (.tickets | type) else null end),
+      ticket_count: (if (.tickets | type) == "array" then (.tickets | length) else null end),
+      nested_ticket_array_count: (if (.tickets | type) == "array" then ([.tickets[]? | select(type == "array")] | length) else 0 end),
+      ticket_has_canonical_shape: (if (.ticket | type) == "object" then (.ticket | has("id") and has("title") and has("status")) else null end)
+    }' "$file" 2>/dev/null)"; then
+      printf '%s\n' "$artifact_json"
+    else
+      jq -nc --arg file "$file" --arg name "$(basename "$file")" '{file:$file,name:$name,parse_error:true}'
+    fi
+  done | jq -s -c '.[-10:]'
+}
+
+_check_pre_summary_report_json() {
+  local run_id="$1" run_dir="$2" state_file="$3"
+  local state_json='null' adapter_artifacts_json issue_json next_steps_json
+
+  if [[ -f "$state_file" ]]; then
+    state_json="$(jq -c '.' "$state_file")"
+  fi
+  adapter_artifacts_json="$(_check_adapter_artifacts_json "$run_id")"
+  issue_json="$(jq -nc \
+    --arg run_dir "$run_dir" \
+    --arg state_file "$state_file" \
+    --argjson adapter_artifacts "$adapter_artifacts_json" \
+    '{
+      id: null,
+      title: "Run stopped before summary creation",
+      category: "failed",
+      status: "failed",
+      phase: "startup",
+      reason: "summary_missing",
+      summary: "This run stopped before summary.json was written. The failure happened before normal finalization, so check is using state and runtime artifacts instead.",
+      recommended_next_step: "inspect_pre_summary_failure",
+      run_dir: $run_dir,
+      state_file: (if $state_file == "" then null else $state_file end),
+      evidence: {
+        adapter_artifacts: $adapter_artifacts,
+        adapter_output_count: ($adapter_artifacts | length),
+        nested_ticket_output_count: ($adapter_artifacts | map(select((.nested_ticket_array_count // 0) > 0)) | length),
+        adapter_error_count: ($adapter_artifacts | map(select((.ok // true) == false or ((.error // "") != ""))) | length)
+      }
+    }')"
+  next_steps_json="$(jq -nc --arg run_id "$run_id" '[{
+    ticket_id: null,
+    category: "run",
+    reason: "summary_missing",
+    recommended_next_step: "inspect_pre_summary_failure",
+    command: ("Inspect g8ldfish check " + $run_id + " --json, then fix the pre-summary error and rerun or resume intentionally.")
+  }]')"
+
+  jq -nc \
+    --arg run_id "$run_id" \
+    --arg run_dir "$run_dir" \
+    --arg state_file "$state_file" \
+    --argjson state "$state_json" \
+    --argjson issue "$issue_json" \
+    --argjson next_steps "$next_steps_json" \
+    --argjson adapter_artifacts "$adapter_artifacts_json" \
+    '{
+      ok: true,
+      run_id: $run_id,
+      run_dir: $run_dir,
+      summary_file: null,
+      state_file: (if $state_file == "" then null else $state_file end),
+      status: "pre_summary_failure",
+      goal_status: null,
+      ready_for_pr: false,
+      quality_profile: null,
+      processed: [],
+      failed: [],
+      blocked: [],
+      pending_proof: [],
+      approval_needed: [],
+      issues: [$issue],
+      next_steps: $next_steps,
+      summary: null,
+      state: $state,
+      adapter_artifacts: $adapter_artifacts
+    }'
+}
+
+_check_report_json() {
+  local run_id="$1" run_dir summary_file state_file summary_json next_steps_json
+
+  run_dir="$(_orchestrator_runs_root)/$run_id"
   summary_file="$(_run_summary_file_for_id "$run_id")"
-  [[ -f "$summary_file" ]] || _error "Run $run_id has no summary yet. Use 'g8ldfish resume $run_id' to continue it or inspect .g8ldfish/internal/orchestrator/runs/$run_id."
-  state_file="$(_orchestrator_runs_root)/$run_id/state.json"
+  state_file="$run_dir/state.json"
+  if [[ ! -f "$summary_file" ]]; then
+    _check_pre_summary_report_json "$run_id" "$run_dir" "$state_file"
+    return 0
+  fi
+
   summary_json="$(jq -c '.' "$summary_file")"
   next_steps_json="$(_check_next_steps_json "$run_id" "$summary_json")"
 
   jq -nc \
     --arg run_id "$run_id" \
-    --arg run_dir "$(_orchestrator_runs_root)/$run_id" \
+    --arg run_dir "$run_dir" \
     --arg summary_file "$summary_file" \
     --arg state_file "$state_file" \
     --argjson summary "$summary_json" \
@@ -504,6 +607,7 @@ _check_run_agent_fix_json() {
 # ── Output Rendering ──────────────────────────────────────────────────────────
 _print_check_report() {
   local report_json="$1"
+  local summary_file
 
   print_banner 'g8ldfish check'
   print_field 'Run' "$(printf '%s\n' "$report_json" | jq -r '.run_id')"
@@ -518,7 +622,9 @@ _print_check_report() {
   print_field 'Blocked' "$(printf '%s\n' "$report_json" | jq -r '.blocked | join(", ")')"
   print_field 'Pending proof' "$(printf '%s\n' "$report_json" | jq -r '.pending_proof | join(", ")')"
   print_field 'Awaiting approval' "$(printf '%s\n' "$report_json" | jq -r '.approval_needed | join(", ")')"
-  print_field 'Summary' "$(printf '%s\n' "$report_json" | jq -r '.summary_file')"
+  summary_file="$(printf '%s\n' "$report_json" | jq -r '.summary_file // empty')"
+  [[ -n "$summary_file" ]] || summary_file='not written'
+  print_field 'Summary' "$summary_file"
   if [[ "$(printf '%s\n' "$report_json" | jq -r 'has("check_report")')" == "true" ]]; then
     print_field 'Check report' "$(printf '%s\n' "$report_json" | jq -r '.check_report.report_file')"
   fi
@@ -540,7 +646,7 @@ _print_check_issues() {
     print_section 'Issues'
     printf '%s\n' "$report_json" | jq -r '
       .issues[]
-      | "  Ticket " + (.id | tostring) + " (" + (.category // "issue") + ")"
+      | "  " + (if (.id // null) == null then "Run" else "Ticket " + (.id | tostring) end) + " (" + (.category // "issue") + ")"
         + "\n    Reason: " + ((.reason // "") | if . == "" then "unknown" else . end)
         + "\n    Summary: " + ((.summary // "") | if . == "" then "No summary captured." else . end)
         + (if ((.recommended_next_step // "") != "") then "\n    Next: " + .recommended_next_step else "" end)

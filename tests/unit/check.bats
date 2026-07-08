@@ -113,6 +113,39 @@ write_active_run() {
 JSON
 }
 
+write_presummary_run() {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/runtime/adapter"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/state.json" <<'JSON'
+{
+  "run_id": "001",
+  "status": "active",
+  "tickets": {}
+}
+JSON
+  cat > "$ORCHESTRATOR_ROOT/runs/001/runtime/adapter/atoshell-list_tickets-1-output.json" <<'JSON'
+{
+  "ok": true,
+  "tickets": [
+    [
+      {
+        "id": "1",
+        "title": "one",
+        "description": "one",
+        "status": "Ready",
+        "type": "Implementation",
+        "priority": "Medium",
+        "size": "M",
+        "disciplines": [],
+        "accountable": [],
+        "dependencies": [],
+        "comments": []
+      }
+    ]
+  ]
+}
+JSON
+}
+
 write_check_worker() {
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
@@ -189,6 +222,39 @@ SCRIPT
   [ "$(jq -r '.next_steps[0].reason' <<< "$output")" = "active" ]
   [ "$(jq -r '.next_steps[0].recommended_next_step' <<< "$output")" = "continue_run" ]
   [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish resume 001" ]
+}
+
+@test "check json diagnoses runs that stopped before summary creation" {
+  write_presummary_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "true" ]
+  [ "$(jq -r '.status' <<< "$output")" = "pre_summary_failure" ]
+  [ "$(jq -r '.summary_file // "missing"' <<< "$output")" = "missing" ]
+  [ "$(jq -r '.issues[0].reason' <<< "$output")" = "summary_missing" ]
+  [ "$(jq -r '.issues[0].evidence.nested_ticket_output_count' <<< "$output")" = "1" ]
+  [ "$(jq -r '.adapter_artifacts[0].nested_ticket_array_count' <<< "$output")" = "1" ]
+  [ "$(jq -r '.next_steps[0].recommended_next_step' <<< "$output")" = "inspect_pre_summary_failure" ]
+  [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
+}
+
+@test "check prints pre-summary runs without treating them as missing" {
+  write_presummary_run
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Status              pre_summary_failure"* ]]
+  [[ "$output" == *"Summary             not written"* ]]
+  [[ "$output" == *"Run (failed)"* ]]
+  [[ "$output" == *"Reason: summary_missing"* ]]
+  [[ "$output" == *"inspect_pre_summary_failure"* ]]
+  [[ "$output" != *"Ticket null"* ]]
+  [[ "$output" != *"has no summary yet"* ]]
 }
 
 @test "check report prompt includes file-backed role and repository instructions" {

@@ -603,7 +603,7 @@ Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/t
 
 ## Adapter Skill Contract
 
-g8ldfish executes ticket manager work through agent-first adapter operations. g8ldfish writes a request JSON, selects `adapters/ticket_managers/<adapter>/AGENTS.md` from `ADAPTER`, then asks the selected coding agent adapter to perform the operation from that guide.
+g8ldfish executes ticket manager work through adapter operations. For each operation, g8ldfish writes a request JSON and then either runs an optional adapter-owned `operations.sh` from `adapters/ticket_managers/<adapter>/` or asks the selected coding-agent adapter to perform the operation from `adapters/ticket_managers/<adapter>/AGENTS.md`. Adapter-specific commands and state details stay inside the selected adapter folder; g8ldfish core validates the same response contract in both paths.
 
 For every adapter operation, g8ldfish writes a request JSON object with:
 
@@ -670,7 +670,7 @@ Tickets exchanged with g8ldfish use the canonical ticket schema:
 
 ## Adapters
 
-Ticket manager adapters are discovered from `adapters/ticket_managers/<adapter>/AGENTS.md`. Coding agent adapters are discovered from `adapters/coding_agents/<adapter>/adapter.sh`. Adapter-specific behavior and state details live inside the selected adapter folder.
+Ticket manager adapters are discovered from `adapters/ticket_managers/<adapter>/AGENTS.md`, with optional deterministic operation runners at `adapters/ticket_managers/<adapter>/operations.sh`. Coding agent adapters are discovered from `adapters/coding_agents/<adapter>/adapter.sh`. Adapter-specific behavior and state details live inside the selected adapter folder.
 
 ## Testing
 

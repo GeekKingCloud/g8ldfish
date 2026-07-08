@@ -2,8 +2,10 @@
 # adapter_operations.sh — adapter-operation helpers for g8ldfish orchestration
 #
 # This module is g8ldfish core's boundary to ticket-manager adapters. Core builds a
-# canonical request JSON, asks the selected coding-agent adapter to execute the
-# selected ticket-manager guide, then validates g8ldfish's canonical response shape.
+# canonical request JSON, prefers an adapter-owned deterministic operation runner
+# when one exists, otherwise asks the selected coding-agent adapter to execute the
+# selected ticket-manager guide. In both paths, core validates g8ldfish's canonical
+# response shape before acting on adapter data.
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
@@ -116,6 +118,15 @@ _adapter_operation_path_entries_json() {
   printf '%s\n' "$entries_json"
 }
 
+_adapter_operation_runner_file() {
+  local adapter_dir="${SELECTED_ADAPTER_DIR:-}" runner_file
+
+  [[ -n "$adapter_dir" ]] || return 1
+  runner_file="$adapter_dir/operations.sh"
+  [[ -f "$runner_file" ]] || return 1
+  printf '%s\n' "$runner_file"
+}
+
 _adapter_operation_write_operation_request_file() {
   local operation="$1" payload_json="$2" output_file="$3" request_file="$4"
   local path_entries_json
@@ -199,6 +210,39 @@ _adapter_operation_run_agent_operation() {
   return "$rc"
 }
 
+# Adapter-owned operation runners keep deterministic CLI adapters out of core while
+# avoiding a coding-agent round trip for tiny, schema-bound ticket-manager calls.
+_adapter_operation_run_adapter_runner() {
+  local operation="$1" request_file="$2" output_file="$3" prompt_file="$4" log_file="$5" agent_id="$6" runner_file="$7" timeout_seconds="$8"
+  local rc
+
+  rc=0
+  (
+    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    export ORCHESTRATOR_RUN_ID="${RUN_ID:-}"
+    export ORCHESTRATOR_RUN_DIR="${RUN_DIR:-}"
+    if [[ -n "${RUN_DIR:-}" ]]; then
+      export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
+    fi
+    export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
+    export ORCHESTRATOR_AGENT_ID="$agent_id"
+    export ORCHESTRATOR_EXECUTION_PHASE="adapter"
+    export ORCHESTRATOR_ADAPTER="$(_adapter_operation_adapter_name)"
+    export ORCHESTRATOR_ADAPTER_GUIDE_FILE="${SELECTED_ADAPTER_GUIDE_FILE:-}"
+    export ORCHESTRATOR_ADAPTER_CONFIG_TEMPLATE="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
+    export ORCHESTRATOR_ADAPTER_RUNTIME_CONFIG_FILE="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
+    export ORCHESTRATOR_ADAPTER_REQUEST_FILE="$request_file"
+    export ORCHESTRATOR_ADAPTER_OUTPUT_FILE="$output_file"
+    export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
+    _export_git_safe_directories "$PROJECT_ROOT" "${RUN_DIR:-}" "$ORCHESTRATOR_DIR"
+    cd "$PROJECT_ROOT"
+    _timeout_wrap "$timeout_seconds" "${BASH:-bash}" "$runner_file"
+  ) > "$log_file" 2>&1 || rc=$?
+
+  return "$rc"
+}
+
 # ── Operation Execution ───────────────────────────────────────────────────────
 _adapter_operation_is_mutation() {
   case "$1" in
@@ -216,7 +260,7 @@ _adapter_operation_is_mutation() {
 _adapter_operation_run_operation_raw() {
   local operation="$1"
   local payload_json="${2-}"
-  local op_root token request_file output_file prompt_file log_file agent_id timeout_seconds rc response_ok response_error
+  local op_root token request_file output_file prompt_file log_file agent_id timeout_seconds rc response_ok response_error runner_file
 
   [[ -n "$payload_json" ]] || payload_json='{}'
 
@@ -235,7 +279,13 @@ _adapter_operation_run_operation_raw() {
   _adapter_operation_write_operation_prompt_file "$request_file" "$output_file" "$prompt_file"
 
   rc=0
-  if _adapter_operation_run_agent_operation "$operation" "$request_file" "$output_file" "$prompt_file" "$log_file" "$agent_id" "$timeout_seconds"; then
+  if runner_file="$(_adapter_operation_runner_file)"; then
+    if _adapter_operation_run_adapter_runner "$operation" "$request_file" "$output_file" "$prompt_file" "$log_file" "$agent_id" "$runner_file" "$timeout_seconds"; then
+      rc=0
+    else
+      rc=$?
+    fi
+  elif _adapter_operation_run_agent_operation "$operation" "$request_file" "$output_file" "$prompt_file" "$log_file" "$agent_id" "$timeout_seconds"; then
     rc=0
   else
     rc=$?
@@ -353,6 +403,10 @@ _adapter_operation_mutation_actor_from_result_file() {
 
 # ── Canonical Ticket Contract ─────────────────────────────────────────────────
 _adapter_operation_list_tickets_schema_error() {
+  local detail="${1:-}"
+  if [[ -n "$detail" ]]; then
+    _error "Adapter operation 'list_tickets' did not produce the canonical ticket schema: $detail"
+  fi
   _error "Adapter operation 'list_tickets' did not produce the canonical ticket schema."
 }
 
@@ -480,28 +534,40 @@ _adapter_operation_worker_context_env_lines() {
 }
 
 _adapter_operation_complete_statuses_json() {
-  printf '%s\n' "$(_adapter_operation_policy_json)" | jq -c '.complete_statuses'
+  local policy_json
+  policy_json="$(_adapter_operation_policy_json)" || return $?
+  printf '%s\n' "$policy_json" | jq -c '.complete_statuses'
 }
 
 _adapter_operation_integrated_success_status() {
-  printf '%s\n' "$(_adapter_operation_policy_json)" | jq -r '.integrated_success_status'
+  local policy_json
+  policy_json="$(_adapter_operation_policy_json)" || return $?
+  printf '%s\n' "$policy_json" | jq -r '.integrated_success_status'
 }
 
 _adapter_operation_ready_status() {
-  printf '%s\n' "$(_adapter_operation_policy_json)" | jq -r '.ready_status // "Ready"'
+  local policy_json
+  policy_json="$(_adapter_operation_policy_json)" || return $?
+  printf '%s\n' "$policy_json" | jq -r '.ready_status // "Ready"'
 }
 
 _adapter_operation_backlog_status() {
-  printf '%s\n' "$(_adapter_operation_policy_json)" | jq -r '.backlog_status // "Backlog"'
+  local policy_json
+  policy_json="$(_adapter_operation_policy_json)" || return $?
+  printf '%s\n' "$policy_json" | jq -r '.backlog_status // "Backlog"'
 }
 
 _adapter_operation_in_progress_status() {
-  printf '%s\n' "$(_adapter_operation_policy_json)" | jq -r '.in_progress_status // "In Progress"'
+  local policy_json
+  policy_json="$(_adapter_operation_policy_json)" || return $?
+  printf '%s\n' "$policy_json" | jq -r '.in_progress_status // "In Progress"'
 }
 
 _adapter_operation_status_is_complete() {
   local status="$1"
-  printf '%s\n' "$(_adapter_operation_complete_statuses_json)" \
+  local complete_statuses_json
+  complete_statuses_json="$(_adapter_operation_complete_statuses_json)" || return $?
+  printf '%s\n' "$complete_statuses_json" \
     | jq -e --arg status "$status" 'index($status) != null' > /dev/null 2>&1
 }
 
@@ -514,6 +580,9 @@ _adapter_operation_list_tickets() {
   _adapter_operation_require_success_response "$response" 'list_tickets'
   if ! printf '%s\n' "$response" | jq -e '(.tickets | type == "array")' > /dev/null 2>&1; then
     _error "Adapter operation 'list_tickets' returned an invalid tickets payload."
+  fi
+  if printf '%s\n' "$response" | jq -e 'any(.tickets[]?; type == "array")' > /dev/null 2>&1; then
+    _adapter_operation_list_tickets_schema_error 'tickets must be one flat array of ticket objects, not nested queue/backlog/done arrays.'
   fi
   if ! _adapter_operation_response_tickets_are_canonical "$response"; then
     _adapter_operation_list_tickets_schema_error
@@ -605,9 +674,9 @@ _adapter_operation_write_ticket_file() {
 # ── Stale Ticket Recovery ─────────────────────────────────────────────────────
 _adapter_operation_recover_stale_in_progress_tickets() {
   local tickets_json recovered_count run_id actor in_progress_status ready_status
-  in_progress_status="$(_adapter_operation_in_progress_status)"
-  ready_status="$(_adapter_operation_ready_status)"
-  tickets_json="$(_adapter_operation_list_tickets "$(jq -nc --arg status "$in_progress_status" '{status:$status}')")"
+  in_progress_status="$(_adapter_operation_in_progress_status)" || return $?
+  ready_status="$(_adapter_operation_ready_status)" || return $?
+  tickets_json="$(_adapter_operation_list_tickets "$(jq -nc --arg status "$in_progress_status" '{status:$status}')")" || return $?
   run_id="${RUN_ID:-unknown}"
   actor="$(_adapter_operation_normalize_mutation_actor "${ORCHESTRATOR_AGENT_ID:-}")"
   recovered_count=0

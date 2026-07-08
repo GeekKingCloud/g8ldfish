@@ -4,7 +4,7 @@ You are executing a g8ldfish ticket-manager adapter operation through the select
 
 ## Purpose
 
-Translate one g8ldfish adapter request into exactly one adapter response JSON object. g8ldfish always reaches ticket-manager adapter operations through the selected coding-agent adapter and this guide-driven prompt path.
+Translate one g8ldfish adapter request into exactly one adapter response JSON object. This prompt is used when the selected ticket-manager adapter does not provide a deterministic operation runner for the request, so the selected coding-agent adapter must perform the guide-driven operation.
 
 ## Operating Rules
 

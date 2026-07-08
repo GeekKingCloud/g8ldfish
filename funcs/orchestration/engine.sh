@@ -1172,14 +1172,20 @@ _run_orchestration() {
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
-  local pending_count batch_number
+  local pending_count batch_number in_progress_status
   local integration_data=() batch_ids=() line
 
   # Refresh adapter state and build the pending queue before touching
   # integration worktrees. Stale ticket repair is adapter-owned, but the queue
   # shape from this point forward is g8ldfish's canonical ticket schema.
-  _run_logf 'Checking adapter for stale %s tickets...' "$(_adapter_operation_in_progress_status)"
-  recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"
+  if ! in_progress_status="$(_adapter_operation_in_progress_status)"; then
+    _error "Adapter operation 'ticket_policy' failed before stale ticket recovery."
+  fi
+  [[ -n "$in_progress_status" ]] || _error "Adapter operation 'ticket_policy' did not provide an in-progress status."
+  _run_logf 'Checking adapter for stale %s tickets...' "$in_progress_status"
+  if ! recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"; then
+    _error 'Adapter stale-ticket recovery failed before scheduling.'
+  fi
   _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
   _run_log 'Loading current ticket queue...'
   tickets_json="$(_adapter_operation_load_all_tickets)"

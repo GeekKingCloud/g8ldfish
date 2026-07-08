@@ -22,6 +22,7 @@ const required = [
   "funcs/helpers.sh",
   "prompts/shared/PROGRESS_MARKERS.md",
   "adapters/coding_agents/codex/adapter.sh",
+  "adapters/ticket_managers/atoshell/operations.sh",
   ".g8ldfish.example/config.env",
 ];
 
