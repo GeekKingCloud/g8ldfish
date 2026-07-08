@@ -406,6 +406,13 @@ _set_config_value() {
   local file replacement tmp
 
   file="$(_config_file)"
+  _set_config_value_in_file "$file" "$key" "$value"
+}
+
+_set_config_value_in_file() {
+  local file="$1" key="$2" value="$3"
+  local replacement tmp
+
   replacement="$(_format_env_assignment "$key" "$value")"
   tmp="${file}.tmp.$$"
   awk -v key="$key" -v replacement="$replacement" '
@@ -1181,30 +1188,49 @@ _timestamp() {
 }
 
 # ── Config Migration And Validation ───────────────────────────────────────────
-_config_file_has_key() {
-  local file="$1" key="$2" line=""
-  [[ -f "$file" ]] || return 1
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" =~ ^[#[:space:]]*${key}[[:space:]]*= ]] && return 0
-  done < "$file"
-
-  return 1
-}
-
 _sync_config_vars() {
-  local file="$1" line key
+  local file="$1" tmp dynamic_file line trimmed key rhs value known_keys
 
   _remove_config_key "$file" 'VERIFY_TIMEOUT' >/dev/null 2>&1 || true
 
-  while IFS= read -r line; do
-    [[ "$line" =~ ^[A-Z][A-Z0-9_]*= ]] || continue
-    key="${line%%=*}"
+  tmp="${file}.tmp.$$"
+  dynamic_file="${file}.dynamic.$$"
+  known_keys="$(_config_known_keys_from_defaults)"
+  _config_template > "$tmp"
+  : > "$dynamic_file"
 
-    if ! _config_file_has_key "$file" "$key"; then
-      printf '\n# Added by g8ldfish update from funcs/config_vars.sh\n%s\n' "$line" >> "$file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    _config_trim_into trimmed "$line"
+    [[ -z "$trimmed" || "${trimmed:0:1}" == "#" ]] && continue
+    [[ "$trimmed" =~ ^([A-Z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    rhs="${BASH_REMATCH[2]}"
+
+    if [[ "$known_keys" != *" $key "* ]]; then
+      _config_key_is_dynamic_project_key "$key" || continue
     fi
-  done < <(_config_defaults)
+    if ! _config_parse_value_into value "$rhs"; then
+      _error "Invalid config value for $key in $file. Use a plain KEY=value assignment or quote the value."
+    fi
+
+    if _config_key_is_dynamic_project_key "$key"; then
+      printf '%s\n' "$(_format_env_assignment "$key" "$value")" >> "$dynamic_file"
+      continue
+    fi
+    _set_config_value_in_file "$tmp" "$key" "$value"
+  done < "$file"
+
+  if [[ -s "$dynamic_file" ]]; then
+    {
+      printf '\n# ── Discipline routing ───────────────────────────────────────────────────────\n'
+      printf '# Project-specific worker routing overrides. Keep discipline names exact after\n'
+      printf '# case-insensitive normalization.\n'
+      cat "$dynamic_file"
+    } >> "$tmp"
+  fi
+
+  mv "$tmp" "$file"
+  rm -f "$dynamic_file"
 }
 
 _migrate_coding_agent_config_key() {

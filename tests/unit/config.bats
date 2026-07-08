@@ -91,12 +91,17 @@ EOF
 @test "_ensure_config syncs missing defaults from config_vars" {
   cat > "$CONFIG_FILE" <<'EOF'
 ADAPTER=
+BASE_BRANCH=main
+CODING_AGENT_FOR_FRONTEND=stub
+CODING_AGENT_MODEL_FOR_FRONTEND=frontend-model
 EOF
 
   run_config_helper 'cat "$(_config_file)"'
   [ "$status" -eq 0 ]
   [[ "$output" == *"ADAPTER="* ]]
-  [[ "$output" == *"BASE_BRANCH=dev"* ]]
+  [[ "$output" == *"# ── Adapters"* ]]
+  [[ "$output" == *"# Ticket-manager adapter folder name."* ]]
+  [[ "$output" == *"BASE_BRANCH=main"* ]]
   [[ "$output" == *"G8LDFISH_BRANCH=g8ldfish"* ]]
   [[ "$output" == *"CODING_AGENT_DEFAULT="* ]]
   [[ "$output" == *"CODING_AGENT_MODEL_DEFAULT="* ]]
@@ -109,6 +114,12 @@ EOF
   [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
+  [[ "$output" == *"REEVALUATION_MAX_ATTEMPTS=3"* ]]
+  [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_2=420"* ]]
+  [[ "$output" == *"# ── Discipline routing"* ]]
+  [[ "$output" == *"CODING_AGENT_FOR_FRONTEND=stub"* ]]
+  [[ "$output" == *"CODING_AGENT_MODEL_FOR_FRONTEND=frontend-model"* ]]
+  [[ "$output" != *"Added by g8ldfish update"* ]]
   [[ "$output" != *"#!/usr/bin/env bash"* ]]
   [[ "$output" != *"Project config default values"* ]]
 }
@@ -540,6 +551,7 @@ EOF
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
+  [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_3=600"* ]]
   [[ "$output" != *"VERIFY_TIMEOUT="* ]]
 }
 
