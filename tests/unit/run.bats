@@ -108,6 +108,21 @@ JSON
   [ "$(jq -r '.evidence.missing_result_file' "$RUN_DIR/results/7.json")" = "true" ]
 }
 
+@test "run ignores coding-agent failure classifiers that exit nonzero" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/failure_classifier.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '{"reason":"coding_agent_unavailable","message":"invalid result"}\n'
+exit 23
+SCRIPT
+
+  run _coding_agent_failure_assessment_json stub '{"type":"error","message":"provider unavailable"}'
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.reason')" = "agent_failed" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.message')" = "provider unavailable" ]
+}
+
 @test "run does not leave zero-byte ticket cache when adapter get_ticket dies during queueing" {
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
@@ -586,6 +601,99 @@ SCRIPT
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
   [ "$(jq -r '.issues[0].evidence.worker_exit_code' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "42" ]
   [ "$(jq -r '.issues[0].evidence.failure_log_excerpt' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "fatal worker setup missing token" ]
+}
+
+@test "run classifies coding-agent quota failures without raw JSON summaries or immediate retries" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=3
+EOF
+  cp "$ORCHESTRATOR_REPO/adapters/coding_agents/claude/failure_classifier.sh" \
+    "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/failure_classifier.sh"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"quota failure","description":"Worker is rejected by the coding-agent provider before work starts.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You've hit your org's monthly spend limit - run /usage-credits to raise it"}
+{"type":"debug","message":"provider emitted a trailing non-error JSON event"}
+JSON
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Reason: coding_agent_unavailable"* ]]
+  [[ "$output" == *"Recommended fix:"* ]]
+  [[ "$output" == *"Agent fix prompt:"* ]]
+  [[ "$output" != *"api_error_status"* ]]
+  [[ "$output" != *"queued for immediate retry"* ]]
+  [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "coding_agent_unavailable" ]
+  [ "$(jq -r '.issues[0].error' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "You've hit your org's monthly spend limit - run /usage-credits to raise it" ]
+  [ "$(jq -r '.issues[0].recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "fix_coding_agent_access" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runs/001/logs/1.attempt-2.log" ]
+}
+
+@test "run does not treat ordinary worker quota text as coding-agent access failure" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  cp "$ORCHESTRATOR_REPO/adapters/coding_agents/claude/failure_classifier.sh" \
+    "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/failure_classifier.sh"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"domain quota failure","description":"The product has a quota validation bug.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '"json string before error"\n'
+printf 'product quota validation failed\n'
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Reason: agent_failed"* ]]
+  [[ "$output" != *"Reason: coding_agent_unavailable"* ]]
+  [[ "$output" == *"Last log line: product quota validation failed"* ]]
+  [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
+  [ "$(jq -r '.issues[0].recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "retry_continue" ]
+}
+
+@test "run does not treat product JSON quota events as coding-agent access failure" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  cp "$ORCHESTRATOR_REPO/adapters/coding_agents/claude/failure_classifier.sh" \
+    "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/failure_classifier.sh"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"json quota failure","description":"The product reports an API quota response.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+cat <<'JSON'
+{"is_error":true,"api_error_status":429,"message":"Product API quota exceeded while exercising the feature."}
+JSON
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Reason: agent_failed"* ]]
+  [[ "$output" != *"Reason: coding_agent_unavailable"* ]]
+  [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
+  [ "$(jq -r '.issues[0].recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "retry_continue" ]
 }
 
 @test "run bounds long worker failure log excerpts before result jq" {

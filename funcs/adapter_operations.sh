@@ -451,7 +451,9 @@ _adapter_operation_response_tickets_are_canonical() {
       and all(.comments[]?;
         (type == "object")
         and (has("body") | not)
+        and (.author | type == "string")
         and (.text | type == "string")
+        and (.created_at | type == "string")
       )
     )
   ' > /dev/null 2>&1

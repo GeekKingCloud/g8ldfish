@@ -852,3 +852,48 @@ JSON
   [ "$status" -eq 0 ]
   [ "$output" = "false" ]
 }
+
+@test "_adapter_operation_response_tickets_are_canonical rejects comments without authors" {
+  run_test_bash '
+    set -euo pipefail
+    source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
+    payload='"'"'{"tickets":[{"id":"1","title":"Missing comment author","description":"x","status":"Ready","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[{"text":"missing author","created_at":"2026-07-09T00:00:00Z"}]}]}'"'"'
+    if _adapter_operation_response_tickets_are_canonical "$payload"; then
+      echo true
+    else
+      echo false
+    fi
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "false" ]
+}
+
+@test "_adapter_operation_response_tickets_are_canonical rejects comments without timestamps" {
+  run_test_bash '
+    set -euo pipefail
+    source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
+    payload='"'"'{"tickets":[{"id":"1","title":"Missing comment timestamp","description":"x","status":"Ready","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[{"author":"agent-1","text":"missing timestamp"}]}]}'"'"'
+    if _adapter_operation_response_tickets_are_canonical "$payload"; then
+      echo true
+    else
+      echo false
+    fi
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "false" ]
+}
+
+@test "_adapter_operation_response_tickets_are_canonical accepts canonical comments" {
+  run_test_bash '
+    set -euo pipefail
+    source "'"$ORCHESTRATOR_REPO"'/funcs/adapter_operations.sh"
+    payload='"'"'{"tickets":[{"id":"1","title":"Canonical comment","description":"x","status":"Ready","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[{"author":"agent-1","text":"complete comment","created_at":"2026-07-09T00:00:00Z"}]}]}'"'"'
+    if _adapter_operation_response_tickets_are_canonical "$payload"; then
+      echo true
+    else
+      echo false
+    fi
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}

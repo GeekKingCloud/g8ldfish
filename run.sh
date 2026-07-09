@@ -124,7 +124,6 @@ if [[ -n "$verification_level_override" ]]; then
 fi
 _require_git_repo
 _acquire_project_command_lock run
-_run_context_preflight
 
 # Startup repair runs before scheduling so stale records can become real result
 # files instead of stranding tickets in "running" forever.
@@ -134,6 +133,8 @@ if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
 elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestrator_runs_root)/$run_requested" ]]; then
   _error "Run id not found: $run_requested"
 fi
+
+_run_context_preflight
 
 stale_recovered_attempts_json="$(_stale_attempt_recover_records_json "$stale_process_records_json")"
 if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')" -gt 0 ]]; then
@@ -244,10 +245,7 @@ else
     fi
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
-  CHECK_REPORT_JSON="$(jq -nc \
-    --argjson summary "$SUMMARY_JSON" \
-    --argjson next_steps "$check_next_steps_json" \
-    '$summary + {next_steps:$next_steps, summary:$summary}')"
+  CHECK_REPORT_JSON="$(jq -nc --argjson summary "$SUMMARY_JSON" --argjson next_steps "$check_next_steps_json" '$summary + {next_steps:$next_steps, summary:$summary}')"
   _print_check_issues "$CHECK_REPORT_JSON"
   _print_check_next_steps "$CHECK_REPORT_JSON"
 fi

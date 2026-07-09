@@ -19,6 +19,9 @@ _worker_retry_mode_for_reason() {
     worker_verify_failed)
       printf 'fresh'
       ;;
+    coding_agent_unavailable)
+      printf 'fresh'
+      ;;
     agent_failed|agent_timed_out)
       if [[ "$attempt" -le 2 ]]; then
         printf 'continue'
@@ -156,6 +159,74 @@ _result_allows_pending_proof_success() {
   fi
 }
 
+_worker_log_clean_failure_message() {
+  local log_excerpt="$1" parsed=""
+
+  parsed="$(printf '%s\n' "$log_excerpt" | jq -rR '
+    fromjson?
+    | select(type == "object")
+    | [
+        (.result? | select(type == "string")),
+        (.error? | select(type == "string")),
+        (if (.error? | type) == "object" then
+           (.error.message? | select(type == "string"))
+         else empty end),
+        (.message? | select(type == "string")),
+        (if ((.message? | type) == "object" and (.message.content? | type) == "array") then
+           (.message.content[]? | select(type == "object") | .text? | select(type == "string"))
+         else empty end)
+      ]
+    | map(select(. != ""))
+    | .[0]? // empty
+  ' 2>/dev/null | tail -n 1)"
+  if [[ -n "$parsed" ]]; then
+    _truncate_text_for_json_arg "$parsed" 500
+    return 0
+  fi
+
+  _truncate_text_for_json_arg "$(printf '%s\n' "$log_excerpt" | tail -n 1)" 500
+}
+
+_coding_agent_failure_assessment_json() {
+  local adapter="$1" log_excerpt="$2" classifier_file assessment_json
+  classifier_file="$(_coding_agent_adapter_failure_classifier_path "$adapter")"
+
+  if [[ -f "$classifier_file" ]]; then
+    if assessment_json="$(printf '%s\n' "$log_excerpt" | bash "$classifier_file" 2>/dev/null)"; then
+      if printf '%s\n' "$assessment_json" | jq -e '
+        type == "object"
+        and .reason == "coding_agent_unavailable"
+        and (.message | type == "string" and length > 0)
+      ' >/dev/null 2>&1; then
+        printf '%s\n' "$assessment_json" | jq -c '{reason,message}'
+        return 0
+      fi
+    fi
+  fi
+
+  jq -nc \
+    --arg message "$(_worker_log_clean_failure_message "$log_excerpt")" \
+    '{reason:"agent_failed",message:$message}'
+}
+
+_coding_agent_access_recommended_fix() {
+  local adapter="$1" model="$2"
+  if [[ -n "$model" ]]; then
+    printf 'Restore access or quota for coding agent %s with model %s, or change the matching coding-agent route in .g8ldfish/config.env before retrying.' "$adapter" "$model"
+  else
+    printf 'Restore access or quota for coding agent %s, or change the matching coding-agent route in .g8ldfish/config.env before retrying.' "$adapter"
+  fi
+}
+
+_coding_agent_access_fix_prompt() {
+  local ticket_id="$1" adapter="$2" model="$3" log_file="$4"
+  if [[ -n "$model" ]]; then
+    printf 'Inspect %s and .g8ldfish/config.env. The configured coding agent route for ticket %s used %s with model %s, but the agent rejected the request before work started. Confirm access/quota or update the route to an available coding agent/model, then rerun the ticket intentionally.' "$log_file" "$ticket_id" "$adapter" "$model"
+  else
+    printf 'Inspect %s and .g8ldfish/config.env. The configured coding agent route for ticket %s used %s, but the agent rejected the request before work started. Confirm access/quota or update the route to an available coding agent/model, then rerun the ticket intentionally.' "$log_file" "$ticket_id" "$adapter"
+  fi
+}
+
 # ── Result Recovery And Fallbacks ─────────────────────────────────────────────
 # When a worker exits badly, g8ldfish still tries to preserve enough structured
 # evidence to retry safely without pretending the ticket succeeded.
@@ -275,7 +346,8 @@ _execute_worker_job() {
   local ticket_id ticket_title branch worktree prompt_file log_file commit_sha status reason agent_id agent_changelog_file agent_lessons_file
   local evidence_json summary recommended_next_step worker_rc verify_rc worker_timeout_seconds worker_base_timeout_seconds worker_timeout_fail_buffer_seconds worker_timeout_retry_count
   local worker_start_epoch worker_started_at worker_forced_end
-  local timeout_meta_file timeout_meta_json timeout_meta_input_file worker_log_excerpt worker_last_log_line
+  local timeout_meta_file timeout_meta_json timeout_meta_input_file worker_log_excerpt worker_last_log_line worker_clean_log_message failure_assessment_json
+  local failure_error failure_recommended_fix failure_agent_fix_prompt
   local verify_cmd_rc verify_cmd_timeout_seconds
   local completion_report_file verification_contract_json completion_report_json completion_verdict proof_status unmet_acceptance_json unmet_proof_json
   local completion_mode target_runtime host_runtime available_proof_runtimes contract_gate_json
@@ -599,6 +671,9 @@ _execute_worker_job() {
 
   timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
   worker_log_excerpt=''
+  failure_error=''
+  failure_recommended_fix=''
+  failure_agent_fix_prompt=''
   if [[ "$status" != 'success' ]]; then
     worker_log_excerpt="$(_bounded_log_excerpt "$log_file" 12)"
   fi
@@ -610,8 +685,21 @@ _execute_worker_job() {
     fi
   elif [[ "$reason" == 'agent_failed' ]]; then
     if [[ -n "${worker_log_excerpt//[[:space:]]/}" ]]; then
-      worker_last_log_line="$(_truncate_text_for_json_arg "$(printf '%s\n' "$worker_log_excerpt" | tail -n 1)" 1000)"
-      summary="Agent execution failed with exit code $worker_rc before verification. Last log line: $worker_last_log_line"
+      worker_last_log_line="$(_truncate_text_for_json_arg "$(printf '%s\n' "$worker_log_excerpt" | tail -n 1)" 500)"
+      failure_assessment_json="$(_coding_agent_failure_assessment_json "$selected_coding_agent" "$worker_log_excerpt")"
+      worker_clean_log_message="$(printf '%s\n' "$failure_assessment_json" | jq -r '.message')"
+      if [[ "$(printf '%s\n' "$failure_assessment_json" | jq -r '.reason')" == 'coding_agent_unavailable' ]]; then
+        reason='coding_agent_unavailable'
+        recommended_next_step="$(_recommended_next_step_for_reason "$reason")"
+        failure_error="$worker_clean_log_message"
+        failure_recommended_fix="$(_coding_agent_access_recommended_fix "$selected_coding_agent" "$selected_coding_agent_model")"
+        failure_agent_fix_prompt="$(_coding_agent_access_fix_prompt "$ticket_id" "$selected_coding_agent" "$selected_coding_agent_model" "$log_file")"
+        summary="Configured coding agent $selected_coding_agent${selected_coding_agent_model:+ (model $selected_coding_agent_model)} rejected the request before ticket work could start."
+      elif [[ "$worker_last_log_line" == \{* ]]; then
+        summary="Agent execution failed with exit code $worker_rc before verification. Last log message: $worker_clean_log_message"
+      else
+        summary="Agent execution failed with exit code $worker_rc before verification. Last log line: $worker_last_log_line"
+      fi
     else
       summary="Agent execution failed with exit code $worker_rc before verification. No worker log output was captured; inspect the configured coding agent command and $log_file."
     fi
@@ -625,6 +713,7 @@ _execute_worker_job() {
     --arg agent_lessons_file "$agent_lessons_file" \
     --arg completion_report_file "$completion_report_file" \
     --arg worker_log_excerpt "$worker_log_excerpt" \
+    --arg failure_error "$failure_error" \
     --arg verify_cmd_exit_code "$verify_cmd_rc" \
     --arg verify_cmd_timeout_seconds "$verify_cmd_timeout_seconds" \
     --argjson worker_exit_code "$worker_rc" \
@@ -652,6 +741,7 @@ _execute_worker_job() {
       orchestrator_brief:$orchestrator_brief
     }
     + (if $worker_log_excerpt == "" then {} else {failure_log_excerpt:$worker_log_excerpt} end)
+    + (if $failure_error == "" then {} else {failure_error:$failure_error} end)
     + (if $verify_cmd_exit_code == "" then {} else {verify_stage:"worker_verify_cmd",verify_cmd_exit_code:($verify_cmd_exit_code|tonumber),verify_cmd_timeout_seconds:(if ($verify_cmd_timeout_seconds | test("^[0-9]+$")) then ($verify_cmd_timeout_seconds | tonumber) else null end),verify_cmd_timed_out:($verify_cmd_exit_code == "124")} end)
     + ($timeout_meta[0] // {})')
   rm -f "$timeout_meta_input_file"
@@ -673,6 +763,9 @@ _execute_worker_job() {
     --arg phase "$result_phase" \
     --arg summary "$summary" \
     --arg recommended_next_step "$recommended_next_step" \
+    --arg failure_error "$failure_error" \
+    --arg failure_recommended_fix "$failure_recommended_fix" \
+    --arg failure_agent_fix_prompt "$failure_agent_fix_prompt" \
     --arg retry_mode "$retry_mode" \
     --arg completion_verdict "$completion_verdict" \
     --arg proof_status "$proof_status" \
@@ -704,6 +797,9 @@ _execute_worker_job() {
       phase:$phase,
       attempt:$attempt,
       summary:$summary,
+      error:(if $failure_error == "" then null else $failure_error end),
+      recommended_fix:(if $failure_recommended_fix == "" then null else $failure_recommended_fix end),
+      agent_fix_prompt:(if $failure_agent_fix_prompt == "" then null else $failure_agent_fix_prompt end),
       evidence:$evidence,
       recommended_next_step:$recommended_next_step,
       retry_mode:$retry_mode,
@@ -741,6 +837,9 @@ _result_manual_follow_up_guidance() {
       ;;
     product_behavior_failed:*|*:product_behavior_failed:*)
       printf '%s' 'Target-runtime proof indicates the real product behavior is still failing. Human review is needed before more automation runs.'
+      ;;
+    *:coding_agent_unavailable:*|*:*:fix_coding_agent_access)
+      printf '%s' 'The configured coding agent could not start work. Fix the selected coding-agent access, quota, or route before retrying this ticket.'
       ;;
     *:acceptance_incomplete:*|*:*:manual_review)
       printf '%s' 'Acceptance or proof obligations are still incomplete, so human follow-up is needed before retrying.'
@@ -799,7 +898,10 @@ _result_capability_request_comment() {
   request_json="$(jq -c '.active_request // null' "$result_file")"
   [[ "$request_json" != 'null' ]] || return 1
   decision_json="$(jq -c '.request_decision // {}' "$result_file")"
-  ready_status="$(_adapter_operation_ready_status)"
+  if ! ready_status="$(_adapter_operation_ready_status)"; then
+    [[ -z "$ready_status" ]] || printf '%s\n' "$ready_status"
+    return 1
+  fi
 
   jq -nr \
     --arg run "$RUN_ID" \
@@ -887,8 +989,14 @@ _handle_worker_blocked() {
   local ticket_id="$1" reason="$2" result_file="${3:-}"
   local actor="" ready_status backlog_status
   actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
-  ready_status="$(_adapter_operation_ready_status)"
-  backlog_status="$(_adapter_operation_backlog_status)"
+  if ! ready_status="$(_adapter_operation_ready_status)"; then
+    [[ -z "$ready_status" ]] || printf '%s\n' "$ready_status"
+    return 1
+  fi
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
 
   if [[ -n "$result_file" && "$(_result_needs_approval_follow_up "$result_file")" == 'true' ]]; then
     _approval_pending_add "$ticket_id" "$result_file"
@@ -906,8 +1014,14 @@ _handle_worker_failure() {
   local ticket_id="$1" reason="$2" result_file="${3:-}"
   local fail_count actor="" attempt="" ready_status backlog_status
   actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
-  ready_status="$(_adapter_operation_ready_status)"
-  backlog_status="$(_adapter_operation_backlog_status)"
+  if ! ready_status="$(_adapter_operation_ready_status)"; then
+    [[ -z "$ready_status" ]] || printf '%s\n' "$ready_status"
+    return 1
+  fi
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
   if [[ "$reason" == 'worker_verify_required' ]]; then
     _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor"
     _adapter_operation_post_ticket_comment "$ticket_id" "Worker completed implementation during run $RUN_ID. Retrying local verification on the current worktree." "$actor"
@@ -917,6 +1031,12 @@ _handle_worker_failure() {
   if [[ "$reason" == 'capability_request_denied' || "$reason" == 'capability_request_resolution_failed' ]]; then
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
     _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not resolve a required g8ldfish capability during run $RUN_ID. Moved to $backlog_status for manual follow-up."
+    printf 'terminal\n'
+    return 0
+  fi
+  if [[ "$reason" == 'coding_agent_unavailable' ]]; then
+    _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
+    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not start during run $RUN_ID because the configured coding agent was unavailable. Fix the coding-agent access or route before retrying."
     printf 'terminal\n'
     return 0
   fi
@@ -1241,23 +1361,40 @@ _run_orchestration() {
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file worker_done_file attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
-  local pending_count batch_number in_progress_status
+  local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
   # Refresh adapter state and build the pending queue before touching
   # integration worktrees. Stale ticket repair is adapter-owned, but the queue
   # shape from this point forward is g8ldfish's canonical ticket schema.
   if ! in_progress_status="$(_adapter_operation_in_progress_status)"; then
-    _error "Adapter operation 'ticket_policy' failed before stale ticket recovery."
+    [[ -z "$in_progress_status" ]] || printf '%s\n' "$in_progress_status"
+    return 1
   fi
   [[ -n "$in_progress_status" ]] || _error "Adapter operation 'ticket_policy' did not provide an in-progress status."
+  if ! ready_status="$(_adapter_operation_ready_status)"; then
+    [[ -z "$ready_status" ]] || printf '%s\n' "$ready_status"
+    return 1
+  fi
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
+  if ! integrated_success_status="$(_adapter_operation_integrated_success_status)"; then
+    [[ -z "$integrated_success_status" ]] || printf '%s\n' "$integrated_success_status"
+    return 1
+  fi
   _run_logf 'Checking adapter for stale %s tickets...' "$in_progress_status"
   if ! recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"; then
-    _error 'Adapter stale-ticket recovery failed before scheduling.'
+    [[ -z "$recovered_count" ]] || printf '%s\n' "$recovered_count"
+    return 1
   fi
   _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
   _run_log 'Loading current ticket queue...'
-  tickets_json="$(_adapter_operation_load_all_tickets)"
+  if ! tickets_json="$(_adapter_operation_load_all_tickets)"; then
+    [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
+    return 1
+  fi
   pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
   pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
   _run_logf 'Found %s ready ticket(s) to schedule.' "$pending_count"
@@ -1426,7 +1563,7 @@ _run_orchestration() {
       _state_record_ticket_attempt "$ticket_id" "$attempt" "$execution_phase" 'running'
       worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
       _run_verbose_logf 'Assigning ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
-      _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_in_progress_status)" "$worker_actor"
+      _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
       worker_done_file="$RUN_DIR/tmp/worker-status/${ticket_id}.attempt-${attempt}.done"
       rm -f "$worker_done_file"
       (
@@ -1702,7 +1839,7 @@ _run_orchestration() {
           _collect_worker_reports "$result_file" true
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
           implementation_ready_json=$(printf '%s\n' "$implementation_ready_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
-          _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_integrated_success_status)" "$worker_actor"
+          _adapter_operation_set_ticket_status "$ticket_id" "$integrated_success_status" "$worker_actor"
           _adapter_operation_post_ticket_comment "$ticket_id" "Already satisfied by $INTEGRATION_BRANCH during run $RUN_ID; worker verification passed without a new commit." "$worker_actor"
           _state_record_verification "$ticket_id" 'integration' 'skipped' '' 'done'
           _state_mark_ticket_phase "$ticket_id" 'completed' 'done'
@@ -1738,7 +1875,7 @@ _run_orchestration() {
           _collect_worker_reports "$result_file" true
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
           implementation_ready_json=$(printf '%s\n' "$implementation_ready_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
-          _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_integrated_success_status)" "$worker_actor"
+          _adapter_operation_set_ticket_status "$ticket_id" "$integrated_success_status" "$worker_actor"
           _adapter_operation_post_ticket_comment "$ticket_id" "Integrated into $INTEGRATION_BRANCH during run $RUN_ID." "$worker_actor"
           _state_mark_ticket_phase "$ticket_id" 'completed' 'done'
           _result_update "$result_file" \
@@ -1838,8 +1975,8 @@ _run_orchestration() {
 
       if [[ "$(jq -r '.status' "$result_file")" == 'blocked' && "$(jq -r '.reason // empty' "$result_file")" == 'quality_review_blocked' ]]; then
         _collect_worker_reports "$result_file" false
-        _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_backlog_status)" "$worker_actor"
-        _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $(_adapter_operation_backlog_status) for manual follow-up."
+        _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$worker_actor"
+        _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $backlog_status for manual follow-up."
         blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" '. + [$id]')
         _state_mark_ticket_phase "$ticket_id" 'blocked' 'manual_review'
         _run_logf 'Ticket #%s blocked by quality review%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
@@ -1850,7 +1987,7 @@ _run_orchestration() {
         local execution_policy_json auto_repair_attempts provisional_commit_sha provisional_summary
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
-          _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_ready_status)" "$worker_actor"
+          _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
           _adapter_operation_post_ticket_comment "$ticket_id" "Run $RUN_ID granted a g8ldfish capability request for this ticket. Retrying the preserved worktree before starting unrelated tickets." "$worker_actor"
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
@@ -1861,7 +1998,7 @@ _run_orchestration() {
         auto_repair_attempts="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
         if [[ "$(_result_allows_auto_proof_repair "$result_file" "$auto_repair_attempts")" == 'true' ]]; then
           _collect_worker_reports "$result_file" false
-          _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_ready_status)" "$worker_actor"
+          _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
           _adapter_operation_post_ticket_comment "$ticket_id" "Worker hit a proof-only blocker during run $RUN_ID. Retrying the same ticket in phased continue mode before starting unrelated tickets." "$worker_actor"
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
@@ -1890,7 +2027,7 @@ _run_orchestration() {
               completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
               provisional_summary='Integrated successfully after implementation and verification; target-runtime proof is pending.'
               _handle_worker_success "$ticket_id"
-              _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_integrated_success_status)" "$worker_actor"
+              _adapter_operation_set_ticket_status "$ticket_id" "$integrated_success_status" "$worker_actor"
               _adapter_operation_post_ticket_comment "$ticket_id" "Integrated into $INTEGRATION_BRANCH during run $RUN_ID. Target-runtime proof is still pending and must be completed before PR readiness." "$worker_actor"
               _state_record_verification "$ticket_id" 'integration' 'passed' '' 'manual_target_proof'
               _state_mark_ticket_phase "$ticket_id" 'completed' 'manual_target_proof'
@@ -1909,7 +2046,7 @@ _run_orchestration() {
             else
               blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
               provisional_summary='Implementation integrated provisionally; ticket remains proof-blocked until target-runtime proof and cleanup finish.'
-              _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_in_progress_status)" "$worker_actor"
+              _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
               _adapter_operation_post_ticket_comment "$ticket_id" "Integrated implementation work provisionally into $INTEGRATION_BRANCH during run $RUN_ID, but the ticket remains proof-blocked." "$worker_actor"
               _post_result_follow_up_comment "$ticket_id" "$result_file"
               _state_record_verification "$ticket_id" 'integration' 'passed' '' 'proof_blocked'

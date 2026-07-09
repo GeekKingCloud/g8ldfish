@@ -3,10 +3,30 @@
 setup() {
   G8LDFISH_REPO="${G8LDFISH_REPO:-$(cd "$BATS_TEST_DIRNAME/../../../../.." && pwd -P)}"
   ADAPTER="$G8LDFISH_REPO/adapters/coding_agents/codex/adapter.sh"
+  CLASSIFIER="$G8LDFISH_REPO/adapters/coding_agents/codex/failure_classifier.sh"
   TEST_ROOT="$(mktemp -d)"
   PROMPT_FILE="$BATS_TEST_DIRNAME/../prompt.md"
   BIN_DIR="$TEST_ROOT/bin"
   mkdir -p "$BIN_DIR"
+}
+
+@test "codex failure classifier normalizes structured access failures" {
+  run bash -c 'printf "%s\n" '"'"'{"type":"turn.failed","error":{"message":"Usage limit reached"}}'"'"' | bash "$1"' _ "$CLASSIFIER"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.reason')" = "coding_agent_unavailable" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.message')" = "Usage limit reached" ]
+}
+
+@test "codex failure classifier ignores unrelated structured failures" {
+  run bash -c 'printf "%s\n" '"'"'{"type":"turn.failed","error":{"message":"Project test failed"}}'"'"' | bash "$1"' _ "$CLASSIFIER"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.reason')" = "agent_failed" ]
+}
+
+@test "codex failure classifier normalizes authentication failures" {
+  run bash -c 'printf "%s\n" '"'"'{"type":"error","message":"Invalid API key"}'"'"' | bash "$1"' _ "$CLASSIFIER"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.reason')" = "coding_agent_unavailable" ]
 }
 
 teardown() {

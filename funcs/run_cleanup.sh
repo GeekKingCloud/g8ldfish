@@ -163,7 +163,10 @@ _clean_ticket_candidates_json() {
     state_ids_json='[]'
   fi
 
-  in_progress_status="$(_adapter_operation_in_progress_status)"
+  if ! in_progress_status="$(_adapter_operation_in_progress_status)"; then
+    [[ -z "$in_progress_status" ]] || printf '%s\n' "$in_progress_status"
+    return 1
+  fi
   if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
     [[ -z "$all_tickets_json" ]] || printf '%s\n' "$all_tickets_json"
     return 1
@@ -181,7 +184,10 @@ _clean_ticket_candidates_json() {
 
 _clean_all_backlog_ids_json() {
   local backlog_status all_tickets_json
-  backlog_status="$(_adapter_operation_backlog_status)"
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
   if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
     [[ -z "$all_tickets_json" ]] || printf '%s\n' "$all_tickets_json"
     return 1
@@ -197,7 +203,10 @@ _clean_all_backlog_ids_json() {
 _clean_without_backlog_ids_json() {
   local selected_ids_json="$1"
   local backlog_status all_tickets_json
-  backlog_status="$(_adapter_operation_backlog_status)"
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
   if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
     [[ -z "$all_tickets_json" ]] || printf '%s\n' "$all_tickets_json"
     return 1
@@ -220,7 +229,10 @@ _clean_backlog_failed_ids_json() {
     failed_ids_json="$(jq -nc --argjson a "$failed_ids_json" --argjson b "$summary_failed_ids_json" '$a + $b | unique')"
   done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
   failure_ids_json="$(_clean_ids_from_failure_counts_json)"
-  backlog_status="$(_adapter_operation_backlog_status)"
+  if ! backlog_status="$(_adapter_operation_backlog_status)"; then
+    [[ -z "$backlog_status" ]] || printf '%s\n' "$backlog_status"
+    return 1
+  fi
   if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
     [[ -z "$all_tickets_json" ]] || printf '%s\n' "$all_tickets_json"
     return 1
@@ -282,7 +294,10 @@ _clean_prepare_ticket_json() {
   current_size="$(printf '%s\n' "$ticket_before" | jq -r '.size')"
   current_size="$(_ticket_normalize_size "$current_size" 2>/dev/null || printf '%s\n' "$current_size")"
   next_size="$(_ticket_next_size "$current_size" 2>/dev/null || true)"
-  ready_status="$(_adapter_operation_ready_status)"
+  if ! ready_status="$(_adapter_operation_ready_status)"; then
+    [[ -z "$ready_status" ]] || printf '%s\n' "$ready_status"
+    return 1
+  fi
 
   failure_count_before="$(_adapter_operation_get_ticket_failures "$ticket_id")"
   _adapter_operation_clear_ticket_failures "$ticket_id"

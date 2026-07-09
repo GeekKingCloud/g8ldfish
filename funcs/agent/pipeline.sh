@@ -24,6 +24,7 @@ _result_summary_for_reason() {
     independent_verify_timed_out) printf 'Implementation finished, but the fresh verification pass timed out.' ;;
     integration_verify_failed) printf 'Implementation finished, but integration verification failed.' ;;
     integration_verify_timed_out) printf 'Implementation finished, but integration verification timed out.' ;;
+    coding_agent_unavailable) printf 'The configured coding agent rejected the request before ticket work could start.' ;;
     agent_failed) printf 'Agent execution failed before the ticket could be verified.' ;;
     agent_timed_out) printf 'Agent execution timed out before the ticket could be verified.' ;;
     already_satisfied) printf 'Worker verified the ticket was already satisfied by the current integration branch.' ;;
@@ -46,6 +47,7 @@ _recommended_next_step_for_reason() {
     worker_verify_failed) printf 'retry_fresh' ;;
     quality_review_failed|quality_review_timed_out) printf 'retry_fresh' ;;
     quality_review_blocked) printf 'manual_review' ;;
+    coding_agent_unavailable) printf 'fix_coding_agent_access' ;;
     agent_failed|agent_timed_out) printf 'retry_continue' ;;
     already_satisfied) printf 'done' ;;
     independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|no_changes) printf 'retry_fresh' ;;

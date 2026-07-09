@@ -168,21 +168,21 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(_ensure|run retry policy|run does not leave zero-byte|quality review|run records skipped quality|run blocks missing required runtime|balanced quality|blocked quality|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
+              --filter '^(_ensure|run retry policy|run blocks placeholder context|run does not leave zero-byte|quality review|run records skipped quality|run blocks missing required runtime|balanced quality|blocked quality|verification level policy|medium verification review|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
               tests/unit/run.bats
           - group: run-lifecycle
             label: Run lifecycle
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run tickets|run only|run creates|resume latest|resume numeric|run positional|run numeric|run unknown|resume missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run routes coding-agent|run routes run-level|run routes independent|run fails fast when CODING_AGENT)'
+              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run tickets|run only|run creates|resume latest|resume numeric|run positional|run numeric|run unknown|resume missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run routes coding-agent|run routes run-level|run routes independent|run fails fast when CODING_AGENT|run ignores coding-agent failure classifiers|run classifies coding-agent quota|run does not treat ordinary worker quota|run does not treat product JSON quota|run keeps successful ticket internals|run verbose output keeps successful ticket internals|parallel worker batches keep activity control)'
               tests/unit/run.bats
           - group: run-timeouts
             label: Run timeouts
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records state|run respawns|run uses VERIFY|run resumes verify|run keeps the same|run times out|run increases|timeout harvest|run finalizes timed-out|run synthesizes|run falls back to log-tail|run steers|run falls back to marker)'
+              --filter '^(run records state|run respawns|run uses VERIFY|run resumes verify|run keeps the same|run times out|run increases|timeout harvest|run finalizes timed-out|run retries final reevaluation|run retries invalid final reevaluation|run does not retry a valid|run reports final review|run synthesizes|run falls back to log-tail|run steers|run falls back to marker)'
               tests/unit/run.bats
           - group: run-runtime
             label: Run runtime
@@ -196,7 +196,7 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run deletes|failed run preserves scratch)'
+              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves scratch)'
               tests/unit/run.bats
     timeout-minutes: ${{ matrix.timeout_minutes }}
 

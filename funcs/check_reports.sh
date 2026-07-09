@@ -49,6 +49,9 @@ _check_issue_next_step() {
     retry_continue:*:*|retry_fresh:*:*)
       printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       ;;
+    fix_coding_agent_access:*:*|*:coding_agent_unavailable:*)
+      printf 'Fix the configured coding-agent access or route, then g8ldfish retry %s --tickets %s' "$run_id" "$id"
+      ;;
     await_dependencies:*:*|*:await_dependencies:*)
       printf 'Finish or rerun unfinished dependencies, then g8ldfish resume %s' "$run_id"
       ;;
@@ -250,6 +253,8 @@ _check_report_json() {
       status: ($summary.status // "unknown"),
       goal_status: ($summary.goal_status // null),
       ready_for_pr: ($summary.ready_for_pr // false),
+      spec_reevaluation: ($summary.spec_reevaluation // null),
+      recovery: ($summary.recovery // null),
       verification_level: ($summary.verification_level // null),
       processed: ($summary.processed // []),
       failed: ($summary.failed // []),
@@ -362,6 +367,9 @@ _check_ticket_report_json() {
       phase: ($result.phase // $state.phase // ""),
       reason:$reason,
       summary:$summary,
+      error: ($result.error // null),
+      recommended_fix: ($result.recommended_fix // null),
+      agent_fix_prompt: ($result.agent_fix_prompt // null),
       recommended_next_step:$recommended_next_step,
       log_file:$log_file,
       completion_report_file:$completion_report_file,
@@ -648,6 +656,9 @@ _print_check_recovery_guidance() {
 
   _out ''
   print_section 'Recovery Guidance'
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.next_steps[0].reason // empty')" != '' ]]; then
+    print_field 'Reason' "$(printf '%s\n' "$report_json" | jq -r '.next_steps[0].reason')"
+  fi
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.error // empty')" != '' ]]; then
     print_field 'Error' "$(printf '%s\n' "$report_json" | jq -r '.recovery.error')"
   fi
@@ -671,9 +682,12 @@ _print_check_issues() {
     print_section 'Issues'
     printf '%s\n' "$report_json" | jq -r '
       .issues[]
-      | "  " + (if (.id // null) == null then "Run" else "Ticket " + (.id | tostring) end) + " (" + (.category // "issue") + ")"
+        | "  " + (if (.id // null) == null then "Run" else "Ticket " + (.id | tostring) end) + " (" + (.category // "issue") + ")"
         + "\n    Reason: " + ((.reason // "") | if . == "" then "unknown" else . end)
         + "\n    Summary: " + ((.summary // "") | if . == "" then "No summary captured." else . end)
+        + (if ((.error // "") != "") then "\n    Error: " + .error else "" end)
+        + (if ((.recommended_fix // "") != "") then "\n    Recommended fix: " + .recommended_fix else "" end)
+        + (if ((.agent_fix_prompt // "") != "") then "\n    Agent fix prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
         + (if ((.recommended_next_step // "") != "") then "\n    Next: " + .recommended_next_step else "" end)
         + (if ((.quality_review.status // "") != "") then
             "\n    Quality: " + (.quality_review.status // "unknown")

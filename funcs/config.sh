@@ -134,6 +134,11 @@ _coding_agent_adapter_runner_path() {
   printf '%s/adapter.sh\n' "$(_coding_agent_adapter_dir "$adapter")"
 }
 
+_coding_agent_adapter_failure_classifier_path() {
+  local adapter="${1:-${SELECTED_CODING_AGENT:-${CODING_AGENT_DEFAULT:-}}}"
+  printf '%s/failure_classifier.sh\n' "$(_coding_agent_adapter_dir "$adapter")"
+}
+
 _coding_agent_adapter_config_template_path() {
   local adapter="${1:-${SELECTED_CODING_AGENT:-${CODING_AGENT_DEFAULT:-}}}"
   printf '%s/config.env\n' "$(_coding_agent_adapter_dir "$adapter")"
