@@ -144,7 +144,7 @@ write_unconfirmed_run() {
     "round": 0,
     "parent_run_id": null,
     "error": "Final review used 3 attempt(s); last attempt 3 log: logs/spec-reevaluation.attempt-3.log.",
-    "recommended_fix": "Rerun or repair the final review proof path, then confirm the durable integration branch against the spec before preparing a PR.",
+    "recommended_fix": "Rerun or repair the final review proof path, then confirm the run integration branch against the spec before preparing a PR.",
     "agent_fix_prompt": "Inspect g8ldfish run 001 final review artifacts and rerun the final review honestly."
   }
 }

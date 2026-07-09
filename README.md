@@ -15,7 +15,7 @@ g8ldfish owns execution only:
 - `clean` (`scavenge`, `sweep`) prepares stale run state for a fresh run without launching workers
 - `check` (`peek`, `ping`) reports run status, ticket errors, evidence paths, and recommended next steps
 - `cancel` (`forget`, `terminate`) stops live g8ldfish work recorded for the current project
-- `install`, `update` (`migrate`, `patch`), `uninstall` (`flush`, `purge`), and `version` manage the tool itself
+- `install`, `update` (`patch`), `uninstall` (`flush`, `purge`), and `version` manage the tool itself
 
 Planning and ticket creation stay outside g8ldfish. g8ldfish consumes already-defined tickets through an adapter skill and does not call another tool to generate or recover a queue.
 
@@ -147,6 +147,7 @@ Create execution-facing project context from the current repository, or from sup
 ```bash
 g8ldfish scan /abs/path/to/project
 g8ldfish scan --from ./docs/worker-context.md /abs/path/to/project
+g8ldfish scan --from "the architecture notes near this project" /abs/path/to/project
 g8ldfish scan --from ./docs/context.md --from ./diagrams /abs/path/to/project
 g8ldfish scan --form ./docs/worker-context.md /abs/path/to/project
 ```
@@ -157,12 +158,12 @@ g8ldfish scan --form ./docs/worker-context.md /abs/path/to/project
 
 | Flag       | Aliases  | Values          | Description                                                 |
 |------------|----------|-----------------|-------------------------------------------------------------|
-| `--from`   |          | file or folder  | Current-state source material. Repeat for multiple sources  |
-| `--form`   |          | file or folder  | Typo alias for `--from`                                     |
+| `--from`   |          | path or hint    | Current-state source material. Repeat for multiple sources  |
+| `--form`   |          | path or hint    | Typo alias for `--from`                                     |
 | `--json`   | `-j`     |                 | Emit the scan summary as JSON                               |
 | `--quiet`  | `-q`     |                 | Suppress human-readable output                              |
 
-`project-context/analysis.md` should stay current-state and execution-facing: architecture, conventions, commands, constraints, repo maturity, and missing foundations. `project-context/metadata.json` is derived structured scan metadata. Plain `scan` validates the coding-agent response, writes report artifacts under `.g8ldfish/internal/orchestrator/scan_reports/<n>/`, updates `.g8ldfish/project-context/`, and mirrors `analysis.md` to `.g8ldfish/project_context.md` for compatibility. `--from` gives the coding agent one explicit file or folder to read and distill into canonical project context; repeat `--from` for multiple sources. Re-running `scan --from` later passes the existing canonical context back into the aggregation task so new material can be merged without dropping unrelated useful current-state context. Non-mergeable references such as diagrams, schemas, and linked source material are summarized in `project-context/references.json` and copied under `project-context/references/` when local. If a source folder is a `project-context/` bundle, `analysis.md` is treated as canonical source material and `metadata.json` as supporting derived context. `--form` is accepted as a typo alias. After a scan, g8ldfish asks the selected coding agent to review whether the context is enough for the current ticket queue; missing ticket access or review failure is reported without blocking the context update.
+`project-context/analysis.md` should stay current-state and execution-facing: architecture, conventions, commands, constraints, repo maturity, and missing foundations. `project-context/metadata.json` is derived structured scan metadata. Plain `scan` validates the coding-agent response, writes report artifacts under `.g8ldfish/internal/orchestrator/scan_reports/<n>/`, updates `.g8ldfish/project-context/`, and mirrors `analysis.md` to `.g8ldfish/project_context.md` for compatibility. `--from` can be an exact file/folder path or a natural-language hint that a coding agent resolves to existing local source material; repeat `--from` for multiple sources. Missing values that look like paths fail fast. Re-running `scan --from` later passes the existing canonical context back into the aggregation task so new material can be merged without dropping unrelated useful current-state context. Non-mergeable references such as diagrams, schemas, and linked source material are summarized in `project-context/references.json` and copied under `project-context/references/` when local. If a source folder is a `project-context/` bundle, `analysis.md` is treated as canonical source material and `metadata.json` as supporting derived context. `--form` is accepted as a typo alias. After a scan, g8ldfish asks the selected coding agent to review whether the context is enough for the current ticket queue; missing ticket access or review failure is reported without blocking the context update.
 
 ---
 
@@ -173,6 +174,7 @@ Aggregate future-state product/spec material consumed by workers.
 
 ```bash
 g8ldfish spec --from ./IDEA.md /abs/path/to/project
+g8ldfish spec --from "the product brief and design notes" /abs/path/to/project
 g8ldfish spec --from ./IDEA.md --from ./figma-notes /abs/path/to/project
 g8ldfish spec --form ./IDEA.md /abs/path/to/project
 ```
@@ -183,12 +185,12 @@ g8ldfish spec --form ./IDEA.md /abs/path/to/project
 
 | Flag       | Aliases  | Values          | Description                                                |
 |------------|----------|-----------------|------------------------------------------------------------|
-| `--from`   |          | file or folder  | Future-state source material. Repeat for multiple sources  |
-| `--form`   |          | file or folder  | Typo alias for `--from`                                    |
+| `--from`   |          | path or hint    | Future-state source material. Repeat for multiple sources  |
+| `--form`   |          | path or hint    | Typo alias for `--from`                                    |
 | `--json`   | `-j`     |                 | Emit the spec summary as JSON                              |
 | `--quiet`  | `-q`     |                 | Suppress human-readable output                             |
 
-`spec/spec.md` should describe the product goal or feature target the run is trying to satisfy when the ticket queue does not already carry enough target-state detail. `--from` accepts one explicit file or folder; repeat `--from` for multiple source locations. Re-running `spec --from` later passes the existing canonical spec back into the aggregation task so new designs, concept art, architecture diagrams, schemas, links, portable target JSON, or notes can be merged without dropping unrelated target-state context. Non-mergeable references are summarized in `spec/references.json` and copied under `spec/references/` when local. Existing `.g8ldfish/spec.md` files are migrated to `.g8ldfish/spec/spec.md` during setup/update.
+`spec/spec.md` should describe the product goal or feature target the run is trying to satisfy when the ticket queue does not already carry enough target-state detail. `--from` accepts an exact file/folder path or a natural-language hint that a coding agent resolves to existing local source material; repeat `--from` for multiple source locations. Re-running `spec --from` later passes the existing canonical spec back into the aggregation task so new designs, concept art, architecture diagrams, schemas, links, portable target JSON, or notes can be merged without dropping unrelated target-state context. Non-mergeable references are summarized in `spec/references.json` and copied under `spec/references/` when local.
 
 ---
 
@@ -201,18 +203,20 @@ Start a fresh orchestrator run against ready tickets.
 g8ldfish run
 g8ldfish run --parallel 4
 g8ldfish run --tickets 12,14
-g8ldfish run --quality strict
+g8ldfish run --verify heavy
 g8ldfish run --dangerous
 ```
 
 | Flag           | Aliases  | Values                        | Description                                                        |
 |----------------|----------|-------------------------------|--------------------------------------------------------------------|
-| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers for this run                            |
+| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers for this run; overrides `MAX_PARALLEL`   |
 | `--tickets`    |          | comma-separated ticket ids    | Run only selected ticket ids after dependency validation           |
-| `--quality`    |          | `fast`, `balanced`, `strict`  | Override the quality profile for this run                          |
+| `--verify`    |          | `low`, `medium`, `heavy`      | Override the verification level for this run                         |
 | `--dangerous`  |          |                               | Launch workers with the coding-agent adapter's full-access policy  |
 | `--json`       | `-j`     |                               | Emit the final run summary as JSON; progress logs move to stderr   |
 | `--quiet`      | `-q`     |                               | Suppress human-readable output                                     |
+
+Before loading tickets, `run` checks that current-state project context and the future-state spec are real project files rather than empty placeholders or the shipped example. Interactive runs ask for scan/spec source material when setup is missing; non-interactive runs stop with guidance so token-heavy worker execution does not reach the final review with no usable target context.
 
 Set `CODING_AGENT_DEFAULT` in `.g8ldfish/config.env` to the coding-agent adapter g8ldfish should launch by default. To route a discipline to a different adapter or model, add exact normalized discipline keys such as `CODING_AGENT_FOR_FRONTEND=<adapter-folder>`, `CODING_AGENT_MODEL_FOR_FRONTEND=<model-name>`, `CODING_AGENT_FOR_RESEARCH=<adapter-folder>`, or `CODING_AGENT_MODEL_FOR_RESEARCH=<model-name>`; `Frontend` matches the frontend key, but `UI` does not. Set `CODING_AGENT_MODEL_DEFAULT` only when fresh default-adapter sessions should receive an explicit model flag; resumed sessions keep their original model. Set `ORCHESTRATOR_CODING_AGENT_DEFAULT` and `ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT` only when run-level g8ldfish tasks such as scan/spec aggregation, worker handoff briefs, batch assessment, reevaluation, recovery, or check reports should use a different adapter or model from ticket workers. Set `TIMEZONE` to control g8ldfish-created runtime timestamps; `UTC` is the default, `MEXICO` is supported as a fixed `-06:00` alias, and IANA names such as `America/Mexico_City` are accepted when the host can resolve them.
 
@@ -224,15 +228,15 @@ g8ldfish exports ticket, prompt, run, worktree, and report file paths to each wo
 
 For human operators, `g8ldfish run` prints progress logs while the run is moving unless `--quiet` is set. These logs announce queue loading, stale-ticket recovery, batch starts, ticket assignment, worker launch, worker progress markers, quality review, verification, integration, retries, blocked tickets, and final summary status. With `--json`, the final summary stays on stdout and progress logs go to stderr.
 
-`QUALITY_PROFILE` controls the post-worker quality gate before integration. The default `balanced` profile reviews higher-risk completed worker results; `fast` skips the extra review; `strict` reviews every non-Research worker success. Use `g8ldfish run --quality fast|balanced|strict` to override the project config for one run. The quality review is separate from independent verification: it checks security, correctness, evidence, tests, cleanup, docs, and maintainability risk, while independent verification re-runs behavior in a fresh verifier worktree when enabled for a selected ticket.
+`VERIFICATION_LEVEL` controls the post-worker verification gates before integration. The default `medium` level reviews and independently verifies higher-risk completed worker results. `low` skips extra post-worker review, and `heavy` reviews and independently verifies every non-Research worker success. Use `g8ldfish run --verify low|medium|heavy` to override the project config for one run. The review gate checks security, correctness, evidence, tests, cleanup, docs, and maintainability risk; independent verification re-runs behavior in a fresh verifier worktree when the selected level requires it.
 
-Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env`. Coding-agent-specific project overrides live in `.g8ldfish/internal/adapters/coding_agents/<adapter>.env`. g8ldfish still reads legacy `.g8ldfish/adapters/...` override files when present. g8ldfish parses these files as inert `KEY=value` data and only loads documented keys from the selected adapter's template.
+Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env`. Coding-agent-specific project overrides live in `.g8ldfish/internal/adapters/coding_agents/<adapter>.env`. g8ldfish parses these files as inert `KEY=value` data and only loads documented keys from the selected adapter's template.
 
 Workers must write a structured completion report to `ORCHESTRATOR_COMPLETION_REPORT_FILE`. For proof-sensitive tickets, g8ldfish treats worker success as phased work: implementation, local verification, target-runtime proof, and cleanup.
 
-`g8ldfish run` always creates the next fresh run id. Use `g8ldfish resume [latest|RUN_ID]` to continue an existing run; run ids are not accepted as positional `run` arguments. `--parallel` accepts values from `1` through `5`; when greater than `1`, g8ldfish asks the coding agent to assign conflict lanes so independent tickets can share a batch while likely-overlapping work is serialized.
+`g8ldfish run` always creates the next fresh run id. Use `g8ldfish resume [latest|RUN_ID]` to continue an existing run; run ids are not accepted as positional `run` arguments. `MAX_PARALLEL` in `.g8ldfish/config.env` sets the default concurrency, and `--parallel` overrides it for one command. Parallel values accept `1` through `5`; when greater than `1`, g8ldfish asks the coding agent to assign conflict lanes so independent tickets can share a batch while likely-overlapping work is serialized.
 
-g8ldfish keeps one durable integration branch, configured by `G8LDFISH_BRANCH` and defaulting to `g8ldfish`. Worker branches and worktrees are temporary; each successfully integrated ticket still lands as its own `worker: #<id> <title>` commit on the g8ldfish branch.
+g8ldfish creates a durable integration branch for each run. `G8LDFISH_BRANCH` is the branch prefix and defaults to `g8ldfish`, so run `001` rolls up to `g8ldfish_001`, run `002` rolls up to `g8ldfish_002`, and each branch starts from `BASE_BRANCH` or `BASE_REMOTE/BASE_BRANCH`. Worker branches and worktrees are temporary; each successfully integrated ticket still lands as its own `worker: #<id> <title>` commit on that run's integration branch.
 
 A completed run removes its disposable `runs/<id>/tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written. A failed, blocked, or incomplete run keeps those artifacts so `check` can diagnose them and `retry` can preserve the failed run while launching new work. Starting a fresh `g8ldfish run` without a run id means starting over; before creating the next run, g8ldfish removes scratch from previous runs while keeping small evidence such as summaries, logs, results, notes, prompts, and check reports.
 
@@ -247,7 +251,7 @@ Before scheduling the next batch, `g8ldfish run` asks the selected adapter to re
 | Start the normal execution path  | `g8ldfish run`                   |
 | Run one or more known tickets    | `g8ldfish run --tickets 12,14`   |
 | Increase worker concurrency      | `g8ldfish run --parallel 4`      |
-| Require stricter review          | `g8ldfish run --quality strict`  |
+| Require heavier verification     | `g8ldfish run --verify heavy`   |
 
 ---
 
@@ -260,7 +264,7 @@ Resume the latest or selected existing run without retry prep, cleanup, ticket r
 g8ldfish resume
 g8ldfish resume latest
 g8ldfish resume 12
-g8ldfish resume 12 --parallel 2 --quality strict
+g8ldfish resume 12 --parallel 2 --verify heavy
 g8ldfish awaken
 g8ldfish unpause
 ```
@@ -271,9 +275,9 @@ g8ldfish unpause
 
 | Flag           | Aliases  | Values                        | Description                                             |
 |----------------|----------|-------------------------------|---------------------------------------------------------|
-| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers if scheduling continues      |
+| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers if scheduling continues; overrides `MAX_PARALLEL` |
 | `--tickets`    |          | comma-separated ticket ids    | Limit resumed scheduling to selected ticket ids         |
-| `--quality`    |          | `fast`, `balanced`, `strict`  | Override the quality profile for resumed scheduling     |
+| `--verify`    |          | `low`, `medium`, `heavy`      | Override the verification level for resumed scheduling     |
 | `--dangerous`  |          |                               | Launch new worker attempts with the full-access policy  |
 | `--json`       | `-j`     |                               | Emit the final run summary as JSON                      |
 | `--quiet`      | `-q`     |                               | Suppress human-readable output                          |
@@ -286,7 +290,7 @@ With no run id, `g8ldfish resume` resumes the latest existing run. Use this when
 |-------------------------------------|-------------------------------------|
 | Continue the latest existing run    | `g8ldfish resume`                   |
 | Continue a specific run             | `g8ldfish resume 012`               |
-| Resume with stricter worker review  | `g8ldfish resume --quality strict`  |
+| Resume with heavier verification    | `g8ldfish resume --verify heavy`   |
 
 ---
 
@@ -297,7 +301,7 @@ Prepare the latest failed, blocked, in-progress, or approval-pending run for ano
 
 With no run id, `g8ldfish retry` prepares retryable tickets from the latest run summary, run state, adapter status, and approval ledger, then starts a new run. A positional number selects a run id, so ticket targeting requires `--tickets`.
 
-By default, `g8ldfish retry` also moves failed `Backlog` tickets back to `Ready`. Use `--leave` to leave all backlog tickets alone, or `--backlog` to move every current `Backlog` ticket to `Ready`. In-run retries after `agent_timed_out` keep the ticket size but add `WORKER_TIMEOUT_FAIL_BUFFER` seconds for each prior `agent_timed_out` failure in the current run. Use `--scale` for a separate cross-run size-tier bump of timeout-failed retry tickets; if any selected timeout-failed ticket is already `XL`, g8ldfish fails before mutation. Before launching the retry run, retry recovers any completed stale worker attempts and stops any registered live worker or adapter process trees for the selected runs. Recovered tickets are removed from the retry set. Use `--reset --dangerous` to stop registered live work, archive previous non-temp run evidence, remove previous run tmp/worktrees and unused temporary worker branches while preserving `G8LDFISH_BRANCH`, and launch the next fresh run after the highest active or archived run id; on an interactive terminal, `--reset` prompts before proceeding.
+By default, `g8ldfish retry` also moves failed `Backlog` tickets back to `Ready`. Use `--leave` to leave all backlog tickets alone, or `--backlog` to move every current `Backlog` ticket to `Ready`. In-run retries after `agent_timed_out` keep the ticket size but add `WORKER_TIMEOUT_FAIL_BUFFER` seconds for each prior `agent_timed_out` failure in the current run. Use `--scale` for a separate cross-run size-tier bump of timeout-failed retry tickets; if any selected timeout-failed ticket is already `XL`, g8ldfish fails before mutation. Before launching the retry run, retry recovers any completed stale worker attempts and stops any registered live worker or adapter process trees for the selected runs. Recovered tickets are removed from the retry set. Use `--reset --dangerous` to stop registered live work, archive previous non-temp run evidence, remove previous run tmp/worktrees and unused temporary worker branches while preserving run integration branches, and launch the next fresh run after the highest active or archived run id; on an interactive terminal, `--reset` prompts before proceeding.
 
 ```bash
 g8ldfish retry
@@ -306,7 +310,7 @@ g8ldfish retry 12 --tickets 30
 g8ldfish retry --leave
 g8ldfish retry --backlog --scale
 g8ldfish retry --reset --dangerous
-g8ldfish retry --quality strict
+g8ldfish retry --verify heavy
 g8ldfish retry --tickets 30 --parallel 2 --json
 ```
 
@@ -321,8 +325,8 @@ g8ldfish retry --tickets 30 --parallel 2 --json
 | `--leave`      |          |                               | Leave Backlog tickets alone; cannot be combined with `--tickets`               |
 | `--reset`      |          |                               | Stop live work, archive evidence, remove scratch, and launch a fresh run id    |
 | `--scale`      |          |                               | Increase timeout-failed retry tickets by one size tier                         |
-| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers for the launched run                                |
-| `--quality`    |          | `fast`, `balanced`, `strict`  | Quality gate profile for the launched run                                      |
+| `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers for the launched run; overrides `MAX_PARALLEL`       |
+| `--verify`    |          | `low`, `medium`, `heavy`      | Verification level for the launched run                                      |
 | `--dangerous`  |          |                               | Required for non-interactive `--reset`; also grants worker full-access policy  |
 | `--json`       | `-j`     |                               | Emit the retry summary as JSON                                                 |
 | `--quiet`      | `-q`     |                               | Suppress human-readable output                                                 |
@@ -344,7 +348,7 @@ Aliases: `scavenge`, `sweep`
 
 Prepare a project for a fresh run without launching workers. Use this when old run state is broken or abandoned and you want g8ldfish-owned scratch removed before an explicit `g8ldfish run`.
 
-With `--backlog`, every current `Backlog` ticket is moved to `Ready`. With `--scale`, tickets whose active run results timed out are bumped one size tier. `clean` also performs the safe startup cleanup that `run` normally does, recovers completed stale worker attempts before writing synthetic missing-result failures, clears retry failure/approval holds for prepared tickets, archives non-temp run evidence, removes run-scoped `tmp/` trees and worktrees, and removes unused temporary worker branches while preserving `G8LDFISH_BRANCH`. If a locked disposable `run/tmp` cannot be removed, clean can still preserve non-temp evidence in `failed-runs/` and leave only that tmp directory behind with an archive warning. `clean` always exits after prep; it does not start workers.
+With `--backlog`, every current `Backlog` ticket is moved to `Ready`. With `--scale`, tickets whose active run results timed out are bumped one size tier. `clean` also performs the safe startup cleanup that `run` normally does, recovers completed stale worker attempts before writing synthetic missing-result failures, clears retry failure/approval holds for prepared tickets, archives non-temp run evidence, removes run-scoped `tmp/` trees and worktrees, and removes unused temporary worker branches while preserving run integration branches. If a locked disposable `run/tmp` cannot be removed, clean can still preserve non-temp evidence in `failed-runs/` and leave only that tmp directory behind with an archive warning. `clean` always exits after prep; it does not start workers.
 
 ```bash
 g8ldfish clean --dangerous
@@ -449,7 +453,7 @@ g8ldfish install
 ---
 
 ### `update`
-Aliases: `migrate`, `patch`
+Aliases: `patch`
 
 Update a local g8ldfish install. Package-manager installs print npm/Bun update guidance and only sync project files.
 
@@ -522,8 +526,8 @@ The normal operator path is intentionally small: initialize/configure the projec
 | Situation                             | Command                               | Required input                                                | Main output                                                                   |
 |---------------------------------------|---------------------------------------|---------------------------------------------------------------|-------------------------------------------------------------------------------|
 | First setup                           | `g8ldfish init`                       | Project path plus adapter choices in `.g8ldfish/config.env`   | `.g8ldfish/` runtime state and documented config                              |
-| Add or refresh current-state context  | `g8ldfish scan [--from PATH]`         | Repository or explicit source files/folders                   | `.g8ldfish/project-context/analysis.md` and scan review artifacts             |
-| Add or refresh target-state spec      | `g8ldfish spec --from PATH`           | Product, design, architecture, or proof source files/folders  | `.g8ldfish/spec/spec.md` and preserved references                             |
+| Add or refresh current-state context  | `g8ldfish scan [--from PATH_OR_HINT]` | Repository, source hints, or explicit source files/folders     | `.g8ldfish/project-context/analysis.md` and scan review artifacts             |
+| Add or refresh target-state spec      | `g8ldfish spec --from PATH_OR_HINT`   | Product, design, architecture, proof hints, or source files    | `.g8ldfish/spec/spec.md` and preserved references                             |
 | Happy path execution                  | `g8ldfish run`                        | Ready tickets from the selected adapter                       | Integrated worker commits, run state, progress logs, and `summary.json`       |
 | Resume an existing run                | `g8ldfish resume [RUN]`               | Existing run artifacts                                        | The selected run id continues from recorded state                             |
 | Understand a problem                  | `g8ldfish check [RUN] [--ticket ID]`  | Existing run artifacts                                        | Human-readable report, issue details, evidence paths, and next-step commands  |
@@ -593,13 +597,13 @@ Inside `.g8ldfish/internal/worker/`:
 | `research/summary.md`  | Shared execution-facing research summary written by Research tickets                                       |
 | `temp/`                | Per-worker temporary changelog, lesson, and timeout-wrap-up files before g8ldfish archives or merges them  |
 
-Workers write changelog and lessons entries to `.g8ldfish/internal/worker/temp/`. The orchestrator merges changelog entries into the visible `.g8ldfish/changelog.md` project run history and lessons into `.g8ldfish/internal/worker/lessons_learned.md`. Existing `.g8ldfish/project-context.md`, `.g8ldfish/spec.md`, `.g8ldfish/lessons-learned.md`, `.g8ldfish/lessons_learned.md`, and `.g8ldfish/RESEARCH.md` files are imported into the new canonical paths during setup/update.
+Workers write changelog and lessons entries to `.g8ldfish/internal/worker/temp/`. The orchestrator merges changelog entries into the visible `.g8ldfish/changelog.md` project run history and lessons into `.g8ldfish/internal/worker/lessons_learned.md`.
 
 The checked-in `.g8ldfish.example/` folder includes a small static run under `internal/orchestrator/runs/001/` so the runtime layout can be inspected without launching a real coding agent.
 
 ## Config
 
-`.g8ldfish/config.env` is the main project configuration file. It selects the ticket-manager adapter with `ADAPTER`, the default coding-agent adapter with `CODING_AGENT_DEFAULT`, optional discipline-specific coding-agent routes, the integration branch with `G8LDFISH_BRANCH`, and runtime defaults such as timeouts, quality profile, timezone, and verbose output.
+`.g8ldfish/config.env` is the main project configuration file. It selects the ticket-manager adapter with `ADAPTER`, the default coding-agent adapter with `CODING_AGENT_DEFAULT`, optional discipline-specific coding-agent routes, the run integration branch prefix with `G8LDFISH_BRANCH`, and runtime defaults such as timeouts, verification level, timezone, and verbose output. g8ldfish rejects unsupported config keys instead of silently ignoring them.
 
 Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env`. Coding-agent-specific project overrides live in `.g8ldfish/internal/adapters/coding_agents/<adapter>.env`. g8ldfish parses these files as inert `KEY=value` data and only loads documented keys from the selected adapter's template.
 

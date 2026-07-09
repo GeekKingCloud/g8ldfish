@@ -70,6 +70,10 @@ source "$ORCHESTRATOR_DIR/funcs/git.sh"
 source "$ORCHESTRATOR_DIR/funcs/state.sh"
 # shellcheck source=funcs/agent.sh
 source "$ORCHESTRATOR_DIR/funcs/agent.sh"
+# shellcheck source=funcs/source_resolver.sh
+source "$ORCHESTRATOR_DIR/funcs/source_resolver.sh"
+# shellcheck source=funcs/context_preflight.sh
+source "$ORCHESTRATOR_DIR/funcs/context_preflight.sh"
 # shellcheck source=funcs/command_lock.sh
 source "$ORCHESTRATOR_DIR/funcs/command_lock.sh"
 # shellcheck source=funcs/runtime_cleanup.sh

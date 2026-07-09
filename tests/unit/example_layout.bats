@@ -54,7 +54,7 @@ setup() {
       def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
       has_exact_keys([\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"recovery\"]) and
       .run_id == \"001\" and
-      .integration_branch == \"g8ldfish\" and
+      .integration_branch == \"g8ldfish_001\" and
       (.recovery | has_exact_keys([\"round\",\"parent_run_id\"])) and
       .recovery.round == 0 and
       .recovery.parent_run_id == null
@@ -63,17 +63,17 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "example run artifacts agree on the durable integration branch" {
+@test "example run artifacts agree on the run-scoped integration branch" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     run_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/run.json)"
     summary_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/summary.json)"
     state_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/state.json)"
-    test "$run_branch" = "g8ldfish"
+    test "$run_branch" = "g8ldfish_001"
     test "$summary_branch" = "$run_branch"
     test "$state_branch" = "$run_branch"
-    grep -q "^- Integration branch: g8ldfish$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
+    grep -q "^- Integration branch: g8ldfish_001$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
     ! grep -R "g8ldfish/001" .g8ldfish.example/internal/orchestrator/runs/001 >/dev/null
   '
   [ "$status" -eq 0 ]
@@ -85,14 +85,14 @@ setup() {
     cd "$ORCHESTRATOR_REPO"
     jq -e "
       def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
-      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"quality_profile\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"]) and
-      .quality_profile == \"balanced\" and
+      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"verification_level\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"]) and
+      .verification_level == \"medium\" and
       .integration_dir == \".g8ldfish/internal/orchestrator/worktrees/001/integration\" and
       .state_file == \".g8ldfish/internal/orchestrator/runs/001/state.json\" and
       .pending_proof == [] and
       .approval_needed == [] and
       .backlog_complete == true and
-      .rolled_up_branch == \"g8ldfish\" and
+      .rolled_up_branch == \"g8ldfish_001\" and
       (.spec_reevaluation | type == \"object\") and
       (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\",\"error\",\"recommended_fix\",\"agent_fix_prompt\"]))
     " .g8ldfish.example/internal/orchestrator/runs/001/summary.json >/dev/null

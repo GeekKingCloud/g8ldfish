@@ -252,17 +252,26 @@ _ensure_worker_result_file() {
       completion_report:$completion_report
     }' > "$result_tmp"
   mv "$result_tmp" "$result_file"
-  _run_logf 'Worker ticket #%s result recorded: %s%s.' \
-    "$ticket_id" \
-    "$status" \
-    "$(if [[ -n "${reason:-}" ]]; then printf ' (%s)' "$reason"; fi)"
+  if [[ "${_g8ldfish_activity_disabled:-false}" == 'true' ]]; then
+    _run_verbose_logf 'Worker ticket #%s result recorded: %s%s.' \
+      "$ticket_id" \
+      "$status" \
+      "$(if [[ -n "${reason:-}" ]]; then printf ' (%s)' "$reason"; fi)"
+  elif [[ "$status" == 'success' ]]; then
+    _run_verbose_logf 'Worker ticket #%s result recorded: %s.' "$ticket_id" "$status"
+  else
+    _run_logf 'Worker ticket #%s result recorded: %s%s.' \
+      "$ticket_id" \
+      "$status" \
+      "$(if [[ -n "${reason:-}" ]]; then printf ' (%s)' "$reason"; fi)"
+  fi
 }
 
 # ── Worker Job Execution ──────────────────────────────────────────────────────
 # This owns one ticket attempt: launch, local verification, completion gate,
 # independent verification, and the result JSON consumed by orchestration.
 _execute_worker_job() {
-  local ticket_file="$1" result_file="$2" base_sha="$3" attempt="${4:-1}" retry_mode="${5:-fresh}" previous_result_file="${6:-}" execution_phase="${7:-implement}"
+  local ticket_file="$1" result_file="$2" base_sha="$3" attempt="${4:-1}" retry_mode="${5:-fresh}" previous_result_file="${6:-}" execution_phase="${7:-implement}" _g8ldfish_activity_disabled="${8:-false}"
   local ticket_id ticket_title branch worktree prompt_file log_file commit_sha status reason agent_id agent_changelog_file agent_lessons_file
   local evidence_json summary recommended_next_step worker_rc verify_rc worker_timeout_seconds worker_base_timeout_seconds worker_timeout_fail_buffer_seconds worker_timeout_retry_count
   local worker_start_epoch worker_started_at worker_forced_end
@@ -280,7 +289,8 @@ _execute_worker_job() {
 
   ticket_id=$(_jq_text '.id' "$ticket_file")
   ticket_title=$(_jq_text '.title' "$ticket_file")
-  _run_logf 'Worker ticket #%s starting attempt %s (%s, %s): %s' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode" "$ticket_title"
+  _run_logf 'Ticket #%s started: %s' "$ticket_id" "$ticket_title"
+  _run_verbose_logf 'Worker ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
   prompt_file="$RUN_DIR/tickets/${ticket_id}.attempt-${attempt}.prompt.md"
   log_file="$RUN_DIR/logs/${ticket_id}.attempt-${attempt}.log"
   completion_report_file="$RUN_DIR/notes/${ticket_id}.attempt-${attempt}.completion.json"
@@ -327,7 +337,7 @@ _execute_worker_job() {
   fi
 
   if [[ -z "$worktree" || ! -d "$worktree" ]]; then
-    _run_logf 'Worker ticket #%s preparing fresh worktree.' "$ticket_id"
+    _run_verbose_logf 'Worker ticket #%s preparing fresh worktree.' "$ticket_id"
     while IFS= read -r line || [[ -n "$line" ]]; do
       worker_data+=("$line")
     done < <(_prepare_worker_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$base_sha" "$attempt")
@@ -393,7 +403,7 @@ _execute_worker_job() {
   rm -f "$completion_report_file"
   rm -f "$timeout_meta_file"
   _write_worker_prompt "$ticket_file" "$prompt_file" "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" "$orchestrator_brief_file"
-  _run_logf 'Worker ticket #%s launching %s agent %s (model=%s, started_at=%s, timeout_w_buffer=%ss, forced_end=%s, log=%s).' "$ticket_id" "$selected_coding_agent" "$agent_id" "${selected_coding_agent_model:-default}" "$worker_started_at" "$worker_timeout_seconds" "$worker_forced_end" "$log_file"
+  _run_verbose_logf 'Worker ticket #%s launching %s agent %s (model=%s, started_at=%s, timeout_w_buffer=%ss, forced_end=%s, log=%s).' "$ticket_id" "$selected_coding_agent" "$agent_id" "${selected_coding_agent_model:-default}" "$worker_started_at" "$worker_timeout_seconds" "$worker_forced_end" "$log_file"
 
   commit_sha=''
   status='failed'
@@ -404,7 +414,11 @@ _execute_worker_job() {
   else
     worker_rc=$?
   fi
-  _run_logf 'Worker ticket #%s agent finished with exit code %s.' "$ticket_id" "$worker_rc"
+  if [[ "$worker_rc" -eq 0 ]]; then
+    _run_verbose_logf 'Worker ticket #%s agent finished with exit code %s.' "$ticket_id" "$worker_rc"
+  else
+    _run_logf 'Worker ticket #%s agent finished with exit code %s.' "$ticket_id" "$worker_rc"
+  fi
   if [[ "$worker_rc" -eq 124 && -f "$completion_report_file" ]]; then
     completion_report_json="$(_read_completion_report_json "$completion_report_file")"
     phase_meta_json="$(_completion_phase_metadata_json "$completion_report_json" "$verification_contract_json")"
@@ -458,7 +472,7 @@ _execute_worker_job() {
     return 0
   fi
   if [[ "$worker_rc" -eq 0 ]]; then
-    _run_logf 'Worker ticket #%s running local verification.' "$ticket_id"
+    _run_verbose_logf 'Worker ticket #%s running local verification.' "$ticket_id"
     if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
       verify_cmd_timeout_seconds="$(_verify_cmd_timeout_seconds)"
     fi
@@ -470,7 +484,11 @@ _execute_worker_job() {
     if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
       verify_cmd_rc="$verify_rc"
     fi
-    _run_logf 'Worker ticket #%s local verification finished with exit code %s.' "$ticket_id" "$verify_rc"
+    if [[ "$verify_rc" -eq 0 ]]; then
+      _run_verbose_logf 'Worker ticket #%s local verification finished with exit code %s.' "$ticket_id" "$verify_rc"
+    else
+      _run_logf 'Worker ticket #%s local verification finished with exit code %s.' "$ticket_id" "$verify_rc"
+    fi
     if [[ "$verify_rc" -eq 0 ]]; then
       contract_gate_json="$(_completion_contract_gate_json "$ticket_file" "$completion_report_file" "$worktree")"
       status="$(printf '%s\n' "$contract_gate_json" | jq -r '.status')"
@@ -494,7 +512,7 @@ _execute_worker_job() {
         fi
         if _commit_worker_changes "$worktree" "$ticket_id" "$ticket_title" "$allow_empty_commit"; then
           commit_sha=$(git -C "$worktree" rev-parse HEAD)
-          _run_logf 'Worker ticket #%s committed worker changes (%s).' "$ticket_id" "$commit_sha"
+          _run_verbose_logf 'Worker ticket #%s committed worker changes (%s).' "$ticket_id" "$commit_sha"
         else
           if [[ "$status" == 'success' \
             && "$completion_verdict" == 'complete' \
@@ -504,7 +522,7 @@ _execute_worker_job() {
             reason='already_satisfied'
             summary="$(_result_summary_for_reason 'already_satisfied' 'implement')"
             recommended_next_step="$(_recommended_next_step_for_reason 'already_satisfied')"
-            _run_logf 'Worker ticket #%s produced no commit because the integration branch already satisfies the verified ticket contract.' "$ticket_id"
+            _run_verbose_logf 'Worker ticket #%s produced no commit because the integration branch already satisfies the verified ticket contract.' "$ticket_id"
           elif [[ "$status" == 'success' ]]; then
             status='failed'
             reason='no_changes'
@@ -827,6 +845,27 @@ _ticket_elapsed_suffix() {
   elapsed_text="$(_state_ticket_elapsed_text "$ticket_id" 2>/dev/null || true)"
   [[ -n "$elapsed_text" ]] || return 0
   printf ' after %s' "$elapsed_text"
+}
+
+_ticket_success_gate_suffix() {
+  local ticket_id="$1"
+  local quality_status independent_status summary=''
+
+  quality_status="$(jq -r --arg id "$ticket_id" '.tickets[$id].verification.quality.status // empty' "$(_run_state_file)" 2>/dev/null || true)"
+  independent_status="$(jq -r --arg id "$ticket_id" '.tickets[$id].verification.independent.status // empty' "$(_run_state_file)" 2>/dev/null || true)"
+
+  case "$quality_status" in
+    passed) summary='review passed' ;;
+    skipped) summary='review skipped' ;;
+  esac
+
+  case "$independent_status" in
+    passed) summary="${summary:+$summary, }verify passed" ;;
+    skipped) summary="${summary:+$summary, }verify skipped" ;;
+  esac
+
+  [[ -n "$summary" ]] || return 0
+  printf ' (%s)' "$summary"
 }
 
 _post_result_follow_up_comment() {
@@ -1169,16 +1208,41 @@ _log_runtime_locked_batch_selection() {
   fi
 }
 
+_worker_batch_activity_start() {
+  local ticket_label="$1" ticket_count="$2"
+
+  [[ "$ticket_count" -gt 0 ]] || return 0
+  if [[ "$ticket_count" -eq 1 ]]; then
+    _activity_start "Worker ticket $ticket_label is thinking..."
+  else
+    _activity_start "Worker tickets $ticket_label are thinking..."
+  fi
+  _activity_install_traps
+}
+
+_worker_batch_ticket_label() {
+  local label="" ticket_id
+
+  for ticket_id in "$@"; do
+    label="${label:+$label, }$ticket_id"
+  done
+  printf '%s' "$label"
+}
+
+_worker_batch_activity_stop() {
+  _activity_restore_traps
+}
+
 # ── Main Orchestration Loop ───────────────────────────────────────────────────
 _run_orchestration() {
   local tickets_csv="$1" max_parallel="$2"
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
-  local ticket_id ticket_file result_file attempt retry_mode previous_result_file execution_phase
+  local ticket_id ticket_file result_file worker_done_file attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
   local pending_count batch_number in_progress_status
-  local integration_data=() batch_ids=() line
+  local integration_data=() batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
   # Refresh adapter state and build the pending queue before touching
   # integration worktrees. Stale ticket repair is adapter-owned, but the queue
@@ -1325,10 +1389,22 @@ _run_orchestration() {
       batch_ids+=("$line")
     done < <(printf '%s\n' "$batch_json" | jq -r '.[]' | tr -d '\r')
     batch_number=$((batch_number + 1))
-    _run_logf 'Starting batch %s with ticket(s): %s.' "$batch_number" "$(printf '%s\n' "$batch_json" | jq -r 'join(", ")')"
+    local batch_worker_count activity_disabled_for_batch batch_ticket_label
+    batch_worker_count="${#batch_ids[@]}"
+    activity_disabled_for_batch='false'
+    batch_ticket_label="$(printf '%s\n' "$batch_json" | jq -r 'join(", ")')"
+    if [[ "$batch_worker_count" -gt 1 ]]; then
+      # Background workers share one terminal; multiple cursor animations
+      # corrupt each other, so parallel batches use one parent-owned indicator.
+      activity_disabled_for_batch='true'
+    fi
+    _run_logf 'Starting batch %s with ticket(s): %s.' "$batch_number" "$batch_ticket_label"
 
     pids=()
     result_files=()
+    worker_ticket_ids=()
+    worker_done_files=()
+    mkdir -p "$RUN_DIR/tmp/worker-status"
     # Each worker is marked in-progress before launch. Result files are
     # reconciled after the whole batch exits.
     for ticket_id in "${batch_ids[@]}"; do
@@ -1351,14 +1427,81 @@ _run_orchestration() {
       worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
       _run_verbose_logf 'Assigning ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
       _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_in_progress_status)" "$worker_actor"
-      _execute_worker_job "$ticket_file" "$result_file" "$base_sha" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" &
+      worker_done_file="$RUN_DIR/tmp/worker-status/${ticket_id}.attempt-${attempt}.done"
+      rm -f "$worker_done_file"
+      (
+        worker_rc=0
+        _execute_worker_job "$ticket_file" "$result_file" "$base_sha" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" "$activity_disabled_for_batch" || worker_rc=$?
+        printf '%s\n' "$worker_rc" > "$worker_done_file"
+        exit "$worker_rc"
+      ) &
       pids+=("$!")
       result_files+=("$result_file")
+      worker_ticket_ids+=("$ticket_id")
+      worker_done_files+=("$worker_done_file")
     done
 
-    for pid in "${pids[@]}"; do
-      wait "$pid"
-    done
+    if [[ "$batch_worker_count" -gt 1 ]]; then
+      local remaining_pids=("${pids[@]}") remaining_result_files=("${result_files[@]}") remaining_ticket_ids=("${worker_ticket_ids[@]}") remaining_done_files=("${worker_done_files[@]}")
+      local next_pids=() next_result_files=() next_ticket_ids=() next_done_files=()
+      local finished_any remaining_label remaining_count index pid worker_result_status worker_result_reason
+
+      remaining_count="${#remaining_pids[@]}"
+      remaining_label="$(_worker_batch_ticket_label "${remaining_ticket_ids[@]}")"
+      _worker_batch_activity_start "$remaining_label" "$remaining_count"
+      while [[ "${#remaining_pids[@]}" -gt 0 ]]; do
+        finished_any='false'
+        next_pids=()
+        next_result_files=()
+        next_ticket_ids=()
+        next_done_files=()
+        for index in "${!remaining_pids[@]}"; do
+          pid="${remaining_pids[$index]}"
+          if [[ ! -f "${remaining_done_files[$index]}" ]]; then
+            next_pids+=("$pid")
+            next_result_files+=("${remaining_result_files[$index]}")
+            next_ticket_ids+=("${remaining_ticket_ids[$index]}")
+            next_done_files+=("${remaining_done_files[$index]}")
+            continue
+          fi
+
+          wait "$pid" 2>/dev/null || true
+          _worker_batch_activity_stop
+          if [[ -f "${remaining_result_files[$index]}" ]]; then
+            worker_result_status="$(jq -r '.status // "unknown"' "${remaining_result_files[$index]}" 2>/dev/null || printf 'unknown')"
+            worker_result_reason="$(jq -r '.reason // empty' "${remaining_result_files[$index]}" 2>/dev/null || true)"
+            if [[ "$worker_result_status" == 'success' ]]; then
+              _run_logf 'Worker ticket #%s succeeded.' "${remaining_ticket_ids[$index]}"
+            else
+              _run_logf 'Worker ticket #%s finished: %s%s.' \
+                "${remaining_ticket_ids[$index]}" \
+                "$worker_result_status" \
+                "$(if [[ -n "$worker_result_reason" ]]; then printf ' (%s)' "$worker_result_reason"; fi)"
+            fi
+          else
+            _run_logf 'Worker ticket #%s finished without a result file yet.' "${remaining_ticket_ids[$index]}"
+          fi
+          finished_any='true'
+        done
+
+        remaining_pids=("${next_pids[@]}")
+        remaining_result_files=("${next_result_files[@]}")
+        remaining_ticket_ids=("${next_ticket_ids[@]}")
+        remaining_done_files=("${next_done_files[@]}")
+        remaining_count="${#remaining_pids[@]}"
+        if [[ "$remaining_count" -gt 0 && "$finished_any" == 'true' ]]; then
+          remaining_label="$(_worker_batch_ticket_label "${remaining_ticket_ids[@]}")"
+          _worker_batch_activity_start "$remaining_label" "$remaining_count"
+        elif [[ "$remaining_count" -gt 0 ]]; then
+          sleep 0.2
+        fi
+      done
+      _worker_batch_activity_stop
+    else
+      for pid in "${pids[@]}"; do
+        wait "$pid"
+      done
+    fi
     _run_logf 'Batch %s workers finished; processing results.' "$batch_number"
 
     # Result fold-in is deliberately serialized: verification records, adapter
@@ -1372,10 +1515,14 @@ _run_orchestration() {
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       worker_actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
       worker_result_status="$(jq -r '.status' "$result_file")"
-      _run_logf 'Processing ticket #%s worker result: %s%s.' \
-        "$ticket_id" \
-        "$worker_result_status" \
-        "$(if [[ "$(jq -r '.reason // empty' "$result_file")" != '' ]]; then printf ' (%s)' "$(jq -r '.reason // empty' "$result_file")"; fi)"
+      if [[ "$worker_result_status" == 'success' ]]; then
+        _run_verbose_logf 'Processing ticket #%s worker result: %s.' "$ticket_id" "$worker_result_status"
+      else
+        _run_logf 'Processing ticket #%s worker result: %s%s.' \
+          "$ticket_id" \
+          "$worker_result_status" \
+          "$(if [[ "$(jq -r '.reason // empty' "$result_file")" != '' ]]; then printf ' (%s)' "$(jq -r '.reason // empty' "$result_file")"; fi)"
+      fi
       pending_json="$(_pending_remove_id "$pending_json" "$ticket_id")"
       _state_record_worker "$ticket_id" "$(jq -r '.phase // "implement"' "$result_file")" "$(jq -r '.recommended_next_step // "manual_review"' "$result_file")" "$result_file"
       _state_record_request_from_result "$ticket_id" "$result_file"
@@ -1387,7 +1534,7 @@ _run_orchestration() {
         # integration branch.
         _state_record_verification "$ticket_id" 'worker' 'passed' "$(jq -r '.log_file' "$result_file")" 'verify'
         local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence
-        _run_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
+        _run_verbose_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
         if quality_json="$(_run_quality_review "$ticket_file" "$result_file")"; then
           quality_rc=0
         else
@@ -1410,7 +1557,11 @@ _run_orchestration() {
           prompt_file:(.prompt_file // null),
           log_file:(.log_file // null)
         }')"
-        _run_logf 'Ticket #%s quality review finished: %s.' "$ticket_id" "$quality_status"
+        if [[ "$quality_status" == 'failed' || "$quality_status" == 'blocked' || "$quality_rc" -ne 0 ]]; then
+          _run_logf 'Ticket #%s quality review finished: %s.' "$ticket_id" "$quality_status"
+        else
+          _run_verbose_logf 'Ticket #%s quality review finished: %s.' "$ticket_id" "$quality_status"
+        fi
         if [[ "$quality_status" == 'failed' || "$quality_status" == 'blocked' || "$quality_rc" -ne 0 ]]; then
           quality_reason="$(printf '%s\n' "$quality_json" | jq -r '.reason // empty')"
           if [[ -z "$quality_reason" ]]; then
@@ -1441,7 +1592,7 @@ _run_orchestration() {
             --arg phase "$(if [[ "$quality_result_status" == 'blocked' ]]; then printf 'blocked'; else printf 'verify'; fi)" \
             --arg summary "$quality_summary" \
             --arg recommended_next_step "$quality_next_step" \
-            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
             --argjson quality_review "$quality_json" \
             --argjson quality_evidence "$quality_evidence" \
             '.status = $status
@@ -1449,41 +1600,40 @@ _run_orchestration() {
              | .phase = $phase
              | .summary = $summary
              | .recommended_next_step = $recommended_next_step
-             | .quality_profile = $quality_profile
+             | .verification_level = $verification_level
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         elif [[ "$quality_status" == 'passed' ]]; then
           _state_record_verification "$ticket_id" 'quality' 'passed' "$quality_report_file" 'verify'
           _result_update "$result_file" \
-            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
             --argjson quality_review "$quality_json" \
             --argjson quality_evidence "$quality_evidence" \
-            '.quality_profile = $quality_profile
+            '.verification_level = $verification_level
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         else
           _state_record_verification "$ticket_id" 'quality' 'skipped' '' 'verify'
           _result_update "$result_file" \
-            --arg quality_profile "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${QUALITY_PROFILE:-balanced}"'"')" \
+            --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
             --argjson quality_review "$quality_json" \
             --argjson quality_evidence "$quality_evidence" \
-            '.quality_profile = $quality_profile
+            '.verification_level = $verification_level
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         fi
       fi
 
       if [[ "$(jq -r '.status' "$result_file")" == 'success' ]]; then
-        _run_logf 'Ticket #%s quality gate passed; starting independent verification.' "$ticket_id"
+        _run_verbose_logf 'Ticket #%s quality gate passed; starting independent verification.' "$ticket_id"
         if verify_json="$(_run_independent_verify "$ticket_file" "$result_file")"; then
           verify_rc=0
         else
           verify_rc=$?
         fi
         verify_status="$(printf '%s\n' "$verify_json" | jq -r '.status')"
-        _run_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
-
         if [[ "$verify_status" == 'failed' || "$verify_rc" -ne 0 ]]; then
+          _run_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
           local independent_reason independent_verify_evidence independent_verify_summary
           independent_reason="$(printf '%s\n' "$verify_json" | jq -r '.reason // "independent_verify_failed"')"
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
@@ -1513,6 +1663,7 @@ _run_orchestration() {
              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
              | .evidence.independent_verify = $verify_evidence'
         elif [[ "$verify_status" == 'passed' ]]; then
+          _run_verbose_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
           local independent_verify_evidence
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
           independent_verify_evidence="$(printf '%s\n' "$verify_json" | jq -c '.evidence // {}')"
@@ -1527,6 +1678,7 @@ _run_orchestration() {
              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
              | .evidence.independent_verify = $verify_evidence'
         else
+          _run_verbose_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
           _state_record_verification "$ticket_id" 'independent' 'skipped' '' 'integrate'
         fi
       fi
@@ -1545,7 +1697,7 @@ _run_orchestration() {
         good_sha=$(git -C "$INTEGRATION_DIR" rev-parse HEAD)
         commit_sha=$(jq -r '.commit_sha' "$result_file")
         if [[ -z "$commit_sha" && "$(jq -r '.reason // empty' "$result_file")" == 'already_satisfied' ]]; then
-          _run_logf 'Ticket #%s already satisfied by %s; skipping worker commit integration.' "$ticket_id" "$INTEGRATION_BRANCH"
+          _run_verbose_logf 'Ticket #%s already satisfied by %s; skipping worker commit integration.' "$ticket_id" "$INTEGRATION_BRANCH"
           _handle_worker_success "$ticket_id"
           _collect_worker_reports "$result_file" true
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
@@ -1564,13 +1716,13 @@ _run_orchestration() {
              | .already_satisfied = true'
           _state_sync_result_metadata "$ticket_id" "$result_file"
           _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
-          _run_logf 'Ticket #%s completed%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+          _run_logf 'Ticket #%s completed%s%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")" "$(_ticket_success_gate_suffix "$ticket_id")"
           continue
         fi
-        _run_logf 'Ticket #%s integrating worker commit %s.' "$ticket_id" "$commit_sha"
+        _run_verbose_logf 'Ticket #%s integrating worker commit %s.' "$ticket_id" "$commit_sha"
         integration_stage='apply'
         if _integrate_worker_commit "$INTEGRATION_DIR" "$commit_sha"; then
-          _run_logf 'Ticket #%s integration cherry-pick applied; running integration verification.' "$ticket_id"
+          _run_verbose_logf 'Ticket #%s integration cherry-pick applied; running integration verification.' "$ticket_id"
           integration_stage='verify'
           if _run_integration_verify "$INTEGRATION_DIR"; then
             integration_rc=0
@@ -1581,7 +1733,7 @@ _run_orchestration() {
           integration_rc=$?
         fi
         if [[ "$integration_rc" -eq 0 ]]; then
-          _run_logf 'Ticket #%s integration verification passed.' "$ticket_id"
+          _run_verbose_logf 'Ticket #%s integration verification passed.' "$ticket_id"
           _handle_worker_success "$ticket_id"
           _collect_worker_reports "$result_file" true
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
@@ -1603,7 +1755,11 @@ _run_orchestration() {
           else
             synthesis_rc=$?
           fi
-          _run_logf 'Ticket #%s synthesis finished with exit code %s.' "$ticket_id" "$synthesis_rc"
+          if [[ "$synthesis_rc" -eq 0 ]]; then
+            _run_verbose_logf 'Ticket #%s synthesis finished with exit code %s.' "$ticket_id" "$synthesis_rc"
+          else
+            _run_logf 'Ticket #%s synthesis finished with exit code %s.' "$ticket_id" "$synthesis_rc"
+          fi
           if [[ "$synthesis_rc" -ne 0 ]]; then
             local synthesis_meta_file synthesis_meta_json synthesis_summary
             synthesis_reason='synthesis_failed'
@@ -1717,7 +1873,7 @@ _run_orchestration() {
           provisional_commit_sha="$(jq -r '.commit_sha // empty' "$result_file")"
           integration_stage='apply'
           if [[ -n "$provisional_commit_sha" ]] && _integrate_worker_commit "$INTEGRATION_DIR" "$provisional_commit_sha"; then
-            _run_logf 'Ticket #%s provisional integration cherry-pick applied; running integration verification.' "$ticket_id"
+            _run_verbose_logf 'Ticket #%s provisional integration cherry-pick applied; running integration verification.' "$ticket_id"
             integration_stage='verify'
             if _run_integration_verify "$INTEGRATION_DIR"; then
               integration_rc=0
@@ -1859,7 +2015,7 @@ _run_orchestration() {
         fi
       else
         _state_record_verification "$ticket_id" 'integration' 'passed' '' 'done'
-        _run_logf 'Ticket #%s completed%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+        _run_logf 'Ticket #%s completed%s%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")" "$(_ticket_success_gate_suffix "$ticket_id")"
       fi
     done
   done

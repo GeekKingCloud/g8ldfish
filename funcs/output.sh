@@ -149,6 +149,7 @@ _ACTIVITY_TRAPS_INSTALLED=0
 
 _activity_enabled() {
   [[ "${ORCHESTRATOR_QUIET:-false}" != "true" ]] || return 1
+  [[ "${_g8ldfish_activity_disabled:-false}" != "true" ]] || return 1
   [[ -t 2 ]] || return 1
   [[ "${TERM:-}" != "dumb" ]] || return 1
 }

@@ -68,6 +68,79 @@ EOF
   jq -e '(.source_paths | length) == 2 and (.source_paths[0] | endswith("/spec-a.md")) and (.source_paths[1] | endswith("/designs"))' "$request_file" > /dev/null
 }
 
+@test "spec resolves project-relative source paths from outside the project root" {
+  mkdir -p "$PROJECT_ROOT/designs"
+  cat > "$PROJECT_ROOT/designs/spec.md" <<'EOF'
+# Product Spec
+
+Project-relative spec source.
+EOF
+  write_spec_worker $'# Product Spec\n\nResolved project-relative spec.'
+
+  run bash -c 'cd "$1" && bash "$2/spec.sh" --from designs/spec.md --json "$3"' bash "$TEST_ROOT" "$ORCHESTRATOR_REPO" "$PROJECT_ROOT"
+  [ "$status" -eq 0 ]
+  grep -q 'Resolved project-relative spec.' "$CONFIG_ROOT/spec/spec.md"
+  [[ "$(printf '%s\n' "$output" | jq -r '.spec_source')" == */designs/spec.md ]]
+}
+
+@test "spec resolves natural-language source hints with a coding agent" {
+  mkdir -p "$PROJECT_ROOT/designs"
+  printf '# Target Design\n\nUse this design source.\n' > "$PROJECT_ROOT/designs/target.md"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
+  source_resolve)
+    jq -e '.stage == "spec" and (.hint | contains("target design"))' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE" > /dev/null
+    cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{"ok":true,"resolved_paths":["designs/target.md"],"ignored_hints":[],"message":"Matched target design docs."}
+JSON
+    ;;
+  spec)
+    jq -e '.task == "spec_source" and (.source_paths[0] | endswith("/designs/target.md"))' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE" > /dev/null
+    cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{"ok":true,"spec":"# Product Spec\n\nResolved natural-language spec source.","summary":"Resolved spec source hint.","references":[]}
+JSON
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "the target design doc" --json "$PROJECT_ROOT"
+  [ "$status" -eq 0 ]
+  grep -q 'Resolved natural-language spec source.' "$CONFIG_ROOT/spec/spec.md"
+  [[ "$(printf '%s\n' "$output" | jq -r '.spec_sources[0]')" == */designs/target.md ]]
+  request_file="$(find "$ORCHESTRATOR_ROOT/agent_tasks/source_resolve" -name request.json -print | head -n 1)"
+  [ -f "$request_file" ]
+}
+
+@test "spec rejects out-of-project paths returned by source hint resolver" {
+  printf '# Outside Spec\n\nDo not read this through a hint.\n' > "$TEST_ROOT/outside-spec.md"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
+  source_resolve)
+    cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{"ok":true,"resolved_paths":["../outside-spec.md"],"ignored_hints":[],"message":"Tried to escape project root."}
+JSON
+    ;;
+  spec)
+    exit 42
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "outside spec notes" --json "$PROJECT_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"out-of-project path"* ]]
+  [[ "$output" == *"No spec sources resolved"* ]]
+  grep -q 'Execute the unit-test ticket queue' "$CONFIG_ROOT/spec/spec.md"
+}
+
 @test "rerunning spec from a second source passes existing spec for merge" {
   printf '# Product Spec\n\nFirst target.\n' > "$TEST_ROOT/spec-a.md"
   write_spec_worker $'# Product Spec\n\nFirst target.'
@@ -91,29 +164,6 @@ SCRIPT
   [ "$status" -eq 0 ]
   grep -q 'First target.' "$CONFIG_ROOT/spec/spec.md"
   grep -q 'Second target.' "$CONFIG_ROOT/spec/spec.md"
-}
-
-@test "spec migrates legacy flat spec file into canonical spec folder" {
-  rm -rf "$CONFIG_ROOT/spec"
-  printf '# Product Spec\n\nLegacy spec content.\n' > "$CONFIG_ROOT/spec.md"
-  printf '# Product Spec\n\nNew source.\n' > "$TEST_ROOT/spec.md"
-  write_worker <<'SCRIPT'
-#!/usr/bin/env bash
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "spec" ]]; then
-  grep -q 'Legacy spec content.' "$(jq -r '.existing_spec_file' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
-  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
-{"ok":true,"spec":"# Product Spec\n\nLegacy spec content.\n\nNew source.","summary":"Migrated legacy spec.","references":[]}
-JSON
-  exit 0
-fi
-exit 1
-SCRIPT
-
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
-  [ "$status" -eq 0 ]
-  [ -f "$CONFIG_ROOT/spec/spec.md" ]
-  [ ! -f "$CONFIG_ROOT/spec.md" ]
-  grep -q 'Legacy spec content.' "$CONFIG_ROOT/spec/spec.md"
 }
 
 @test "spec preserves copied image diagram schema and link references" {
@@ -161,8 +211,48 @@ JSON
   [[ "$output" == *"Missing spec source: $TEST_ROOT/missing.md"* ]]
 }
 
+@test "spec preserves invalid draft output before replacing canonical spec" {
+  printf '# Product Spec\n\nKeep existing spec.\n' > "$CONFIG_ROOT/spec/spec.md"
+  printf '# Product Spec\n\nSource material.\n' > "$TEST_ROOT/spec.md"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "spec" ]]; then
+  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
+{"spec":"# Product Spec\n\nDraft that failed schema validation."}
+JSON
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Spec aggregation failed"* ]]
+  grep -q 'Keep existing spec.' "$CONFIG_ROOT/spec/spec.md"
+  grep -q 'Draft that failed schema validation.' "$ORCHESTRATOR_ROOT/spec_reports/001/uninstalled-spec.md"
+}
+
 @test "spec requires from source" {
   run bash "$ORCHESTRATOR_REPO/spec.sh" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"g8ldfish spec requires --from PATH"* ]]
+  [[ "$output" == *"g8ldfish spec requires --from PATH_OR_HINT"* ]]
+}
+
+@test "spec preserves invalid generated output without replacing canonical spec" {
+  printf '# Product Spec\n\nKeep existing target.\n' > "$CONFIG_ROOT/spec/spec.md"
+  printf '# Product Spec\n\nNew source.\n' > "$TEST_ROOT/spec.md"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "spec" ]]; then
+  printf '{"ok":true,"spec":""}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+  exit 0
+fi
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" "$PROJECT_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Spec aggregation failed"* ]]
+  [ -f "$ORCHESTRATOR_ROOT/spec_reports/001/uninstalled-output.json" ]
+  grep -q 'Keep existing target.' "$CONFIG_ROOT/spec/spec.md"
 }

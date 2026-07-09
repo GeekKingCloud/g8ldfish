@@ -148,6 +148,23 @@ SCRIPT
   [ "$output" = "" ]
 }
 
+@test "run blocks placeholder context and spec before loading tickets" {
+  cp "$ORCHESTRATOR_REPO/.g8ldfish.example/project_context.md" "$CONFIG_ROOT/project_context.md"
+  cp "$ORCHESTRATOR_REPO/.g8ldfish.example/project-context/analysis.md" "$CONFIG_ROOT/project-context/analysis.md"
+  cp "$ORCHESTRATOR_REPO/.g8ldfish.example/spec/spec.md" "$CONFIG_ROOT/spec/spec.md"
+  cat > "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE" <<'JSON'
+{"tickets":[
+  {"id":"1","title":"broken","body":"Wrong schema should not be reached.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Project context is"* ]]
+  [[ "$output" != *"canonical ticket schema"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
 @test "run retry policy preserves verify-only candidates until verification fails" {
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   RUN_ID=001
@@ -193,7 +210,7 @@ SCRIPT
   [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-failed.json" "fresh")" = "implement" ]
 }
 
-@test "quality review policy supports fast balanced and strict profiles" {
+@test "verification level policy supports low medium and heavy levels" {
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   RUN_ID=001
   RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
@@ -208,22 +225,22 @@ JSON
   jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/low.json"
   jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/high.json"
 
-  QUALITY_PROFILE=balanced
-  export QUALITY_PROFILE
+  VERIFICATION_LEVEL=medium
+  export VERIFICATION_LEVEL
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "false" ]
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "true" ]
   [[ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
 
-  QUALITY_PROFILE=fast
-  export QUALITY_PROFILE
+  VERIFICATION_LEVEL=low
+  export VERIFICATION_LEVEL
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "false" ]
 
-  QUALITY_PROFILE=strict
-  export QUALITY_PROFILE
+  VERIFICATION_LEVEL=heavy
+  export VERIFICATION_LEVEL
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "true" ]
 }
 
-@test "run records skipped quality gate for fast profile" {
+@test "run records skipped quality gate for low verification level" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"
 MAX_FAILURES=1
@@ -238,10 +255,10 @@ JSON
 printf 'change\n' > security-config.txt
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quality fast --quiet --json
+  run bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(jq -r '.quality_profile' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "fast" ]
+  [ "$(jq -r '.verification_level' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "low" ]
   [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "skipped" ]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
 }
@@ -272,7 +289,7 @@ SCRIPT
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "runtime_capability_preflight_blocked" ]
 }
 
-@test "balanced quality review can block integration with evidence" {
+@test "medium verification review can block integration with evidence" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"
 MAX_FAILURES=1
@@ -322,7 +339,7 @@ SCRIPT
   [ -f "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
   [ "$(jq -r '.tickets["1"].verification.worker.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
-  ! git -C "$PROJECT_ROOT" show g8ldfish:auth-config.txt >/dev/null 2>&1
+  ! git -C "$PROJECT_ROOT" show g8ldfish_001:auth-config.txt >/dev/null 2>&1
 }
 
 @test "quality review uses ticket coding-agent route" {
@@ -364,6 +381,78 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.quality_review.summary' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "reviewed by frontend" ]
   [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+}
+
+@test "run keeps successful ticket internals behind verbose output" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+VERIFICATION_LEVEL=heavy
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"quiet success","description":"Complete one ticket without noisy success internals.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > quiet-success.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Ticket #1 started: quiet success"* ]]
+  [[ "$output" == *"Ticket #1 completed"* ]]
+  [[ "$output" == *"(review passed, verify passed)"* ]]
+  [[ "$output" != *"preparing fresh worktree"* ]]
+  [[ "$output" != *"launching stub agent"* ]]
+  [[ "$output" != *"agent finished with exit code 0"* ]]
+  [[ "$output" != *"running local verification"* ]]
+  [[ "$output" != *"local verification finished with exit code 0"* ]]
+  [[ "$output" != *"committed worker changes"* ]]
+  [[ "$output" != *"quality review finished: passed"* ]]
+  [[ "$output" != *"independent verification finished: passed"* ]]
+  [[ "$output" != *"integration verification passed"* ]]
+  [[ "$output" != *"synthesis finished with exit code 0"* ]]
+}
+
+@test "run verbose output keeps successful ticket internals available" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+VERIFICATION_LEVEL=heavy
+VERBOSE_OUTPUT=true
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verbose success","description":"Complete one ticket with verbose internals.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > verbose-success.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Ticket #1 started: verbose success"* ]]
+  [[ "$output" == *"Worker ticket #1 preparing fresh worktree."* ]]
+  [[ "$output" == *"Worker ticket #1 agent finished with exit code 0."* ]]
+  [[ "$output" == *"Worker ticket #1 local verification finished with exit code 0."* ]]
+  [[ "$output" == *"Ticket #1 quality review finished: passed."* ]]
+  [[ "$output" == *"Ticket #1 independent verification finished: passed."* ]]
+  [[ "$output" == *"Ticket #1 integration verification passed."* ]]
+  [[ "$output" == *"Ticket #1 synthesis finished with exit code 0."* ]]
+  [[ "$output" == *"Ticket #1 completed"* ]]
+  [[ "$output" == *"(review passed, verify passed)"* ]]
 }
 
 @test "blocked quality review goes to manual follow-up instead of proof handling" {
@@ -418,7 +507,7 @@ SCRIPT
   [[ "$comments" == *"needs human follow-up"* ]]
   [[ "$comments" == *"Quality review could not inspect enough evidence."* ]]
   [[ "$comments" != *"proof-only blocker"* ]]
-  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-auth-config.txt >/dev/null 2>&1
+  ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-auth-config.txt >/dev/null 2>&1
 }
 
 @test "quality review runner failure cannot pass integration with a passing payload" {
@@ -464,7 +553,7 @@ SCRIPT
   [ "$(jq -r '.quality_review.agent_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "7" ]
   [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
-  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-config.txt >/dev/null 2>&1
+  ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-config.txt >/dev/null 2>&1
 }
 
 @test "run prints actionable issue details for agent failures" {
@@ -554,10 +643,35 @@ SCRIPT
   [ ! -e "$AGENT_TEMP_ROOT/001-2_CHANGELOG.md" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-1_CHANGELOG.md" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-2_LESSONS_LEARNED.md" ]
-  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish_001
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
-  [ "$(git -C "$PROJECT_ROOT" log --format=%s main..g8ldfish | grep -c '^worker: #')" -eq 2 ]
+  [ "$(git -C "$PROJECT_ROOT" log --format=%s main..g8ldfish_001 | grep -c '^worker: #')" -eq 2 ]
+}
+
+@test "parallel worker batches keep activity control internal" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first parallel","description":"Run in a shared batch.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"second parallel","description":"Run in a shared batch.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'orchestrator=%s\ninternal=%s\n' "${ORCHESTRATOR_ACTIVITY_DISABLED:-unset}" "${_g8ldfish_activity_disabled:-unset}" > "activity-${ORCHESTRATOR_TICKET_ID}.txt"
+SCRIPT
+  assessment='{"tickets":[{"id":"1","lanes":["ticket-1"],"risk":"low","confidence":1},{"id":"2","lanes":["ticket-2"],"risk":"low","confidence":1}]}'
+
+  run env ORCHESTRATOR_TEST_BATCH_ASSESSMENT_JSON="$assessment" bash "$ORCHESTRATOR_REPO/run.sh" --parallel 2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Worker ticket #1 succeeded."* ]]
+  [[ "$output" == *"Worker ticket #2 succeeded."* ]]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:activity-1.txt)" = $'orchestrator=unset\ninternal=unset' ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:activity-2.txt)" = $'orchestrator=unset\ninternal=unset' ]
 }
 
 @test "run scheduler serializes target-runtime proof tickets while preserving other parallel work" {
@@ -771,7 +885,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.tickets["2"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
   [[ "$(adapter_ticket_comments_text 2)" == *"Retrying once from the updated integration branch."* ]]
-  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:shared.txt)" = $'ticket1\nticket2' ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:shared.txt)" = $'ticket1\nticket2' ]
 }
 
 @test "run scheduler logs when target-runtime proof tickets defer parallel slots" {
@@ -1947,7 +2061,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "true" ]
   [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2" ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish_002" ]
   grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
 }
 
@@ -2097,7 +2211,7 @@ JSON
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish_002" ]
 }
 
 @test "run prefers the local BASE_BRANCH over a stale remote-tracking ref" {
@@ -2129,10 +2243,10 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:local-only.txt)" = "local merged dev" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:local-only.txt)" = "local merged dev" ]
 }
 
-@test "run uses G8LDFISH_BRANCH as the integration branch" {
+@test "run uses G8LDFISH_BRANCH as the integration branch prefix" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"integration branch","description":"Use the configured integration branch.","status":"Ready","priority":"P1","size":"S"}
@@ -2145,7 +2259,7 @@ SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish_001" ]
   grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
 }
 
@@ -2282,7 +2396,7 @@ exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missi
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
   cat >> "$CONFIG_FILE" <<'EOF'
-ENABLE_INDEPENDENT_VERIFY=1
+VERIFICATION_LEVEL=heavy
 CODING_AGENT_FOR_FRONTEND=claude
 CODING_AGENT_MODEL_FOR_FRONTEND=sonnet
 EOF
@@ -2323,61 +2437,6 @@ JSON
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 1 ]
   [[ "$output" == *"CODING_AGENT_DEFAULT must be a coding agent adapter name, not a command string."* ]]
-}
-
-@test "run rejects deprecated WORKER_RUNTIME in project config" {
-  cat >> "$CONFIG_FILE" <<'EOF'
-WORKER_RUNTIME=windows
-EOF
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"cross os worker","description":"Should fail instead of bridging runtimes.","status":"Ready","priority":"P1","size":"S"}
-]}
-JSON
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"WORKER_RUNTIME is no longer supported."* ]]
-}
-
-@test "run rejects deprecated WORKER_VERIFY_CMD in project config" {
-  cat >> "$CONFIG_FILE" <<'EOF'
-WORKER_VERIFY_CMD="test -f app.txt"
-EOF
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"WORKER_VERIFY_CMD is no longer supported."* ]]
-}
-
-@test "run rejects deprecated PROJECT_NAME in project config" {
-  cat >> "$CONFIG_FILE" <<'EOF'
-PROJECT_NAME="Old Surface"
-EOF
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"PROJECT_NAME is no longer supported. Remove it; g8ldfish already knows the project from the repo path."* ]]
-}
-
-@test "run rejects deprecated GIT_REMOTE in project config" {
-  cat >> "$CONFIG_FILE" <<'EOF'
-GIT_REMOTE=origin
-EOF
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"GIT_REMOTE is no longer supported. Rename it to BASE_REMOTE."* ]]
-}
-
-@test "run rejects deprecated PROOF_RUNTIME_CAPABILITIES in project config" {
-  cat >> "$CONFIG_FILE" <<'EOF'
-PROOF_RUNTIME_CAPABILITIES=linux,windows
-EOF
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the g8ldfish host runtime plus runtime grants."* ]]
 }
 
 @test "run records state history, synthesis, and scratchpad context for downstream workers" {
@@ -2758,7 +2817,7 @@ SCRIPT
 
 @test "run respawns a fresh worker after independent verification fails" {
   cat >> "$CONFIG_FILE" <<'EOF'
-ENABLE_INDEPENDENT_VERIFY=1
+VERIFICATION_LEVEL=heavy
 EOF
   write_backlog <<'JSON'
 {"tickets":[
@@ -3349,8 +3408,8 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   git_config_count_file="$TEST_ROOT/git-config-count.txt"
   git_config_values_file="$TEST_ROOT/git-config-values.txt"
-  git -C "$PROJECT_ROOT" show g8ldfish:git-config-count.txt > "$git_config_count_file"
-  git -C "$PROJECT_ROOT" show g8ldfish:git-config-values.txt > "$git_config_values_file"
+  git -C "$PROJECT_ROOT" show g8ldfish_001:git-config-count.txt > "$git_config_count_file"
+  git -C "$PROJECT_ROOT" show g8ldfish_001:git-config-values.txt > "$git_config_values_file"
   [[ "$(cat "$git_config_count_file")" =~ ^[0-9]+$ ]]
   grep -Fq "GIT_CONFIG_VALUE_0=$PROJECT_ROOT" "$git_config_values_file"
   grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$git_config_values_file"
@@ -3471,7 +3530,7 @@ SCRIPT
 
 @test "run records independent verify timeout evidence" {
   cat >> "$CONFIG_FILE" <<'EOF'
-ENABLE_INDEPENDENT_VERIFY=1
+VERIFICATION_LEVEL=heavy
 VERIFY_CMD=true
 WORKER_TIMEOUT_L=1
 WORKER_WRAPUP_TIMEOUT=2
@@ -3598,7 +3657,7 @@ SCRIPT
   [ ! -d "$ORCHESTRATOR_ROOT/runs/001/tmp" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/1-finish-feature" ]
-  [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish')" ]
+  [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish_001')" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
   [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
 
@@ -3654,7 +3713,7 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
 }
 
-@test "run deletes stale finalized integration branches after each completed run" {
+@test "run preserves finalized run integration branches after each completed run" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"first feature","description":"Create the first file.","status":"Ready","priority":"P1","size":"S"}
@@ -3695,7 +3754,9 @@ JSON
   [ "$status" -ne 0 ]
   run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/002
   [ "$status" -ne 0 ]
-  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish_001
+  [ "$status" -eq 0 ]
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish_002
   [ "$status" -eq 0 ]
   [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
 }

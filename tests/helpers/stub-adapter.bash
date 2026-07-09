@@ -72,6 +72,10 @@ run_test_adapter_operation() {
 
   case "$operation" in
     list_tickets)
+      if [[ -n "${ORCHESTRATOR_TEST_ADAPTER_LIST_ERROR:-}" ]]; then
+        jq -nc --arg error "$ORCHESTRATOR_TEST_ADAPTER_LIST_ERROR" '{ok:false,error:$error}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+        return 0
+      fi
       jq -c --arg status "$(printf '%s\n' "$payload" | jq -r '.status // empty')" '
         {
           ok: true,

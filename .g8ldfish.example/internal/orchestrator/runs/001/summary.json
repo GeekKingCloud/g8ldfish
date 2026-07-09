@@ -2,10 +2,10 @@
   "status": "completed",
   "run_id": "001",
   "run_dir": ".g8ldfish/internal/orchestrator/runs/001",
-  "integration_branch": "g8ldfish",
+  "integration_branch": "g8ldfish_001",
   "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
   "state_file": ".g8ldfish/internal/orchestrator/runs/001/state.json",
-  "quality_profile": "balanced",
+  "verification_level": "medium",
   "goal_status": "accomplished",
   "ready_for_pr": true,
   "processed": [
@@ -18,7 +18,7 @@
   "approval_needed": [],
   "issues": [],
   "backlog_complete": true,
-  "rolled_up_branch": "g8ldfish",
+  "rolled_up_branch": "g8ldfish_001",
   "pr_message_file": ".g8ldfish/internal/orchestrator/runs/001/pr-message.md",
   "spec_reevaluation": {
     "status": "accomplished",

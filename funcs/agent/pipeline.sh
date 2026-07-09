@@ -148,7 +148,7 @@ _quality_review_add_reason_json() {
   jq -nc --argjson reasons "$reasons_json" --arg reason "$reason" '$reasons + [$reason] | unique'
 }
 
-_quality_review_balanced_reasons_json() {
+_quality_review_medium_reasons_json() {
   local ticket_file="$1" result_file="$2"
   local size priority labels disciplines combined_text attempt verification_contract_json reasons_json='[]'
 
@@ -199,21 +199,21 @@ _quality_review_decision_json() {
   local ticket_file="$1" result_file="$2"
   local profile reasons_json required='false'
 
-  profile="$(_normalize_quality_profile "${QUALITY_PROFILE:-balanced}" 2>/dev/null || printf 'balanced')"
-  if [[ "$profile" == 'fast' ]]; then
-    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["profile:fast"]}'
+  profile="$(_normalize_verification_level "${VERIFICATION_LEVEL:-medium}" 2>/dev/null || printf 'medium')"
+  if [[ "$profile" == 'low' ]]; then
+    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["verification_level:low"]}'
     return 0
   fi
   if [[ "$(_ticket_is_research "$ticket_file")" == 'true' ]]; then
     jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["research_ticket"]}'
     return 0
   fi
-  if [[ "$profile" == 'strict' ]]; then
-    jq -nc --arg profile "$profile" '{profile:$profile,required:true,reasons:["profile:strict"]}'
+  if [[ "$profile" == 'heavy' ]]; then
+    jq -nc --arg profile "$profile" '{profile:$profile,required:true,reasons:["verification_level:heavy"]}'
     return 0
   fi
 
-  reasons_json="$(_quality_review_balanced_reasons_json "$ticket_file" "$result_file")"
+  reasons_json="$(_quality_review_medium_reasons_json "$ticket_file" "$result_file")"
   if [[ "$(printf '%s\n' "$reasons_json" | jq 'length')" -gt 0 ]]; then
     required='true'
   fi
@@ -263,7 +263,7 @@ _run_quality_review() {
     --arg worktree "$review_worktree" \
     --arg result_file "$result_file" \
     --arg completion_report_file "$completion_report_file" \
-    --arg quality_profile "$profile" \
+    --arg verification_level "$profile" \
     --arg project_context_file "$(_shared_project_context_current_file)" \
     --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
     --arg spec_file "$(_shared_spec_file)" \
@@ -283,7 +283,7 @@ _run_quality_review() {
       spec_file:$spec_file,
       research_context_file:$research_context_file,
       adapter_guide_file:$adapter_guide_file,
-      quality_profile:$quality_profile,
+      verification_level:$verification_level,
       trigger_reasons:$reasons,
       ticket:$ticket[0],
       result:$result[0],
@@ -342,10 +342,13 @@ _run_quality_review() {
 # ── Independent Verification ──────────────────────────────────────────────────
 _should_run_independent_verify() {
   local ticket_file="$1" attempt="$2"
-  local size priority labels
+  local size priority labels level
 
-  [[ "${ENABLE_INDEPENDENT_VERIFY:-0}" == "1" ]] || return 1
+  level="$(_normalize_verification_level "${VERIFICATION_LEVEL:-medium}" 2>/dev/null || printf 'medium')"
+  [[ "$level" != 'low' ]] || return 1
   [[ "$(_ticket_is_research "$ticket_file")" == "false" ]] || return 1
+
+  [[ "$level" != 'heavy' ]] || return 0
 
   if [[ "$attempt" -gt 1 ]]; then
     return 0

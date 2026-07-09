@@ -2,13 +2,13 @@
 # spec.sh — Aggregate future-state spec material for g8ldfish
 #
 # Usage:
-#   g8ldfish spec --from PATH [--from PATH ...] [options] [project-path]
+#   g8ldfish spec --from PATH_OR_HINT [--from PATH_OR_HINT ...] [options] [project-path]
 #
 # Aliases: case, eval
 #
 # Options:
-#   --from <path>  Use a file or folder as future-state source material
-#   --form <path>  Alias for --from
+#   --from <path-or-hint>  Use future-state source material; repeat for multiple sources
+#   --form <path-or-hint>  Alias for --from
 # Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -51,8 +51,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "${#spec_source_inputs[@]}" -gt 0 ]] || _error 'g8ldfish spec requires --from PATH.'
-
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
 _ensure_config
@@ -67,6 +65,54 @@ spec_sources_json='[]'
 spec_reference_sources_json='[]'
 spec_summary=''
 spec_report_dir=''
+
+_resolve_spec_source_inputs() {
+  local source_path resolved_path source_abs
+  local -a resolved_sources=()
+
+  for source_path in "${spec_source_inputs[@]}"; do
+    if source_abs="$(_source_hint_existing_path_absolute "$source_path" 2>/dev/null)"; then
+      resolved_sources+=("$source_abs")
+      continue
+    fi
+    if _source_hint_looks_like_path "$source_path"; then
+      _error "Missing spec source: $source_path"
+    fi
+    while IFS= read -r resolved_path || [[ -n "$resolved_path" ]]; do
+      resolved_path="${resolved_path%$'\r'}"
+      [[ -n "$resolved_path" ]] || continue
+      resolved_sources+=("$resolved_path")
+    done < <(_source_hint_resolve_paths 'spec' "$source_path")
+  done
+
+  [[ "${#resolved_sources[@]}" -gt 0 ]] || _error 'No spec sources resolved from --from values.'
+  spec_source_inputs=("${resolved_sources[@]}")
+}
+
+_collect_spec_sources_interactive() {
+  local hint resolved_path added_count=0
+
+  [[ "${ORCHESTRATOR_JSON:-false}" != 'true' ]] || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
+  _stdin_is_tty || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
+
+  print_banner 'g8ldfish spec'
+  _out '  Point me toward product goals, design notes, architecture docs, diagrams, schemas, or proof expectations.'
+  _out '  Give a path or describe the source. Leave blank when there are no more sources.'
+  _out ''
+
+  while :; do
+    _tty_read hint 'Spec/source material: '
+    [[ -n "${hint//[[:space:]]/}" ]] || break
+    while IFS= read -r resolved_path || [[ -n "$resolved_path" ]]; do
+      resolved_path="${resolved_path%$'\r'}"
+      [[ -n "$resolved_path" ]] || continue
+      spec_source_inputs+=("$resolved_path")
+      added_count=$((added_count + 1))
+    done < <(_source_hint_resolve_paths 'spec' "$hint")
+  done
+
+  [[ "$added_count" -gt 0 ]] || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
+}
 
 _require_readable_spec_source() {
   local path="$1"
@@ -130,8 +176,30 @@ _spec_output_json() {
   jq -c '.' "$output_file"
 }
 
+_spec_preserve_uninstalled_output() {
+  local output_file="$1" report_dir="$2" preserved=0
+
+  [[ -s "$output_file" ]] || return 1
+  cp "$output_file" "$report_dir/uninstalled-output.json" 2>/dev/null && preserved=1
+  if jq -e 'type == "object" and ((.spec // "") | type == "string") and ((.spec // "") | length > 0)' "$output_file" >/dev/null 2>&1; then
+    jq -r '.spec' "$output_file" > "$report_dir/uninstalled-spec.md" 2>/dev/null && preserved=1
+  fi
+  [[ "$preserved" -eq 1 ]]
+}
+
+_spec_failure_message() {
+  local prefix="$1" output_json="$2" report_dir="$3" output_file="$4" error
+
+  error="$(printf '%s\n' "$output_json" | jq -r '.error')"
+  if _spec_preserve_uninstalled_output "$output_file" "$report_dir"; then
+    printf '%s: %s Draft/output preserved in %s' "$prefix" "$error" "$report_dir"
+  else
+    printf '%s: %s' "$prefix" "$error"
+  fi
+}
+
 _run_spec_aggregation() {
-  local report_dir request_file output_file prompt_file log_file output_json temp_target_file source source_abs source_lines reference_source_lines
+  local report_dir request_file output_file prompt_file log_file output_json temp_target_file source source_abs source_lines reference_source_lines failure_message
   source_lines=''
   reference_source_lines=''
   for source in "${spec_source_inputs[@]}"; do
@@ -181,15 +249,18 @@ _run_spec_aggregation() {
 
   if ! _agent_task_run 'spec' 'prompts/tasks/SPEC.md' "$request_file" "$output_file" "$prompt_file" "$log_file" "$PROJECT_ROOT" "${SYNTHESIS_TIMEOUT:-300}"; then
     output_json="$(_spec_output_json "$output_file")"
+    _spec_preserve_uninstalled_output "$output_file" "$report_dir" >/dev/null 2>&1 || true
     printf '%s\n' "$output_json" > "$output_file"
     _error "Spec aggregation coding-agent task failed. See $log_file"
   fi
 
   output_json="$(_spec_output_json "$output_file")"
-  printf '%s\n' "$output_json" > "$output_file"
   if [[ "$(printf '%s\n' "$output_json" | jq -r '.ok')" != 'true' ]]; then
-    _error "Spec aggregation failed: $(printf '%s\n' "$output_json" | jq -r '.error')"
+    failure_message="$(_spec_failure_message 'Spec aggregation failed' "$output_json" "$report_dir" "$output_file")"
+    printf '%s\n' "$output_json" > "$output_file"
+    _error "$failure_message"
   fi
+  printf '%s\n' "$output_json" > "$output_file"
 
   mkdir -p "$spec_dir" "$spec_references_dir"
   temp_target_file="${spec_target}.tmp.$$"
@@ -233,6 +304,12 @@ _preserve_explicit_spec_source_artifacts() {
   synthetic_output="$(jq -nc --argjson refs "$refs_json" '{references:$refs}')"
   _merge_reference_index_from_output "$synthetic_output" "$spec_references_index_file" "$spec_references_dir" "$spec_reference_sources_json"
 }
+
+if [[ "${#spec_source_inputs[@]}" -eq 0 ]]; then
+  _collect_spec_sources_interactive
+else
+  _resolve_spec_source_inputs
+fi
 
 _run_spec_aggregation
 

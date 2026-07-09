@@ -269,8 +269,9 @@ _clean_validate_scale_targets() {
 }
 
 _clean_prepare_ticket_json() {
-  local label="$1" ticket_id="$2" scale_enabled="${3:-false}" scale_ids_json="${4:-[]}" ticket_before ticket_after
+  local label="$1" ticket_id="$2" scale_enabled="${3:-false}" scale_ids_json="${4:-[]}" ticket_before
   local title current_status current_size next_size scale_selected
+  local after_status after_size
   local failure_count_before failure_action approval_pending_action
   local move_action size_action ready_status
 
@@ -302,26 +303,28 @@ _clean_prepare_ticket_json() {
 
   if [[ "$current_status" == "$ready_status" ]]; then
     move_action='already_ready'
+    after_status="$current_status"
   else
     _adapter_operation_set_ticket_status "$ticket_id" "$ready_status"
     move_action='moved'
+    after_status="$ready_status"
     _run_verbose_logf 'Moved ticket #%s from %s to %s.' "$ticket_id" "$current_status" "$ready_status"
   fi
 
   size_action='skipped'
+  after_size="$current_size"
   if [[ "$scale_enabled" == 'true' ]]; then
     scale_selected="$(printf '%s\n' "$scale_ids_json" | jq -r --arg id "$ticket_id" 'index($id) != null')"
     if [[ "$scale_selected" == 'true' ]]; then
       [[ -n "$next_size" ]] || _error "Cannot scale ticket #$ticket_id beyond XL after timeout."
       _adapter_operation_set_ticket_size "$ticket_id" "$next_size"
       size_action='bumped'
+      after_size="$next_size"
       _run_verbose_logf 'Scaled ticket #%s from %s to %s.' "$ticket_id" "$current_size" "$next_size"
     else
       size_action='not_timeout'
     fi
   fi
-
-  ticket_after="$(_clean_load_ticket_json "$ticket_id")"
 
   jq -n \
     --arg ticket_id "$ticket_id" \
@@ -332,9 +335,9 @@ _clean_prepare_ticket_json() {
     --arg move_action "$move_action" \
     --arg size_action "$size_action" \
     --arg before_status "$(printf '%s\n' "$ticket_before" | jq -r '.status')" \
-    --arg after_status "$(printf '%s\n' "$ticket_after" | jq -r '.status')" \
+    --arg after_status "$after_status" \
     --arg before_size "$(printf '%s\n' "$ticket_before" | jq -r '.size')" \
-    --arg after_size "$(printf '%s\n' "$ticket_after" | jq -r '.size')" \
+    --arg after_size "$after_size" \
     '{
       id: $ticket_id,
       title: $title,

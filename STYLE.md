@@ -13,7 +13,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Ticket and ordering helpers live in `funcs/tickets.sh`.
 - Worker prompts, contracts, and launch flow live in `funcs/agent/*.sh`.
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.
-- `scan` and `spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, migration, and reference copying; the agent owns aggregation and summaries.
+- `scan` and `spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, and reference copying; the agent owns aggregation and summaries.
 - Worktree and branch operations live in `funcs/git.sh`.
 - Scheduling and orchestration state live in `funcs/orchestration/*.sh`.
 - Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate queue/reset prep there instead of duplicating it.
@@ -93,7 +93,7 @@ In Markdown tables, additionally escape any literal `|` inside a cell as `\|` so
 - Aggregator modules that source submodules should use a banner comment before the sourced block.
 - Banner comments attach directly to the section they introduce: do not leave a blank line after the `# ── ...` banner, or after the short explanatory comment block immediately below it.
 - Root command lifecycle banners use sentence case for repeated sections such as `Setup`, `Parse flags`, and `Setup project state`.
-- Comments should explain invariants, contracts, or tricky flow. Avoid diary-style cleanup notes and temporary migration narration.
+- Comments should explain invariants, contracts, or tricky flow. Avoid diary-style cleanup notes and temporary transition narration.
 
 ### Variable naming
 

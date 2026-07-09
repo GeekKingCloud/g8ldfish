@@ -13,7 +13,7 @@
 #   --reset             Stop live work, archive non-temp evidence, and remove run tmp/worktrees and unused branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
-#   --quality <profile> Quality gate profile for the launched run: fast, balanced, or strict
+#   --verify <level>   Verification level for the launched run: low, medium, or heavy
 #   --dangerous         Auto-accept worker actions for the launched run
 # Options (Output):
 #   --json|-j           Emit machine-readable output
@@ -36,7 +36,7 @@ retry_leave_seen='false'
 retry_reset='false'
 retry_scale='false'
 max_parallel=''
-quality_profile_override=''
+verification_level_override=''
 dangerous_mode='false'
 
 while [[ $# -gt 0 ]]; do
@@ -67,9 +67,9 @@ while [[ $# -gt 0 ]]; do
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"
       shift 2 ;;
-    --quality)
-      [[ $# -lt 2 ]] && _error '--quality requires a profile: fast, balanced, or strict.'
-      quality_profile_override="$2"
+    --verify)
+      [[ $# -lt 2 ]] && _error '--verify requires a level: low, medium, or heavy.'
+      verification_level_override="$2"
       shift 2 ;;
     --dangerous)
       dangerous_mode='true'
@@ -122,9 +122,9 @@ _setup
 _ensure_config
 _acquire_project_command_lock retry
 _load_config
-if [[ -n "$quality_profile_override" ]]; then
-  QUALITY_PROFILE="$(_validate_quality_profile "$quality_profile_override" '--quality')"
-  export QUALITY_PROFILE
+if [[ -n "$verification_level_override" ]]; then
+  VERIFICATION_LEVEL="$(_validate_verification_level "$verification_level_override" '--verify')"
+  export VERIFICATION_LEVEL
 fi
 _require_git_repo
 
@@ -174,8 +174,8 @@ fi
 if [[ -n "$max_parallel" ]]; then
   run_args+=(--parallel "$max_parallel")
 fi
-if [[ -n "$quality_profile_override" ]]; then
-  run_args+=(--quality "$QUALITY_PROFILE")
+if [[ -n "$verification_level_override" ]]; then
+  run_args+=(--verify "$VERIFICATION_LEVEL")
 fi
 if [[ "$dangerous_mode" == 'true' ]]; then
   run_args+=(--dangerous)

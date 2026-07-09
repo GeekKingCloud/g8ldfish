@@ -51,8 +51,6 @@ teardown() {
   grep -q '^WORKER_TIMEOUT_XL=2700$' "$CONFIG_FILE"
   grep -q '^REEVALUATION_MAX_ATTEMPTS=3$' "$CONFIG_FILE"
   grep -q '^REEVALUATION_TIMEOUT_ATTEMPT_2=420$' "$CONFIG_FILE"
-  ! grep -q '^PROJECT_NAME=' "$CONFIG_FILE"
-  ! grep -q '^GIT_REMOTE=' "$CONFIG_FILE"
 }
 
 @test "init --help prints usage without creating project state" {

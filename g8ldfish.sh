@@ -10,7 +10,7 @@
 #   install                              — Install g8ldfish locally
 #   uninstall  | flush      | purge      — Remove a local g8ldfish install
 #   init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project
-#   update     | migrate    | patch      — Update a local g8ldfish install
+#   update     | patch                 — Update a local g8ldfish install
 # Usage:
 #   scan       | snoop      | probe      — Create or distill worker-facing project context
 #   spec       | case       | eval       — Aggregate future-state spec material
@@ -64,7 +64,7 @@ show_help() {
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
   printf '  install                              — Install g8ldfish locally\n'
-  printf '  update     | migrate    | patch      — Update a local g8ldfish install\n'
+  printf '  update     | patch                 — Update a local g8ldfish install\n'
   printf '  uninstall  | flush      | purge      — Remove a local g8ldfish install\n'
   printf '  help       | --help     | -h         — Print the command menu\n'
   printf '  version    | --version  | -v         — Print the g8ldfish version\n'
@@ -124,7 +124,7 @@ show_menu() {
     7|clean|scavenge|sweep)            CMD="clean"      ;;
     8|check|peek|ping)                 CMD="check"      ;;
     9|cancel|forget|terminate)         CMD="cancel"     ;;
-    10|update|migrate|patch)           CMD="update"     ;;
+    10|update|patch)                   CMD="update"     ;;
     11|uninstall|flush|purge)          CMD="uninstall"  ;;
     12|install)                        CMD="install"    ;;
     13|version)                        CMD="version"    ;;
@@ -172,7 +172,7 @@ case "$CMD" in
   install)                        CMD="install"    ;;
   uninstall|flush|purge)          CMD="uninstall"  ;;
   init|spawn|boot)                CMD="init"       ;;
-  update|migrate|patch)           CMD="update"     ;;
+  update|patch)                   CMD="update"     ;;
   scan|snoop|probe)               CMD="scan"       ;;
   spec|case|eval)                 CMD="spec"       ;;
   run|swim|execute)               CMD="run"        ;;

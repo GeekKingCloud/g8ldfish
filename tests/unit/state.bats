@@ -66,7 +66,7 @@ JSON
 JSON
 
   printf 'verification evidence\n' > "$TEST_ROOT/fixtures/evidence.md"
-  printf 'ENABLE_INDEPENDENT_VERIFY=1\n' >> "$CONFIG_FILE"
+  printf 'VERIFICATION_LEVEL=heavy\n' >> "$CONFIG_FILE"
 }
 
 teardown() {
@@ -104,7 +104,7 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.run_id')" = "$RUN_ID" ]
   [ "$(printf "%s\n" "$output" | jq -r '.integration_branch')" = "$INTEGRATION_BRANCH" ]
   [ "$(printf "%s\n" "$output" | jq -r '.config.synthesis_step')" = "true" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.config.enable_independent_verify')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.config.verification_level')" = "heavy" ]
   [ "$(printf "%s\n" "$output" | jq -r '.config.scratchpad')" = "true" ]
   [ -d "$RUN_DIR/scratchpad" ]
 }

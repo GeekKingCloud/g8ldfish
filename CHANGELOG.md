@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added natural-language source hints for `scan --from` and `spec --from`; non-path hints are resolved by a coding-agent task into existing local files or folders before the normal validated aggregation step.
+- Changed `run` to block before ticket loading when project context or spec are missing, empty, or still the shipped example, with interactive setup prompts for current-state and future-state source material.
 - Added an orchestrator brief agent task before worker launches so run-level context can be compressed into a validated, advisory handoff for the selected worker.
 - Added a dedicated final reevaluation retry budget with three default attempts at 300s, 420s, and 600s.
 - Changed exhausted final-review infrastructure failures to report `unconfirmed` instead of making the product goal look definitively failed.
@@ -30,7 +32,7 @@
 - Added repeated `--from` support for `g8ldfish scan` and `g8ldfish spec`; both commands now accept files or folders and pass existing canonical output back into the aggregation task for rerunnable merges.
 - Added `project-context/references.json` and `spec/references.json` so scan/spec can preserve summarized paths, URLs, images, diagrams, schemas, and other non-mergeable source material without inlining binary content into worker prompts.
 - Added `WORKER_TIMEOUT_FAIL_BUFFER` so in-run retries after `agent_timed_out` increase the worker soft timeout without changing ticket size.
-- Added `QUALITY_PROFILE=balanced` plus `run/retry --quality fast|balanced|strict` so post-worker quality review can be skipped, risk-balanced, or required for every non-Research success before integration.
+- Added `VERIFICATION_LEVEL=medium` plus `run/retry --verify low|medium|heavy` so post-worker review and independent verification can be skipped, risk-triggered, or required for every non-Research success before integration.
 - Documented the operator happy path around `g8ldfish run`, with setup/context commands separated from recovery and maintenance commands.
 - Changed the generated `BASE_BRANCH` default to `dev`.
 - Changed `.g8ldfish/config.env` and adapter override loading to parse inert key/value assignments instead of executing config files as shell scripts.

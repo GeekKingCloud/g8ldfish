@@ -36,6 +36,7 @@ setup() {
     for prompt in \
       prompts/tasks/SCAN.md \
       prompts/tasks/SCAN_SUFFICIENCY.md \
+      prompts/tasks/SOURCE_RESOLVE.md \
       prompts/tasks/TICKET_CONTRACT_ASSESS.md \
       prompts/tasks/COMPLETION_ASSESS.md \
       prompts/tasks/ORCHESTRATOR_BRIEF.md \

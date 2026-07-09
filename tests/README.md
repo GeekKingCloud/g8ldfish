@@ -28,7 +28,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/dispatch.bats`** — top-level `g8ldfish.sh` command routing, aliases, version/help output, and wrappers.
 - **`unit/example_layout.bats`** — checked-in `.g8ldfish.example` runtime layout and example artifact shape.
 - **`unit/git.bats`** — branch/worktree helpers and integration-branch behavior.
-- **`unit/init.bats`** — project initialization, config/example syncing, and migrated runtime files.
+- **`unit/init.bats`** — project initialization, config/example syncing, and runtime layout creation.
 - **`unit/install.bats`** — installer behavior, wrappers, dependency checks, and package-managed install guards.
 - **`unit/package.bats`** — npm-compatible package metadata, tarball contents, and package launcher dispatch.
 - **`unit/prompts.bats`** — prompt asset presence and static prompt-library expectations.
@@ -43,7 +43,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/style.bats`** — shell section-banner attachment, common lifecycle banner casing, and dispatcher alias alignment.
 - **`unit/tickets.bats`** — canonical ticket schema, filtering, dependency ordering, and ticket-policy helpers.
 - **`unit/uninstall.bats`** — uninstall behavior and command-wrapper removal.
-- **`unit/update.bats`** — git/package update paths, project sync, config migration, and install metadata.
+- **`unit/update.bats`** — git/package update paths, project sync, config template sync, and install metadata.
 
 ## Common Commands
 

@@ -171,13 +171,25 @@ _stale_attempt_commit_exists() {
 }
 
 _stale_attempt_result_commits_are_proven() {
-  local result_file="$1" commit_sha integrated_commit_sha already_satisfied integration_branch
+  local result_file="$1" commit_sha integrated_commit_sha already_satisfied integration_branch run_id
 
   commit_sha="$(jq -r '.commit_sha // empty' "$result_file")"
   integrated_commit_sha="$(jq -r '.integrated_commit_sha // empty' "$result_file")"
   already_satisfied="$(jq -r '.already_satisfied // false' "$result_file")"
   integration_branch="$(jq -r '.integration_branch // empty' "$result_file")"
-  [[ -n "$integration_branch" ]] || integration_branch="${INTEGRATION_BRANCH:-${G8LDFISH_BRANCH:-g8ldfish}}"
+  if [[ -z "$integration_branch" ]]; then
+    run_id="$(jq -r '.run_id // empty' "$result_file" 2>/dev/null || true)"
+    if [[ -z "$run_id" && "$result_file" =~ /runs/([^/]+)/results/ ]]; then
+      run_id="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "${INTEGRATION_BRANCH:-}" ]]; then
+      integration_branch="$INTEGRATION_BRANCH"
+    elif [[ -n "$run_id" ]]; then
+      integration_branch="$(_integration_branch_name "$run_id")"
+    else
+      integration_branch="$(_integration_branch_name '')"
+    fi
+  fi
 
   _stale_attempt_commit_exists "$commit_sha" || return 1
   if [[ "$already_satisfied" == 'true' && -z "$integrated_commit_sha" ]]; then

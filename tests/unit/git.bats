@@ -38,7 +38,7 @@ run_git_helper() {
     _integration_branch_name "$RUN_ID"
   '
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish" ]
+  [ "$output" = "g8ldfish_430" ]
 }
 
 @test "_path_normalize_abs collapses relative segments without GNU realpath" {
@@ -110,6 +110,32 @@ run_git_helper() {
   [[ "$output" == *"Unsafe ticket id for g8ldfish runtime paths"* ]]
 }
 
+@test "_prepare_integration_worktree creates a run-scoped branch from BASE_BRANCH" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse main)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_integration_worktree "$RUN_ID")
+    printf "branch=%s\n" "${values[0]}"
+    printf "dir=%s\n" "${values[1]}"
+    git -C "$PROJECT_ROOT" rev-parse "${values[0]}"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"branch=g8ldfish_430"* ]]
+  [[ "$output" == *"/430/integration"* ]]
+  [[ "$output" == *"$base_sha"* ]]
+}
+
+@test "_prepare_integration_worktree explains checked-out integration branch conflicts" {
+  run_git_helper '
+    git -C "$PROJECT_ROOT" checkout -b g8ldfish_430 >/dev/null
+    _prepare_integration_worktree "$RUN_ID"
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Integration branch 'g8ldfish_430' is checked out in the main project worktree."* ]]
+  [[ "$output" == *"Switch to 'main' or another non-integration branch"* ]]
+}
+
 @test "_archive_worktree_snapshot writes archive metadata and records the original branch" {
   run_git_helper '
     mapfile -t values < <(_prepare_integration_worktree "$RUN_ID")
@@ -124,7 +150,7 @@ run_git_helper() {
     fi
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"branch=g8ldfish"* ]]
+  [[ "$output" == *"branch=g8ldfish_430"* ]]
   [[ "$output" == *"archived=yes"* ]]
   [[ "$output" == *"gitfile=yes"* ]]
 }
@@ -256,13 +282,18 @@ run_git_helper() {
 
 @test "_delete_branch_if_allowed only removes g8ldfish worker branches" {
   git -C "$PROJECT_ROOT" branch feature/keep main
+  git -C "$PROJECT_ROOT" branch g8ldfish_430 main
   git -C "$PROJECT_ROOT" branch worker/delete-me main
 
   run_git_helper '
     _delete_branch_if_allowed "feature/keep"
+    _delete_branch_if_allowed "g8ldfish_430"
     _delete_branch_if_allowed "worker/delete-me"
     if git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/feature/keep >/dev/null 2>&1; then
       printf "feature=kept\n"
+    fi
+    if git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish_430 >/dev/null 2>&1; then
+      printf "integration=kept\n"
     fi
     if ! git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/worker/delete-me >/dev/null 2>&1; then
       printf "worker=deleted\n"
@@ -271,5 +302,6 @@ run_git_helper() {
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"feature=kept"* ]]
+  [[ "$output" == *"integration=kept"* ]]
   [[ "$output" == *"worker=deleted"* ]]
 }

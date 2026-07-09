@@ -14,16 +14,8 @@ _internal_root() {
   printf '%s/internal' "$(_g8ldfish_root)"
 }
 
-_legacy_orchestrator_root() {
-  printf '%s/orchestrator' "$(_g8ldfish_root)"
-}
-
 _orchestrator_root() {
   printf '%s/orchestrator' "$(_internal_root)"
-}
-
-_legacy_worker_root() {
-  printf '%s/worker' "$(_g8ldfish_root)"
 }
 
 _worker_root() {
@@ -44,7 +36,7 @@ _config_file() {
 
 # ── Ticket-Manager Adapter Selection ──────────────────────────────────────────
 # ADAPTER maps directly to a packaged adapter folder name. Project overrides
-# live under .g8ldfish/internal, with legacy paths read only for migration support.
+# live under .g8ldfish/internal.
 _adapter_root() {
   printf '%s\n' "${ORCHESTRATOR_ADAPTER_ROOT:-$ORCHESTRATOR_DIR/adapters/ticket_managers}"
 }
@@ -67,11 +59,6 @@ _adapter_config_template_path() {
 _adapter_project_config_path() {
   local adapter="${1:-${ADAPTER:-}}"
   printf '%s/internal/adapters/ticket_managers/%s.env\n' "$CONFIG_ROOT" "$adapter"
-}
-
-_legacy_adapter_project_config_path() {
-  local adapter="${1:-${ADAPTER:-}}"
-  printf '%s/adapters/ticket_managers/%s.env\n' "$CONFIG_ROOT" "$adapter"
 }
 
 _selected_adapter_name() {
@@ -97,7 +84,7 @@ _require_selected_adapter_name() {
 
 _load_selected_adapter() {
   local selected="${1:-${ADAPTER:-}}"
-  local runtime_config="" legacy_config=""
+  local runtime_config=""
 
   ADAPTER="$selected"
   SELECTED_ADAPTER="$selected"
@@ -118,15 +105,12 @@ _load_selected_adapter() {
   SELECTED_ADAPTER_GUIDE_FILE="$(_adapter_guide_path "$SELECTED_ADAPTER")"
   SELECTED_ADAPTER_CONFIG_TEMPLATE="$(_adapter_config_template_path "$SELECTED_ADAPTER")"
   runtime_config="$(_adapter_project_config_path "$SELECTED_ADAPTER")"
-  legacy_config="$(_legacy_adapter_project_config_path "$SELECTED_ADAPTER")"
   SELECTED_ADAPTER_RUNTIME_CONFIG_FILE="$runtime_config"
-  [[ -f "$runtime_config" || ! -f "$legacy_config" ]] || SELECTED_ADAPTER_RUNTIME_CONFIG_FILE="$legacy_config"
 
   [[ -d "$SELECTED_ADAPTER_DIR" ]] || _error "Unsupported adapter '$SELECTED_ADAPTER'. Missing $SELECTED_ADAPTER_DIR"
   [[ -f "$SELECTED_ADAPTER_GUIDE_FILE" ]] || _error "Adapter '$SELECTED_ADAPTER' is missing $SELECTED_ADAPTER_GUIDE_FILE"
 
   if [[ -f "$SELECTED_ADAPTER_RUNTIME_CONFIG_FILE" ]]; then
-    _reject_deprecated_adapter_override_keys "$SELECTED_ADAPTER_RUNTIME_CONFIG_FILE"
     _load_adapter_runtime_config_file "$SELECTED_ADAPTER_RUNTIME_CONFIG_FILE" "$SELECTED_ADAPTER_CONFIG_TEMPLATE"
   fi
 
@@ -160,14 +144,9 @@ _coding_agent_adapter_project_config_path() {
   printf '%s/internal/adapters/coding_agents/%s.env\n' "$CONFIG_ROOT" "$adapter"
 }
 
-_legacy_coding_agent_adapter_project_config_path() {
-  local adapter="${1:-${SELECTED_CODING_AGENT:-${CODING_AGENT_DEFAULT:-}}}"
-  printf '%s/adapters/coding_agents/%s.env\n' "$CONFIG_ROOT" "$adapter"
-}
-
 _load_selected_coding_agent() {
   local selected=""
-  local runtime_config="" legacy_config=""
+  local runtime_config=""
 
   if [[ "$#" -gt 0 ]]; then
     selected="$1"
@@ -191,16 +170,13 @@ _load_selected_coding_agent() {
   SELECTED_CODING_AGENT_DIR="$(_coding_agent_adapter_dir "$SELECTED_CODING_AGENT")"
   SELECTED_CODING_AGENT_CONFIG_TEMPLATE="$(_coding_agent_adapter_config_template_path "$SELECTED_CODING_AGENT")"
   runtime_config="$(_coding_agent_adapter_project_config_path "$SELECTED_CODING_AGENT")"
-  legacy_config="$(_legacy_coding_agent_adapter_project_config_path "$SELECTED_CODING_AGENT")"
   SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE="$runtime_config"
-  [[ -f "$runtime_config" || ! -f "$legacy_config" ]] || SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE="$legacy_config"
   SELECTED_CODING_AGENT_RUNNER_FILE="$(_coding_agent_adapter_runner_path "$SELECTED_CODING_AGENT")"
 
   [[ -d "$SELECTED_CODING_AGENT_DIR" ]] || _error "Unsupported coding agent '$SELECTED_CODING_AGENT'. Missing $SELECTED_CODING_AGENT_DIR"
   [[ -x "$SELECTED_CODING_AGENT_RUNNER_FILE" ]] || _error "Coding agent '$SELECTED_CODING_AGENT' is missing executable $SELECTED_CODING_AGENT_RUNNER_FILE"
 
   if [[ -f "$SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE" ]]; then
-    _reject_deprecated_adapter_override_keys "$SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE"
     _load_adapter_runtime_config_file "$SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE" "$SELECTED_CODING_AGENT_CONFIG_TEMPLATE"
   fi
 
@@ -457,16 +433,16 @@ _shared_project_context_references_index_file() {
 }
 
 _shared_project_context_current_file() {
-  local legacy_file analysis_file
-  legacy_file="$(_shared_project_context_file)"
+  local flat_file analysis_file
+  flat_file="$(_shared_project_context_file)"
   analysis_file="$(_shared_project_context_analysis_file)"
 
-  if [[ -s "$legacy_file" && ( ! -s "$analysis_file" || "$legacy_file" -nt "$analysis_file" ) ]]; then
-    printf '%s\n' "$legacy_file"
+  if [[ -s "$flat_file" && ( ! -s "$analysis_file" || "$flat_file" -nt "$analysis_file" ) ]]; then
+    printf '%s\n' "$flat_file"
   elif [[ -s "$analysis_file" ]]; then
     printf '%s\n' "$analysis_file"
   else
-    printf '%s\n' "$legacy_file"
+    printf '%s\n' "$flat_file"
   fi
 }
 
@@ -500,10 +476,6 @@ _shared_spec_references_dir() {
 
 _shared_spec_references_index_file() {
   printf '%s/references.json' "$(_shared_spec_dir)"
-}
-
-_legacy_shared_spec_file() {
-  printf '%s/spec.md' "$CONFIG_ROOT"
 }
 
 _run_spec_reevaluation_json_file() {
@@ -617,21 +589,6 @@ _ensure_json_array_file() {
   mkdir -p "$(dirname "$file")"
   if [[ ! -s "$file" ]] || ! jq -e 'type == "array"' "$file" > /dev/null 2>&1; then
     printf '[]\n' > "$file"
-  fi
-}
-
-_migrate_shared_spec_file() {
-  local legacy_file spec_file
-  legacy_file="$(_legacy_shared_spec_file)"
-  spec_file="$(_shared_spec_file)"
-  mkdir -p "$(_shared_spec_dir)" "$(_shared_spec_references_dir)"
-
-  if [[ -f "$legacy_file" && ! -f "$spec_file" ]]; then
-    mv "$legacy_file" "$spec_file"
-    return 0
-  fi
-  if [[ -f "$legacy_file" && -f "$spec_file" ]] && cmp -s "$legacy_file" "$spec_file"; then
-    rm -f "$legacy_file"
   fi
 }
 
@@ -846,8 +803,11 @@ _load_config_file_with_known_keys() {
     key="${BASH_REMATCH[1]}"
     rhs="${BASH_REMATCH[2]}"
     if [[ "$known_keys" != *" $key "* ]]; then
-      [[ "$allow_dynamic" == 'true' ]] || continue
-      _config_key_is_dynamic_project_key "$key" || continue
+      if [[ "$allow_dynamic" == 'true' ]] && _config_key_is_dynamic_project_key "$key"; then
+        :
+      else
+        _error "Unsupported config key $key in $file. Use the keys from the generated config template."
+      fi
     fi
     if ! _config_parse_value_into value "$rhs"; then
       _error "Invalid config value for $key in $file. Use a plain KEY=value assignment or quote the value."
@@ -933,51 +893,6 @@ _config_available_folder_names() {
     | awk 'BEGIN { sep = "" } { printf "%s%s", sep, $0; sep = ", " } END { printf "\n" }'
 }
 
-_migrate_legacy_internal_layout() {
-  local legacy_path="" new_path="" parent_dir=""
-  local pairs
-
-  pairs="$(_legacy_orchestrator_root)|$(_orchestrator_root)
-$(_legacy_worker_root)|$(_worker_root)
-$(_g8ldfish_root)/adapters|$(_internal_root)/adapters"
-
-  while IFS='|' read -r legacy_path new_path; do
-    [[ -n "$legacy_path" && -d "$legacy_path" ]] || continue
-    [[ "$legacy_path" != "$new_path" ]] || continue
-    if [[ -e "$new_path" ]]; then
-      continue
-    fi
-    parent_dir="$(dirname "$new_path")"
-    mkdir -p "$parent_dir"
-    mv "$legacy_path" "$new_path"
-  done <<< "$pairs"
-}
-
-_migrate_worker_context_file() {
-  local old_file="$1" new_file="$2" label="$3"
-
-  [[ -f "$old_file" ]] || return 0
-  mkdir -p "$(dirname "$new_file")"
-  if [[ ! -f "$new_file" ]]; then
-    mv "$old_file" "$new_file"
-    return 0
-  fi
-  if [[ -s "$old_file" ]]; then
-    {
-      printf '\n\n## Migrated legacy %s\n\n' "$label"
-      cat "$old_file"
-    } >> "$new_file"
-  fi
-  rm -f "$old_file"
-}
-
-_migrate_worker_context_files() {
-  _migrate_worker_context_file "$CONFIG_ROOT/project-context.md" "$(_shared_project_context_file)" 'project context'
-  _migrate_worker_context_file "$CONFIG_ROOT/lessons-learned.md" "$(_shared_lessons_file)" 'worker lessons'
-  _migrate_worker_context_file "$CONFIG_ROOT/lessons_learned.md" "$(_shared_lessons_file)" 'worker lessons'
-  _migrate_worker_context_file "$CONFIG_ROOT/RESEARCH.md" "$(_shared_research_file)" 'research summary'
-}
-
 # ── Generated Config Template ─────────────────────────────────────────────────
 _config_template() {
   local ticket_adapters coding_agents example_frontend_agent example_research_agent
@@ -1024,12 +939,12 @@ ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=$(_config_default_value ORCHESTRATOR_COD
 # When a ticket needs proof on another runtime, use runtime grants instead of a worker-runtime override.
 
 # ── Git branches ──────────────────────────────────────────────────────────────
-# Branch g8ldfish starts integration work from when BASE_BRANCH exists locally or on
-# BASE_REMOTE.
+# Branch every run-scoped integration branch starts from when BASE_BRANCH exists
+# locally or on BASE_REMOTE.
 BASE_BRANCH=$(_config_default_value BASE_BRANCH)
 # Remote consulted only when BASE_BRANCH is not available locally.
 BASE_REMOTE=$(_config_default_value BASE_REMOTE)
-# Durable branch that receives integrated ticket commits and can be used as the PR source.
+# Durable run integration branch prefix. With the default prefix, run 001 uses g8ldfish_001.
 G8LDFISH_BRANCH=$(_config_default_value G8LDFISH_BRANCH)
 
 # ── Timestamps ────────────────────────────────────────────────────────────────
@@ -1063,15 +978,17 @@ WORKER_TIMEOUT_FAIL_BUFFER=$(_config_default_value WORKER_TIMEOUT_FAIL_BUFFER)
 WORKER_WRAPUP_TIMEOUT=$(_config_default_value WORKER_WRAPUP_TIMEOUT)
 # Maximum failed attempts for a ticket before g8ldfish stops retrying it in the same run.
 MAX_FAILURES=$(_config_default_value MAX_FAILURES)
+# Default maximum concurrent workers when run/resume/retry omit --parallel.
+MAX_PARALLEL=$(_config_default_value MAX_PARALLEL)
 
 # ── Coordinator features ──────────────────────────────────────────────────────
-# Quality profile for post-worker gates: fast skips the extra review, balanced
-# reviews higher-risk work, and strict reviews every non-research success.
-QUALITY_PROFILE=$(_config_default_value QUALITY_PROFILE)
-# When enabled, g8ldfish may launch a fresh verifier worker on retries or higher-risk tickets before integration.
-ENABLE_INDEPENDENT_VERIFY=$(_config_default_value ENABLE_INDEPENDENT_VERIFY)
+# Verification level for post-worker gates: low skips extra review, medium
+# reviews/verifies higher-risk work, and heavy reviews/verifies every non-research success.
+VERIFICATION_LEVEL=$(_config_default_value VERIFICATION_LEVEL)
 # Time budget for adapter-operation turns, in seconds.
 ADAPTER_TIMEOUT=$(_config_default_value ADAPTER_TIMEOUT)
+# Time budget for check-report and check-fix coding-agent turns, in seconds.
+CHECK_TIMEOUT=$(_config_default_value CHECK_TIMEOUT)
 # Time budget for synthesis workers, in seconds.
 SYNTHESIS_TIMEOUT=$(_config_default_value SYNTHESIS_TIMEOUT)
 # Final reevaluation gets separate attempts because it is the final PR trust gate.
@@ -1187,11 +1104,9 @@ _timestamp() {
   _timestamp_format_date_tz "$timezone"
 }
 
-# ── Config Migration And Validation ───────────────────────────────────────────
+# ── Config Sync And Validation ────────────────────────────────────────────────
 _sync_config_vars() {
   local file="$1" tmp dynamic_file line trimmed key rhs value known_keys
-
-  _remove_config_key "$file" 'VERIFY_TIMEOUT' >/dev/null 2>&1 || true
 
   tmp="${file}.tmp.$$"
   dynamic_file="${file}.dynamic.$$"
@@ -1233,97 +1148,11 @@ _sync_config_vars() {
   rm -f "$dynamic_file"
 }
 
-_migrate_coding_agent_config_key() {
-  local file="$1" legacy_value="" tmp line
-  [[ -f "$file" ]] || return 0
-
-  if ! _config_file_defines_key "$file" 'CODING_AGENT'; then
-    return 0
-  fi
-
-  if _config_file_defines_key "$file" 'CODING_AGENT_DEFAULT'; then
-    _reject_deprecated_project_config_keys "$file"
-  fi
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" =~ ^[[:space:]]*CODING_AGENT[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
-    if ! _config_parse_value_into legacy_value "${BASH_REMATCH[1]}"; then
-      _error "Invalid config value for CODING_AGENT in $file. Use a plain KEY=value assignment or quote the value."
-    fi
-    break
-  done < "$file"
-
-  tmp="${file}.tmp.$$"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ ^[[:space:]]*CODING_AGENT[[:space:]]*= ]]; then
-      printf '%s\n' "$(_format_env_assignment "CODING_AGENT_DEFAULT" "$legacy_value")"
-      continue
-    fi
-    printf '%s\n' "$line"
-  done < "$file" > "$tmp"
-  mv "$tmp" "$file"
-}
-
-_migrate_timezone_config_key() {
-  local file="$1" legacy_value="" tmp line
-  [[ -f "$file" ]] || return 0
-
-  if ! _config_file_defines_key "$file" 'G8LDFISH_TIMEZONE'; then
-    return 0
-  fi
-
-  if _config_file_defines_key "$file" 'TIMEZONE'; then
-    _remove_config_key "$file" 'G8LDFISH_TIMEZONE' >/dev/null 2>&1 || true
-    return 0
-  fi
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" =~ ^[[:space:]]*G8LDFISH_TIMEZONE[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
-    if ! _config_parse_value_into legacy_value "${BASH_REMATCH[1]}"; then
-      _error "Invalid config value for G8LDFISH_TIMEZONE in $file. Use a plain KEY=value assignment or quote the value."
-    fi
-    break
-  done < "$file"
-
-  tmp="${file}.tmp.$$"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ ^[[:space:]]*G8LDFISH_TIMEZONE[[:space:]]*= ]]; then
-      printf '%s\n' "$(_format_env_assignment "TIMEZONE" "$legacy_value")"
-      continue
-    fi
-    printf '%s\n' "$line"
-  done < "$file" > "$tmp"
-  mv "$tmp" "$file"
-}
-
-_remove_config_key() {
-  local file="$1" key="$2" tmp removed=0 line
-  [[ -f "$file" ]] || return 1
-
-  tmp="${file}.tmp.$$"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ ^[#[:space:]]*${key}[[:space:]]*= ]]; then
-      removed=1
-      continue
-    fi
-    printf '%s\n' "$line"
-  done < "$file" > "$tmp"
-
-  if [[ "$removed" -eq 1 ]]; then
-    mv "$tmp" "$file"
-    return 0
-  fi
-
-  rm -f "$tmp"
-  return 1
-}
-
 _ensure_config() {
   CONFIG_ROOT="$(_config_root)"
   ORCHESTRATOR_ROOT="$(_orchestrator_root)"
   WORKER_ROOT="$(_worker_root)"
   export CONFIG_ROOT ORCHESTRATOR_ROOT WORKER_ROOT
-  _migrate_legacy_internal_layout
   mkdir -p \
     "$(_g8ldfish_root)" \
     "$CONFIG_ROOT" \
@@ -1339,11 +1168,7 @@ _ensure_config() {
     "$WORKER_ROOT" \
     "$(_shared_research_dir)" \
     "$(_agent_temp_root)"
-  _migrate_worker_context_files
-  _migrate_shared_spec_file
   [[ -s "$(_config_file)" ]] || _write_default_config "$(_config_file)"
-  _migrate_coding_agent_config_key "$(_config_file)"
-  _migrate_timezone_config_key "$(_config_file)"
   _sync_config_vars "$(_config_file)"
   [[ -f "$(_shared_project_context_file)" ]] || _write_default_project_context "$(_shared_project_context_file)"
   [[ -f "$(_shared_project_context_analysis_file)" ]] || cp "$(_shared_project_context_file)" "$(_shared_project_context_analysis_file)"
@@ -1362,50 +1187,6 @@ _config_file_defines_key() {
     return 0
   fi
   return 1
-}
-
-_reject_deprecated_project_config_keys() {
-  local file="$1"
-
-  if _config_file_defines_key "$file" 'PROJECT_NAME'; then
-    _error "PROJECT_NAME is no longer supported. Remove it; g8ldfish already knows the project from the repo path."
-  fi
-  if _config_file_defines_key "$file" 'CODING_AGENT'; then
-    _error "CODING_AGENT is no longer supported. Rename it to CODING_AGENT_DEFAULT."
-  fi
-  if _config_file_defines_key "$file" 'GIT_REMOTE'; then
-    _error "GIT_REMOTE is no longer supported. Rename it to BASE_REMOTE."
-  fi
-  if _config_file_defines_key "$file" 'WORKER_RUNTIME'; then
-    _error "WORKER_RUNTIME is no longer supported. g8ldfish workers always run on the same OS as the g8ldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
-  fi
-  if _config_file_defines_key "$file" 'WORKER_VERIFY_CMD'; then
-    _error "WORKER_VERIFY_CMD is no longer supported. g8ldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
-  fi
-  if _config_file_defines_key "$file" 'PROOF_RUNTIME_CAPABILITIES'; then
-    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the g8ldfish host runtime plus runtime grants."
-  fi
-}
-
-_reject_deprecated_adapter_override_keys() {
-  local file="$1"
-  [[ -f "$file" ]] || return 0
-
-  if _config_file_defines_key "$file" 'PROJECT_NAME'; then
-    _error "PROJECT_NAME is no longer supported in $file. Remove it; g8ldfish already knows the project from the repo path."
-  fi
-  if _config_file_defines_key "$file" 'GIT_REMOTE'; then
-    _error "GIT_REMOTE is no longer supported in $file. Rename it to BASE_REMOTE."
-  fi
-  if _config_file_defines_key "$file" 'WORKER_RUNTIME'; then
-    _error "WORKER_RUNTIME is no longer supported in $file. g8ldfish workers always run on the same OS as the g8ldfish host; remove WORKER_RUNTIME and use runtime grants when target proof needs another runtime."
-  fi
-  if _config_file_defines_key "$file" 'WORKER_VERIFY_CMD'; then
-    _error "WORKER_VERIFY_CMD is no longer supported in $file. g8ldfish now uses VERIFY_CMD for worker-local verification too; remove WORKER_VERIFY_CMD and keep a single VERIFY_CMD."
-  fi
-  if _config_file_defines_key "$file" 'PROOF_RUNTIME_CAPABILITIES'; then
-    _error "PROOF_RUNTIME_CAPABILITIES is no longer supported in $file. Remove it and rely on the g8ldfish host runtime plus runtime grants."
-  fi
 }
 
 _validate_coding_agent() {
@@ -1457,11 +1238,11 @@ _validate_coding_agent_routing_config() {
   done < <(_coding_agent_routing_keys)
 }
 
-_normalize_quality_profile() {
-  local profile="${1:-balanced}"
+_normalize_verification_level() {
+  local profile="${1:-medium}"
   profile="$(printf '%s' "$profile" | tr '[:upper:]' '[:lower:]')"
   case "$profile" in
-    fast|balanced|strict)
+    low|medium|heavy)
       printf '%s\n' "$profile"
       ;;
     *)
@@ -1470,12 +1251,28 @@ _normalize_quality_profile() {
   esac
 }
 
-_validate_quality_profile() {
-  local profile="${1:-balanced}" label="${2:-QUALITY_PROFILE}" normalized
-  if ! normalized="$(_normalize_quality_profile "$profile")"; then
-    _error "Invalid $label: $profile. Use fast, balanced, or strict."
+_validate_verification_level() {
+  local profile="${1:-medium}" label="${2:-VERIFICATION_LEVEL}" normalized
+  if ! normalized="$(_normalize_verification_level "$profile")"; then
+    _error "Invalid $label: $profile. Use low, medium, or heavy."
   fi
   printf '%s\n' "$normalized"
+}
+
+_validate_positive_integer_config() {
+  local value="$1" label="$2"
+  if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$value" -lt 1 ]]; then
+    _error "Invalid $label: $value. Use a positive integer."
+  fi
+  printf '%s\n' "$value"
+}
+
+_validate_parallel_config() {
+  local value="$1" label="$2"
+  if ! [[ "$value" =~ ^[0-9]+$ ]] || [[ "$value" -lt 1 || "$value" -gt 5 ]]; then
+    _error "Invalid $label: $value. Use a number from 1 to 5."
+  fi
+  printf '%s\n' "$value"
 }
 
 _load_config() {
@@ -1486,7 +1283,6 @@ _load_config() {
   local config_file
   config_file="$(_config_file)"
   [[ -f "$config_file" ]] || _error "Missing $config_file. Run 'g8ldfish init' first."
-  _reject_deprecated_project_config_keys "$config_file"
   unset CODING_AGENT SELECTED_CODING_AGENT SELECTED_CODING_AGENT_DIR
   unset SELECTED_CODING_AGENT_CONFIG_TEMPLATE SELECTED_CODING_AGENT_RUNTIME_CONFIG_FILE
   unset SELECTED_CODING_AGENT_RUNNER_FILE
@@ -1497,7 +1293,10 @@ _load_config() {
   source "$ORCHESTRATOR_DIR/funcs/config_vars.sh"
   _clear_coding_agent_routing_env
   _load_config_file "$config_file"
-  QUALITY_PROFILE="$(_validate_quality_profile "${QUALITY_PROFILE:-balanced}")"
+  VERIFICATION_LEVEL="$(_validate_verification_level "${VERIFICATION_LEVEL:-medium}")"
+  MAX_FAILURES="$(_validate_positive_integer_config "${MAX_FAILURES:-3}" 'MAX_FAILURES')"
+  MAX_PARALLEL="$(_validate_parallel_config "${MAX_PARALLEL:-1}" 'MAX_PARALLEL')"
+  CHECK_TIMEOUT="$(_validate_positive_integer_config "${CHECK_TIMEOUT:-300}" 'CHECK_TIMEOUT')"
 
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config
@@ -1505,10 +1304,10 @@ _load_config() {
   export ADAPTER BASE_BRANCH BASE_REMOTE G8LDFISH_BRANCH TIMEZONE VERIFY_CMD
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
-  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
+  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT CHECK_TIMEOUT SYNTHESIS_TIMEOUT
   export REEVALUATION_MAX_ATTEMPTS REEVALUATION_TIMEOUT_ATTEMPT_1
   export REEVALUATION_TIMEOUT_ATTEMPT_2 REEVALUATION_TIMEOUT_ATTEMPT_3
-  export MAX_FAILURES QUALITY_PROFILE ENABLE_INDEPENDENT_VERIFY
+  export MAX_FAILURES MAX_PARALLEL VERIFICATION_LEVEL
   export VERBOSE_OUTPUT
   export CODING_AGENT_DEFAULT CODING_AGENT_MODEL_DEFAULT
   export ORCHESTRATOR_CODING_AGENT_DEFAULT ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT

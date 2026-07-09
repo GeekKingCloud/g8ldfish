@@ -59,14 +59,36 @@ _agent_task_write_prompt() {
 # The coding agent may draft or assess, but it must write only the requested
 # output JSON. g8ldfish core remains responsible for state, git, and lifecycle
 # decisions after validation.
+_agent_task_physical_path() {
+  local path="$1" dir
+
+  if [[ -d "$path" ]]; then
+    (cd "$path" 2>/dev/null && pwd -P)
+    return 0
+  fi
+
+  dir="$(dirname "$path")"
+  if [[ -d "$dir" ]]; then
+    printf '%s/%s\n' "$(cd "$dir" 2>/dev/null && pwd -P)" "$(basename "$path")"
+    return 0
+  fi
+
+  printf '%s\n' "$path"
+}
+
 _agent_task_git_status_snapshot() {
   local worktree="$1"
   shift || true
-  local ignored_path rel_path status_line status_path
+  local git_root ignored_path rel_path status_line status_path
   local -a ignored_exact=() ignored_dirs=()
+
+  if git_root="$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null)"; then
+    worktree="$(_agent_task_physical_path "$git_root")"
+  fi
 
   for ignored_path in "${@}"; do
     [[ -n "$ignored_path" ]] || continue
+    ignored_path="$(_agent_task_physical_path "$ignored_path")"
     case "$ignored_path" in
       "$worktree")
         ignored_dirs+=('.')
@@ -464,7 +486,10 @@ _agent_task_validate_orchestrator_brief() {
 
 _agent_task_write_orchestrator_brief_request() {
   local request_file="$1" ticket_file="$2" worktree="$3" attempt="$4" retry_mode="$5" execution_phase="$6"
-  local previous_result_file="${7:-}" verification_contract_json="${8:-{}}" coding_agent_selection_json="${9:-{}}"
+  local previous_result_file="${7:-}" verification_contract_json="${8:-}" coding_agent_selection_json="${9:-}"
+
+  [[ -n "$verification_contract_json" ]] || verification_contract_json='{}'
+  [[ -n "$coding_agent_selection_json" ]] || coding_agent_selection_json='{}'
 
   jq -n \
     --slurpfile ticket "$ticket_file" \
@@ -523,7 +548,7 @@ _orchestrator_brief_json() {
   prompt_file="$report_dir/prompt.md"
   log_file="$report_dir/task.log"
   mkdir -p "$report_dir"
-  _agent_task_write_orchestrator_brief_request \
+  if ! _agent_task_write_orchestrator_brief_request \
     "$request_file" \
     "$ticket_file" \
     "$worktree" \
@@ -532,7 +557,15 @@ _orchestrator_brief_json() {
     "$execution_phase" \
     "$previous_result_file" \
     "$verification_contract_json" \
-    "$coding_agent_selection_json"
+    "$coding_agent_selection_json" \
+    2> "$log_file"; then
+    validated_json="$(_agent_task_orchestrator_brief_default_json)"
+    printf '%s\n' "$validated_json" > "$output_file"
+    printf '%s\n' "$validated_json" \
+      | jq -c --arg request_file "$request_file" --arg output_file "$output_file" --arg prompt_file "$prompt_file" --arg log_file "$log_file" \
+          '. + {request_file:$request_file, output_file:$output_file, prompt_file:$prompt_file, log_file:$log_file}'
+    return 0
+  fi
 
   if ! _agent_task_run \
     'orchestrator_brief' \
@@ -607,4 +640,8 @@ _agent_task_scan_sufficiency_prompt_asset() {
 
 _agent_task_orchestrator_brief_prompt_asset() {
   printf '%s\n' 'prompts/tasks/ORCHESTRATOR_BRIEF.md'
+}
+
+_agent_task_source_resolve_prompt_asset() {
+  printf '%s\n' 'prompts/tasks/SOURCE_RESOLVE.md'
 }

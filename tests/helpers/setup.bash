@@ -86,6 +86,16 @@ setup_test_repo() {
 This adapter exists only for g8ldfish core tests. It implements the adapter operation
 contract against a temporary canonical-ticket fixture file.
 EOF
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${ORCHESTRATOR_TEST_ADAPTER_BODY_FILE:?missing ORCHESTRATOR_TEST_ADAPTER_BODY_FILE}"
+# shellcheck source=/dev/null
+source "$ORCHESTRATOR_TEST_ADAPTER_BODY_FILE"
+run_test_adapter_operation
+SCRIPT
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
   printf '# test stub adapter config\n' > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env"
   mkdir -p "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a" "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-b"
   printf '# g8ldfish Test Scaffold Adapter\n\nScaffold-only adapter fixture for core tests.\n' > "$ORCHESTRATOR_ADAPTER_ROOT/scaffold-a/AGENTS.md"
@@ -121,6 +131,81 @@ BASE_BRANCH=main
 BASE_REMOTE=origin
 VERIFY_CMD="test -f app.txt"
 CODING_AGENT_DEFAULT=stub
+EOF2
+  cat > "$CONFIG_ROOT/project_context.md" <<'EOF2'
+# Project Context
+
+## Original Ask
+
+Exercise g8ldfish unit fixtures against a tiny local project.
+
+## Scan Findings
+
+### Repo Classification
+
+- **Classification**: existing prototype
+- **Evidence**: the fixture has a git repo, app.txt, and deterministic verification command.
+- **Planning Implication**: tests should use this configured context unless they explicitly own context setup behavior.
+
+### Architecture And Key Files
+
+- `app.txt` is the minimal tracked fixture file.
+
+### Repo Conventions
+
+Keep fixture changes narrow and deterministic.
+
+### Verification Commands
+
+- `test -f app.txt`
+
+### Missing Foundations
+
+None for the unit fixture.
+
+### Execution Constraints
+
+Use stub adapters and local files only.
+
+## Current State Notes
+
+The unit fixture is already initialized with usable context.
+
+## Constraints
+
+Do not depend on external services.
+
+## Planning Notes
+
+Ticket fixtures provide the target work.
+EOF2
+  cp "$CONFIG_ROOT/project_context.md" "$CONFIG_ROOT/project-context/analysis.md"
+  jq -n '{
+    classification:"existing prototype",
+    evidence:["Fixture has a git repo, app.txt, and deterministic verification command."],
+    key_files:["app.txt"],
+    missing_foundations:[],
+    constraints:["Use stub adapters and local files only."],
+    verification_commands:["test -f app.txt"]
+  }' > "$CONFIG_ROOT/project-context/metadata.json"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF2'
+# Product Spec
+
+## Goal
+
+Execute the unit-test ticket queue against the fixture project.
+
+## Desired Behavior
+
+Each test defines its own ticket outcome and verification expectations.
+
+## Proof Expectations
+
+Use the fixture verification command and test-specific completion reports.
+
+## Constraints
+
+Do not depend on network services or real ticket managers.
 EOF2
 
   write_worker <<'SCRIPT'

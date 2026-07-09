@@ -7,8 +7,8 @@
 # Aliases: snoop, probe
 #
 # Options:
-#   --from <path>  Use a file or folder as context source material; repeat for multiple sources
-#   --form <path>  Alias for --from
+#   --from <path-or-hint>  Use context source material; repeat for multiple sources
+#   --form <path-or-hint>  Alias for --from
 # Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -79,6 +79,28 @@ scan_sufficiency_report_dir=''
 _require_readable_source() {
   local path="$1" label="$2"
   [[ -f "$path" || -d "$path" ]] || _error "Missing $label: $path"
+}
+
+_resolve_context_source_inputs() {
+  local source_hint resolved_path source_abs
+  local -a resolved_inputs=()
+
+  for source_hint in "${context_source_inputs[@]}"; do
+    if source_abs="$(_source_hint_existing_path_absolute "$source_hint" 2>/dev/null)"; then
+      resolved_inputs+=("$source_abs")
+      continue
+    fi
+    if _source_hint_looks_like_path "$source_hint"; then
+      _error "Missing context source: $source_hint"
+    fi
+    while IFS= read -r resolved_path || [[ -n "$resolved_path" ]]; do
+      resolved_path="${resolved_path%$'\r'}"
+      [[ -n "$resolved_path" ]] && resolved_inputs+=("$resolved_path")
+    done < <(_source_hint_resolve_paths "scan" "$source_hint")
+  done
+
+  [[ "${#resolved_inputs[@]}" -gt 0 ]] || _error 'No context sources resolved from --from values.'
+  context_source_inputs=("${resolved_inputs[@]}")
 }
 
 _absolute_source_path() {
@@ -273,6 +295,28 @@ _scan_output_json() {
   jq -c '.' "$output_file"
 }
 
+_scan_preserve_uninstalled_output() {
+  local output_file="$1" report_dir="$2" preserved=0
+
+  [[ -s "$output_file" ]] || return 1
+  cp "$output_file" "$report_dir/uninstalled-output.json" 2>/dev/null && preserved=1
+  if jq -e 'type == "object" and ((.project_context // "") | type == "string") and ((.project_context // "") | length > 0)' "$output_file" >/dev/null 2>&1; then
+    jq -r '.project_context' "$output_file" > "$report_dir/uninstalled-project_context.md" 2>/dev/null && preserved=1
+  fi
+  [[ "$preserved" -eq 1 ]]
+}
+
+_scan_failure_message() {
+  local prefix="$1" output_json="$2" report_dir="$3" output_file="$4" error
+
+  error="$(printf '%s\n' "$output_json" | jq -r '.error')"
+  if _scan_preserve_uninstalled_output "$output_file" "$report_dir"; then
+    printf '%s: %s Draft/output preserved in %s' "$prefix" "$error" "$report_dir"
+  else
+    printf '%s: %s' "$prefix" "$error"
+  fi
+}
+
 _write_scanned_context() {
   local output_json="$1" report_dir="$2" temp_context_file temp_target_file report_bundle_dir temp_analysis_file temp_metadata_file
   report_bundle_dir="$report_dir/project-context"
@@ -306,7 +350,7 @@ _write_scanned_context() {
 }
 
 _run_project_scan() {
-  local report_dir request_file output_file prompt_file log_file output_json
+  local report_dir request_file output_file prompt_file log_file output_json failure_message
   report_dir="$(_scan_next_report_dir)"
   mkdir -p "$report_dir"
   request_file="$report_dir/request.json"
@@ -349,15 +393,18 @@ _run_project_scan() {
 
   if ! _agent_task_run 'scan' 'prompts/tasks/SCAN.md' "$request_file" "$output_file" "$prompt_file" "$log_file" "$PROJECT_ROOT" "${SYNTHESIS_TIMEOUT:-300}"; then
     output_json="$(_scan_output_json "$output_file")"
+    _scan_preserve_uninstalled_output "$output_file" "$report_dir" >/dev/null 2>&1 || true
     printf '%s\n' "$output_json" > "$output_file"
     _error "Project scan coding-agent task failed. See $log_file"
   fi
 
   output_json="$(_scan_output_json "$output_file")"
-  printf '%s\n' "$output_json" > "$output_file"
   if [[ "$(printf '%s\n' "$output_json" | jq -r '.ok')" != 'true' ]]; then
-    _error "Project scan failed: $(printf '%s\n' "$output_json" | jq -r '.error')"
+    failure_message="$(_scan_failure_message 'Project scan failed' "$output_json" "$report_dir" "$output_file")"
+    printf '%s\n' "$output_json" > "$output_file"
+    _error "$failure_message"
   fi
+  printf '%s\n' "$output_json" > "$output_file"
 
   scan_report_dir="$report_dir"
   _write_scanned_context "$output_json" "$report_dir"
@@ -365,6 +412,8 @@ _run_project_scan() {
 
 _scan_from_sources() {
   local source_path
+  _resolve_context_source_inputs
+  [[ "${#context_source_inputs[@]}" -gt 0 ]] || _error 'No matching context source was resolved.'
   for source_path in "${context_source_inputs[@]}"; do
     _require_readable_source "$source_path" 'context source'
   done
@@ -372,7 +421,7 @@ _scan_from_sources() {
 }
 
 _run_source_scan() {
-  local report_dir request_file output_file prompt_file log_file output_json source_workdir source_path source_abs source_analysis_file source_metadata_file source source_lines reference_source_lines first_source_abs
+  local report_dir request_file output_file prompt_file log_file output_json source_path source_abs source_analysis_file source_metadata_file source source_lines reference_source_lines first_source_abs failure_message
   report_dir="$(_scan_next_report_dir)"
   mkdir -p "$report_dir"
   request_file="$report_dir/request.json"
@@ -394,7 +443,6 @@ _run_source_scan() {
   source_path="$first_source_abs"
   if [[ -d "$source_path" ]]; then
     source_abs="$(cd "$source_path" && pwd -P)"
-    source_workdir="$source_abs"
     if [[ -f "$source_abs/analysis.md" ]]; then
       source_analysis_file="$source_abs/analysis.md"
     fi
@@ -402,8 +450,7 @@ _run_source_scan() {
       source_metadata_file="$source_abs/metadata.json"
     fi
   else
-    source_workdir="$(cd "$(dirname "$source_path")" && pwd -P)"
-    source_abs="$source_workdir/$(basename "$source_path")"
+    source_abs="$(cd "$(dirname "$source_path")" && pwd -P)/$(basename "$source_path")"
   fi
   source_analysis_file="${source_analysis_file:-}"
   source_metadata_file="${source_metadata_file:-}"
@@ -443,17 +490,20 @@ _run_source_scan() {
       }
     }' > "$request_file"
 
-  if ! _agent_task_run 'scan' 'prompts/tasks/SCAN.md' "$request_file" "$output_file" "$prompt_file" "$log_file" "$source_workdir" "${SYNTHESIS_TIMEOUT:-300}"; then
+  if ! _agent_task_run 'scan' 'prompts/tasks/SCAN.md' "$request_file" "$output_file" "$prompt_file" "$log_file" "$PROJECT_ROOT" "${SYNTHESIS_TIMEOUT:-300}"; then
     output_json="$(_scan_output_json "$output_file")"
+    _scan_preserve_uninstalled_output "$output_file" "$report_dir" >/dev/null 2>&1 || true
     printf '%s\n' "$output_json" > "$output_file"
     _error "Scan source distillation coding-agent task failed. See $log_file"
   fi
 
   output_json="$(_scan_output_json "$output_file")"
-  printf '%s\n' "$output_json" > "$output_file"
   if [[ "$(printf '%s\n' "$output_json" | jq -r '.ok')" != 'true' ]]; then
-    _error "Scan source distillation failed: $(printf '%s\n' "$output_json" | jq -r '.error')"
+    failure_message="$(_scan_failure_message 'Scan source distillation failed' "$output_json" "$report_dir" "$output_file")"
+    printf '%s\n' "$output_json" > "$output_file"
+    _error "$failure_message"
   fi
+  printf '%s\n' "$output_json" > "$output_file"
 
   _write_scanned_context "$output_json" "$report_dir"
   project_context_source="$source_abs"
@@ -497,13 +547,14 @@ _scan_sufficiency_next_report_dir() {
 }
 
 _run_scan_sufficiency_review() {
-  local report_dir request_file output_file prompt_file log_file tickets_json output_json
+  local report_dir request_file output_file prompt_file log_file tickets_file tickets_json output_json
   report_dir="$(_scan_sufficiency_next_report_dir)"
   mkdir -p "$report_dir"
   request_file="$report_dir/request.json"
   output_file="$report_dir/output.json"
   prompt_file="$report_dir/prompt.md"
   log_file="$report_dir/agent.log"
+  tickets_file="$report_dir/tickets.json"
   scan_sufficiency_report_dir="$report_dir"
 
   if ! tickets_json="$(_adapter_operation_load_all_tickets 2> "$report_dir/adapter.log")"; then
@@ -511,6 +562,7 @@ _run_scan_sufficiency_review() {
     printf '%s\n' "$scan_sufficiency_json" > "$output_file"
     return 0
   fi
+  printf '%s\n' "$tickets_json" > "$tickets_file"
 
   jq -n \
     --arg project_root "$PROJECT_ROOT" \
@@ -522,7 +574,7 @@ _run_scan_sufficiency_review() {
     --arg project_context_reference_dir "$project_context_references_dir" \
     --arg project_context_reference_index_file "$project_context_references_index_file" \
     --arg spec_file "$spec_target" \
-    --argjson tickets "$tickets_json" \
+    --slurpfile tickets "$tickets_file" \
     '{
       task: "scan_sufficiency",
       project_root: $project_root,
@@ -535,7 +587,7 @@ _run_scan_sufficiency_review() {
       project_context_reference_index_file: $project_context_reference_index_file,
       legacy_project_context_file: $project_context_file,
       spec_file: $spec_file,
-      tickets: $tickets,
+      tickets: $tickets[0],
       output_contract: {
         ok: "boolean",
         status: "sufficient|needs_input|failed",
@@ -642,6 +694,6 @@ else
   fi
   if [[ -z "$project_context_source" && -z "$scan_report_dir" ]]; then
     printf '\n'
-    _out '  No project context was updated. Run g8ldfish scan or pass --from PATH.'
+    _out '  No project context was updated. Run g8ldfish scan or pass --from PATH_OR_HINT.'
   fi
 fi

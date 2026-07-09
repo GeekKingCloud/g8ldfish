@@ -90,7 +90,7 @@ _final_review_recovery_json() {
   if [[ "$attempts_count" -gt 0 ]]; then
     error="$summary Final review used ${attempts_count} attempt(s); last attempt ${last_attempt:-unknown} log: ${last_log:-not recorded}."
   fi
-  recommended_fix='Rerun or repair the final review proof path, then confirm the durable integration branch against the spec before preparing a PR.'
+  recommended_fix='Rerun or repair the final review proof path, then confirm the run integration branch against the spec before preparing a PR.'
   agent_fix_prompt="$(printf 'Inspect g8ldfish run %s final review artifacts. The integrated ticket work completed, but final review status is %s: %s. Read the spec, project context, changelog, run state, spec-reevaluation report, and final review logs. Fix any broken final-review harness or proof setup first; if product behavior is actually wrong, make the smallest product fix on the integration branch. Then rerun the final review and update the run evidence honestly.' "$RUN_ID" "$status" "$summary")"
 
   _default_run_recovery_json 'manual_review_required' "$summary" | jq -c \

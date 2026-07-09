@@ -266,12 +266,13 @@ SCRIPT
     ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=orchestrator-model
     export ORCHESTRATOR_CODING_AGENT_DEFAULT ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT
     mkdir -p "$RUN_DIR"
-    _orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}"
+    coding_agent_selection_json=$(jq -nc "{adapter:\"stub\",model:\"worker-model\"}")
+    _orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "$coding_agent_selection_json"
   '
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.brief_markdown')" = "Keep the canvas shell narrow and prove the local smoke path." ]
-  [[ "$(printf '%s\n' "$output" | jq -r '.output_file')" == "$ORCHESTRATOR_ROOT/agent_tasks/orchestrator_brief/"*"/output.json" ]]
+  [[ "$(printf '%s\n' "$output" | jq -r '.output_file')" == *"/agent_tasks/orchestrator_brief/"*"/output.json" ]]
   [ "$(cat "$TEST_ROOT/orchestrator-brief-route.txt")" = "stub:orchestrator-model" ]
 }
 
@@ -303,7 +304,8 @@ SCRIPT
     export RUN_ID RUN_DIR
     export ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY=1
     mkdir -p "$RUN_DIR"
-    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}")"
+    coding_agent_selection_json=$(jq -nc "{adapter:\"stub\",model:\"worker-model\"}")
+    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "$coding_agent_selection_json")"
     output_file="$(printf "%s\n" "$result" | jq -r ".output_file")"
     printf "%s\n" "$result"
     jq -r ".ok" "$output_file"
@@ -350,7 +352,8 @@ SCRIPT
     export RUN_ID RUN_DIR
     export ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY=1
     mkdir -p "$RUN_DIR"
-    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "{\"adapter\":\"stub\",\"model\":\"worker-model\"}")"
+    coding_agent_selection_json=$(jq -nc "{adapter:\"stub\",model:\"worker-model\"}")
+    result="$(_orchestrator_brief_json "$TEST_ROOT/brief-ticket.json" "$PROJECT_ROOT" 1 fresh implement "" "{}" "$coding_agent_selection_json")"
     output_file="$(printf "%s\n" "$result" | jq -r ".output_file")"
     printf "%s\n" "$result"
     jq -r ".ok" "$output_file"

@@ -42,6 +42,25 @@ _adapter_operation_clear_all_tickets_cache() {
   rm -f "$(_adapter_operation_all_tickets_cache_file)" 2>/dev/null || true
 }
 
+_adapter_operation_update_all_tickets_cache_field() {
+  local ticket_id="$1" field="$2" value="$3"
+  local cache_file tmp_file
+
+  cache_file="$(_adapter_operation_all_tickets_cache_file)"
+  [[ -f "$cache_file" ]] || return 0
+  jq -e 'type == "array"' "$cache_file" > /dev/null 2>&1 || return 0
+
+  tmp_file="${cache_file}.tmp.$$"
+  if jq -c --arg id "$ticket_id" --arg field "$field" --arg value "$value" '
+    map(if (.id | tostring) == $id then . + {($field): $value} else . end)
+  ' "$cache_file" > "$tmp_file"; then
+    mv "$tmp_file" "$cache_file"
+  else
+    rm -f "$tmp_file"
+    _adapter_operation_clear_all_tickets_cache
+  fi
+}
+
 # ── Failure Counters ──────────────────────────────────────────────────────────
 # Failure counts are g8ldfish-owned retry metadata, not adapter-native ticket state.
 _adapter_operation_failure_counts_file() {
@@ -98,7 +117,7 @@ _adapter_operation_token() {
 }
 
 _adapter_operation_path_entries_json() {
-  local entry converted entries_json='[]'
+  local entry converted
   local old_ifs="$IFS"
   local -a path_entries=()
 
@@ -109,13 +128,11 @@ _adapter_operation_path_entries_json() {
   for entry in "${path_entries[@]}"; do
     [[ -n "$entry" ]] || continue
     converted="$entry"
-    if command -v cygpath >/dev/null 2>&1; then
-      converted="$(cygpath -m "$entry" 2>/dev/null || printf '%s' "$entry")"
+    if [[ "$entry" =~ ^/([A-Za-z])/(.*)$ ]]; then
+      converted="${BASH_REMATCH[1]^^}:/${BASH_REMATCH[2]}"
     fi
-    entries_json="$(jq -nc --argjson entries "$entries_json" --arg entry "$converted" '$entries + [$entry]')"
-  done
-
-  printf '%s\n' "$entries_json"
+    printf '%s\n' "$converted"
+  done | jq -R -s -c 'split("\n") | map(select(. != ""))'
 }
 
 _adapter_operation_runner_file() {
@@ -698,7 +715,7 @@ _adapter_operation_set_ticket_status() {
   payload="$(_adapter_operation_mutation_payload_with_actor "$payload" "$actor")"
   response="$(_adapter_operation_run_operation_raw 'set_ticket_status' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_status'
-  _adapter_operation_clear_all_tickets_cache
+  _adapter_operation_update_all_tickets_cache_field "$ticket_id" status "$new_status"
   _run_verbose_logf 'Ticket #%s status set to %s.' "$ticket_id" "$new_status"
 }
 
@@ -710,7 +727,7 @@ _adapter_operation_set_ticket_size() {
   payload="$(_adapter_operation_mutation_payload_with_actor "$payload" "$actor")"
   response="$(_adapter_operation_run_operation_raw 'set_ticket_size' "$payload")"
   _adapter_operation_require_mutation_success_response "$response" 'set_ticket_size'
-  _adapter_operation_clear_all_tickets_cache
+  _adapter_operation_update_all_tickets_cache_field "$ticket_id" size "$new_size"
   _run_verbose_logf 'Ticket #%s size set to %s.' "$ticket_id" "$new_size"
 }
 

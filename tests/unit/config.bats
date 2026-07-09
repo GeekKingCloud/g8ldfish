@@ -62,16 +62,6 @@ run_config_helper() {
   [[ "$output" != *"$TEST_ROOT/stale"* ]]
 }
 
-@test "_reject_deprecated_project_config_keys fails fast for removed WORKER_RUNTIME" {
-  cat > "$TEST_ROOT/deprecated.env" <<'EOF'
-WORKER_RUNTIME=windows
-EOF
-
-  run_config_helper '_reject_deprecated_project_config_keys "'"$TEST_ROOT"'/deprecated.env"'
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"WORKER_RUNTIME is no longer supported"* ]]
-}
-
 @test "_validate_coding_agent rejects command strings" {
   run_config_helper '_validate_coding_agent "agent-tool --flag"'
   [ "$status" -eq 1 ]
@@ -111,8 +101,8 @@ EOF
   [[ "$output" == *"VERBOSE_OUTPUT=false"* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
-  [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
-  [[ "$output" != *"VERIFY_TIMEOUT="* ]]
+  [[ "$output" == *"VERIFICATION_LEVEL=medium"* ]]
+  [[ "$output" == *"CHECK_TIMEOUT=300"* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
   [[ "$output" == *"REEVALUATION_MAX_ATTEMPTS=3"* ]]
   [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_2=420"* ]]
@@ -122,44 +112,6 @@ EOF
   [[ "$output" != *"Added by g8ldfish update"* ]]
   [[ "$output" != *"#!/usr/bin/env bash"* ]]
   [[ "$output" != *"Project config default values"* ]]
-}
-
-@test "_ensure_config migrates legacy CODING_AGENT to CODING_AGENT_DEFAULT" {
-  cat > "$CONFIG_FILE" <<'EOF'
-ADAPTER=stub
-CODING_AGENT = stub
-BASE_BRANCH=main
-EOF
-
-  run_config_helper 'cat "$(_config_file)"'
-  [ "$status" -eq 0 ]
-  grep -q '^CODING_AGENT_DEFAULT=stub$' "$CONFIG_FILE"
-  ! grep -Eq '^[[:space:]]*CODING_AGENT[[:space:]]*=' "$CONFIG_FILE"
-}
-
-@test "_ensure_config migrates legacy G8LDFISH_TIMEZONE to TIMEZONE" {
-  cat > "$CONFIG_FILE" <<'EOF'
-ADAPTER=
-BASE_BRANCH=main
-G8LDFISH_TIMEZONE=MEXICO
-EOF
-
-  run_config_helper 'cat "$(_config_file)"'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"TIMEZONE=MEXICO"* ]]
-  [[ "$output" != *"G8LDFISH_TIMEZONE="* ]]
-}
-
-@test "_load_config rejects stale CODING_AGENT when default already exists" {
-  cat > "$CONFIG_FILE" <<'EOF'
-ADAPTER=stub
-CODING_AGENT = stub
-CODING_AGENT_DEFAULT=stub
-EOF
-
-  run_config_helper '_load_config'
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"CODING_AGENT is no longer supported. Rename it to CODING_AGENT_DEFAULT."* ]]
 }
 
 @test "coding-agent discipline routing uses exact normalized discipline words" {
@@ -448,7 +400,6 @@ JSON
     ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
     PROJECT_ROOT="$PROJECT_ROOT" \
     TEST_ROOT="$TEST_ROOT" \
-    CODING_AGENT=missing-agent \
     CODING_AGENT_MODEL_DEFAULT=ambient-model \
     CODING_AGENT_FOR_FRONTEND=missing-agent \
     CODING_AGENT_MODEL_FOR_FRONTEND=ambient-model \
@@ -463,68 +414,6 @@ JSON
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.adapter')" = "stub" ]
   [ -z "$(printf '%s\n' "$output" | jq -r '.model')" ]
-}
-
-@test "_ensure_config migrates worker memory files into internal worker state" {
-  rm -f "$WORKER_ROOT/lessons_learned.md" "$WORKER_ROOT/research/summary.md"
-  mkdir -p "$CONFIG_ROOT"
-  rm -f "$CONFIG_ROOT/project_context.md"
-  cat > "$CONFIG_ROOT/project-context.md" <<'EOF'
-legacy project context
-EOF
-  cat > "$CONFIG_ROOT/lessons-learned.md" <<'EOF'
-legacy lesson
-EOF
-  cat > "$CONFIG_ROOT/RESEARCH.md" <<'EOF'
-legacy research
-EOF
-
-  run_config_helper '
-    printf "context=%s\n" "$(_shared_project_context_file)"
-    printf "lessons=%s\n" "$(_shared_lessons_file)"
-    printf "research=%s\n" "$(_shared_research_file)"
-    cat "$(_shared_project_context_file)"
-    cat "$(_shared_lessons_file)"
-    cat "$(_shared_research_file)"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"/.g8ldfish/project_context.md"* ]]
-  [[ "$output" == *"/.g8ldfish/internal/worker/lessons_learned.md"* ]]
-  [[ "$output" == *"/.g8ldfish/internal/worker/research/summary.md"* ]]
-  [[ "$output" == *"legacy project context"* ]]
-  [[ "$output" == *"legacy lesson"* ]]
-  [[ "$output" == *"legacy research"* ]]
-  [ ! -e "$CONFIG_ROOT/project-context.md" ]
-  [ ! -e "$CONFIG_ROOT/lessons-learned.md" ]
-  [ ! -e "$CONFIG_ROOT/RESEARCH.md" ]
-}
-
-@test "_ensure_config imports stale root worker memory when internal files already exist" {
-  mkdir -p "$WORKER_ROOT/research"
-  cat > "$WORKER_ROOT/lessons_learned.md" <<'EOF'
-current lesson
-EOF
-  cat > "$WORKER_ROOT/research/summary.md" <<'EOF'
-current research
-EOF
-  cat > "$CONFIG_ROOT/lessons_learned.md" <<'EOF'
-old visible lesson
-EOF
-  cat > "$CONFIG_ROOT/RESEARCH.md" <<'EOF'
-old visible research
-EOF
-
-  run_config_helper '
-    cat "$(_shared_lessons_file)"
-    cat "$(_shared_research_file)"
-  '
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"current lesson"* ]]
-  [[ "$output" == *"old visible lesson"* ]]
-  [[ "$output" == *"current research"* ]]
-  [[ "$output" == *"old visible research"* ]]
-  [ ! -e "$CONFIG_ROOT/lessons_learned.md" ]
-  [ ! -e "$CONFIG_ROOT/RESEARCH.md" ]
 }
 
 @test "_config_template renders the designed example config from defaults" {
@@ -550,53 +439,40 @@ EOF
   [[ "$output" == *"VERBOSE_OUTPUT=false"* ]]
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
-  [[ "$output" == *"QUALITY_PROFILE=balanced"* ]]
+  [[ "$output" == *"VERIFICATION_LEVEL=medium"* ]]
+  [[ "$output" == *"CHECK_TIMEOUT=300"* ]]
   [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_3=600"* ]]
-  [[ "$output" != *"VERIFY_TIMEOUT="* ]]
 }
 
-@test "_load_config normalizes and rejects quality profiles" {
+@test "_load_config normalizes and rejects verification levels" {
   cat > "$CONFIG_FILE" <<'EOF'
 ADAPTER=stub
 BASE_BRANCH=main
 CODING_AGENT_DEFAULT=stub
-QUALITY_PROFILE=STRICT
+VERIFICATION_LEVEL=HEAVY
 EOF
 
   run_config_helper '
     _load_config
-    printf "quality=%s\n" "$QUALITY_PROFILE"
+    printf "verification=%s\n" "$VERIFICATION_LEVEL"
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"quality=strict"* ]]
+  [[ "$output" == *"verification=heavy"* ]]
 
   cat > "$CONFIG_FILE" <<'EOF'
 ADAPTER=stub
 BASE_BRANCH=main
 CODING_AGENT_DEFAULT=stub
-QUALITY_PROFILE=heroic
+VERIFICATION_LEVEL=heroic
 EOF
   run_config_helper '_load_config'
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Invalid QUALITY_PROFILE: heroic. Use fast, balanced, or strict."* ]]
+  [[ "$output" == *"Invalid VERIFICATION_LEVEL: heroic. Use low, medium, or heavy."* ]]
 }
 
 @test ".g8ldfish.example config stays aligned with generated template" {
   run_config_helper 'diff -u "$ORCHESTRATOR_REPO/.g8ldfish.example/config.env" <(_config_template)'
   [ "$status" -eq 0 ]
-}
-
-@test "_ensure_config removes obsolete VERIFY_TIMEOUT from project config" {
-  cat > "$CONFIG_FILE" <<'EOF'
-ADAPTER=
-BASE_BRANCH=main
-VERIFY_TIMEOUT=8
-EOF
-
-  run_config_helper 'cat "$(_config_file)"'
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
-  [[ "$output" != *"VERIFY_TIMEOUT=8"* ]]
 }
 
 @test "_load_config exposes canonical timeout settings" {
@@ -612,13 +488,14 @@ WORKER_WRAPUP_TIMEOUT=7
 WORKER_TIMEOUT_FAIL_BUFFER=11
 VERIFY_CMD_TIMEOUT=8
 ADAPTER_TIMEOUT=9
+CHECK_TIMEOUT=12
 SYNTHESIS_TIMEOUT=10
 VERBOSE_OUTPUT=true
 EOF
 
   run_config_helper '
     _load_config
-    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
+    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\ncheck=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$CHECK_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"wrap=7"* ]]
@@ -627,6 +504,7 @@ EOF
   [[ "$output" == *"timezone=MEXICO"* ]]
   [[ "$output" == *"verify_cmd=8"* ]]
   [[ "$output" == *"adapter=9"* ]]
+  [[ "$output" == *"check=12"* ]]
   [[ "$output" == *"synthesis=10"* ]]
   [[ "$output" == *"verbose=true"* ]]
 }
@@ -665,7 +543,7 @@ EOF
   [[ "$output" == *"ADAPTER must be a ticket-manager adapter name"* ]]
 }
 
-@test "adapter runtime config parses only documented inert env keys" {
+@test "adapter runtime config rejects undocumented keys without executing them" {
   mkdir -p "$CONFIG_ROOT/internal/adapters/ticket_managers"
   cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env" <<'EOF'
 # Stub adapter runtime config
@@ -682,40 +560,30 @@ EOF
     printf "token=%s\nundocumented=%s\nattack=%s\npwned=%s\n" "${STUB_TOKEN:-}" "${STUB_UNDOCUMENTED:-}" "${STUB_ATTACK:-}" "$(test -e adapter-pwned && printf yes || printf no)"
   '
 
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"token=abc123"* ]]
-  [[ "$output" == *"undocumented="* ]]
-  [[ "$output" == *"attack="* ]]
-  [[ "$output" == *"pwned=no"* ]]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unsupported config key STUB_UNDOCUMENTED"* ]]
+  [ ! -e "$PROJECT_ROOT/adapter-pwned" ]
 }
 
-@test "adapter runtime config still reads legacy override paths" {
-  mkdir -p "$CONFIG_ROOT/adapters/ticket_managers"
-  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env" <<'EOF'
-STUB_TOKEN=""
-EOF
-  cat > "$CONFIG_ROOT/adapters/ticket_managers/stub.env" <<'EOF'
-STUB_TOKEN="legacy-token"
+@test "_load_config rejects unsupported project config keys" {
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+CODING_AGENT_DEFAULT=stub
+GIT_REMOTE=upstream
 EOF
 
-  run_config_helper '
-    _load_config
-    printf "token=%s\nruntime=%s\n" "${STUB_TOKEN:-}" "$SELECTED_ADAPTER_RUNTIME_CONFIG_FILE"
-  '
+  run_config_helper '_load_config'
 
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"token=legacy-token"* ]]
-  [[ "$output" == *"/.g8ldfish/internal/adapters/ticket_managers/stub.env"* ]]
-  [ -f "$CONFIG_ROOT/internal/adapters/ticket_managers/stub.env" ]
-  [ ! -e "$CONFIG_ROOT/adapters/ticket_managers/stub.env" ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unsupported config key GIT_REMOTE"* ]]
 }
 
 @test "adapter runtime config rejects unsafe syntax in documented keys" {
-  mkdir -p "$CONFIG_ROOT/adapters/ticket_managers"
+  mkdir -p "$CONFIG_ROOT/internal/adapters/ticket_managers"
   cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env" <<'EOF'
 STUB_TOKEN=""
 EOF
-  cat > "$CONFIG_ROOT/adapters/ticket_managers/stub.env" <<'EOF'
+  cat > "$CONFIG_ROOT/internal/adapters/ticket_managers/stub.env" <<'EOF'
 STUB_TOKEN=$(printf pwned > adapter-pwned)
 EOF
 

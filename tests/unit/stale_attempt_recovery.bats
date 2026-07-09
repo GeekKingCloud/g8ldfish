@@ -96,7 +96,7 @@ write_already_integrated_success_result() {
       worktree: "",
       commit_sha: $worker_commit,
       integrated_commit_sha: $integrated_commit,
-      integration_branch: "g8ldfish",
+      integration_branch: "g8ldfish_001",
       phase: "completed",
       attempt: 1,
       summary: "Worker passed.",

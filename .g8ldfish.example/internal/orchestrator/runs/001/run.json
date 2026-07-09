@@ -1,7 +1,7 @@
 {
   "run_id": "001",
   "run_dir": ".g8ldfish/internal/orchestrator/runs/001",
-  "integration_branch": "g8ldfish",
+  "integration_branch": "g8ldfish_001",
   "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
   "recovery": {
     "round": 0,

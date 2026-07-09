@@ -42,8 +42,7 @@ _state_init() {
     --arg integration_branch "${INTEGRATION_BRANCH:-}" \
     --arg integration_dir "${INTEGRATION_DIR:-}" \
     --arg scratchpad_dir "$(_run_scratchpad_dir)" \
-    --arg quality_profile "${QUALITY_PROFILE:-balanced}" \
-    --arg independent_verify_enabled "${ENABLE_INDEPENDENT_VERIFY:-0}" \
+    --arg verification_level "${VERIFICATION_LEVEL:-medium}" \
     '{
       run_id: $run_id,
       run_dir: $run_dir,
@@ -52,8 +51,7 @@ _state_init() {
       scratchpad_dir: $scratchpad_dir,
       config: {
         synthesis_step: true,
-        quality_profile: $quality_profile,
-        enable_independent_verify: ($independent_verify_enabled == "1"),
+        verification_level: $verification_level,
         scratchpad: true
       },
       run_verification: {},
@@ -324,7 +322,7 @@ _state_sync_result_metadata() {
         | .pending_proof = ($result.pending_proof // false)
         | .completion_report_file = ($result.completion_report_file // null)
         | .verification_contract = ($result.verification_contract // null)
-        | .quality_profile = ($result.quality_profile // null)
+        | .verification_level = ($result.verification_level // null)
         | .quality_review = ($result.quality_review // null)
         | .updated_at = $timestamp
       )

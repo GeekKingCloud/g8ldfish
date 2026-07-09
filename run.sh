@@ -9,7 +9,7 @@
 # Options:
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
-#   --quality <profile> Quality gate profile: fast, balanced, or strict
+#   --verify <level>   Verification level: low, medium, or heavy
 #   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
 # Options (Output):
 #   --json|-j           Emit machine-readable output
@@ -27,7 +27,7 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 run_requested=''
 tickets_csv=''
 max_parallel=''
-quality_profile_override=''
+verification_level_override=''
 dangerous_mode='false'
 internal_retry_launch='false'
 internal_resume='false'
@@ -69,9 +69,9 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --only)
       _error 'Unknown option for run: --only. Use --tickets instead.' ;;
-    --quality)
-      [[ $# -lt 2 ]] && _error '--quality requires a profile: fast, balanced, or strict.'
-      quality_profile_override="$2"
+    --verify)
+      [[ $# -lt 2 ]] && _error '--verify requires a level: low, medium, or heavy.'
+      verification_level_override="$2"
       shift 2 ;;
     --dangerous)
       dangerous_mode='true'
@@ -117,13 +117,14 @@ stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
-_acquire_project_command_lock run
 _load_config
-if [[ -n "$quality_profile_override" ]]; then
-  QUALITY_PROFILE="$(_validate_quality_profile "$quality_profile_override" '--quality')"
-  export QUALITY_PROFILE
+if [[ -n "$verification_level_override" ]]; then
+  VERIFICATION_LEVEL="$(_validate_verification_level "$verification_level_override" '--verify')"
+  export VERIFICATION_LEVEL
 fi
 _require_git_repo
+_acquire_project_command_lock run
+_run_context_preflight
 
 # Startup repair runs before scheduling so stale records can become real result
 # files instead of stranding tickets in "running" forever.
@@ -162,14 +163,14 @@ if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' ]]; then
   fi
 fi
 _create_run "$run_requested" "$initial_tickets_json"
-max_parallel="${max_parallel:-1}"
+max_parallel="${max_parallel:-${MAX_PARALLEL:-1}}"
 if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
 if [[ -n "$tickets_csv" ]]; then
-  _run_logf 'Starting orchestration (parallel=%s, quality=%s, ticket_scope=%s).' "$max_parallel" "$QUALITY_PROFILE" "$tickets_csv"
+  _run_logf 'Starting orchestration (parallel=%s, verification=%s, ticket_scope=%s).' "$max_parallel" "$VERIFICATION_LEVEL" "$tickets_csv"
 else
-  _run_logf 'Starting orchestration (parallel=%s, quality=%s).' "$max_parallel" "$QUALITY_PROFILE"
+  _run_logf 'Starting orchestration (parallel=%s, verification=%s).' "$max_parallel" "$VERIFICATION_LEVEL"
 fi
 _run_orchestration "$tickets_csv" "$max_parallel"
 if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then

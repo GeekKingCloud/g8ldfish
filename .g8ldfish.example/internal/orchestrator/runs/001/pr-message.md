@@ -7,7 +7,7 @@ This example run adds a tiny notes contract and a deterministic smoke test to th
 ## Run Snapshot
 
 - Run: 001
-- Integration branch: g8ldfish
+- Integration branch: g8ldfish_001
 - Goal status: accomplished
 - Ready for PR: true
 - Processed tickets: 1, 2

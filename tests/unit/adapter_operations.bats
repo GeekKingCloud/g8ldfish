@@ -319,30 +319,14 @@ SCRIPT
 }
 
 @test "_adapter_operation_load_all_tickets caches repeated reads within one command" {
-  write_worker <<'SCRIPT'
-#!/usr/bin/env bash
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
-  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
-  if [[ "$operation" == "list_tickets" ]]; then
-    count_file="$ORCHESTRATOR_PROJECT_ROOT/list-count.txt"
-    count=0
-    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$count_file"
-    cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
-{"ok":true,"tickets":[]}
+  write_backlog <<'JSON'
+{"tickets":[]}
 JSON
-    exit 0
-  fi
-fi
-exit 1
-SCRIPT
 
   run env \
     ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
     PROJECT_ROOT="$PROJECT_ROOT" \
     ORCHESTRATOR_QUIET=true \
-    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
     "$(test_bash)" -c '
       set -euo pipefail
       source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
@@ -351,45 +335,23 @@ SCRIPT
       _load_config
       _adapter_operation_load_all_tickets >/dev/null
       _adapter_operation_load_all_tickets >/dev/null
-      cat "$PROJECT_ROOT/list-count.txt"
+      jq -s "[.[] | select(.operation == \"list_tickets\")] | length" "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
     '
   [ "$status" -eq 0 ]
   [ "$output" = "1" ]
 }
 
-@test "adapter mutations invalidate the all-ticket cache" {
-  write_worker <<'SCRIPT'
-#!/usr/bin/env bash
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
-  operation="$(jq -r '.operation' "$ORCHESTRATOR_ADAPTER_REQUEST_FILE")"
-  case "$operation" in
-    list_tickets)
-      count_file="$ORCHESTRATOR_PROJECT_ROOT/list-count.txt"
-      count=0
-      [[ -f "$count_file" ]] && count="$(cat "$count_file")"
-      count=$((count + 1))
-      printf '%s\n' "$count" > "$count_file"
-      cat > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE" <<'JSON'
-{"ok":true,"tickets":[{"id":"1","title":"one","description":"one","status":"Backlog","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[]}]}
+@test "adapter status mutations update the all-ticket cache without refetching" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":"1","title":"one","description":"one","status":"Backlog","type":"Task","priority":"P1","size":"S","disciplines":[],"accountable":[],"dependencies":[],"comments":[]}
+]}
 JSON
-      ;;
-    set_ticket_status)
-      printf '{"ok":true,"summary":"moved"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
-      ;;
-    *)
-      printf '{"ok":false,"error":"unexpected operation"}\n' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
-      ;;
-  esac
-  exit 0
-fi
-exit 1
-SCRIPT
 
   run env \
     ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
     PROJECT_ROOT="$PROJECT_ROOT" \
     ORCHESTRATOR_QUIET=true \
-    ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 \
     "$(test_bash)" -c '
       set -euo pipefail
       source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
@@ -398,11 +360,12 @@ SCRIPT
       _load_config
       _adapter_operation_load_all_tickets >/dev/null
       _adapter_operation_set_ticket_status "1" "Ready"
-      _adapter_operation_load_all_tickets >/dev/null
-      cat "$PROJECT_ROOT/list-count.txt"
+      _adapter_operation_load_all_tickets | jq -r ".[0].status"
+      jq -s "[.[] | select(.operation == \"list_tickets\")] | length" "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
     '
   [ "$status" -eq 0 ]
-  [ "$output" = "2" ]
+  [ "$(printf "%s\n" "$output" | sed -n '1p')" = "Ready" ]
+  [ "$(printf "%s\n" "$output" | sed -n '2p')" = "1" ]
 }
 
 @test "list_tickets rejects nested ticket arrays instead of repairing adapter output" {

@@ -17,8 +17,26 @@ _base_ref() {
 }
 
 _integration_branch_name() {
-  : "${1:-}"
-  printf '%s' "${G8LDFISH_BRANCH:-g8ldfish}"
+  local run_id="${1:-}"
+  local branch_prefix="${G8LDFISH_BRANCH:-g8ldfish}"
+
+  if [[ -z "$run_id" ]]; then
+    printf '%s' "$branch_prefix"
+    return 0
+  fi
+
+  printf '%s_%s' "$branch_prefix" "$run_id"
+}
+
+_branch_is_g8ldfish_integration_branch() {
+  local branch="$1"
+  local branch_prefix="${G8LDFISH_BRANCH:-g8ldfish}"
+  local run_suffix
+
+  [[ -n "$branch" ]] || return 1
+  [[ "$branch" == "${branch_prefix}_"* ]] || return 1
+  run_suffix="${branch#"${branch_prefix}_"}"
+  [[ "$run_suffix" =~ ^[0-9]+$ ]]
 }
 
 _branch_exists() {
@@ -254,6 +272,7 @@ _delete_branch_if_allowed() {
   [[ -n "$branch" ]] || return 0
   [[ "$branch" == "$BASE_BRANCH" ]] && return 0
   [[ "$branch" == "${G8LDFISH_BRANCH:-g8ldfish}" ]] && return 0
+  _branch_is_g8ldfish_integration_branch "$branch" && return 0
   [[ "$branch" == 'main' ]] && return 0
   current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
   [[ -n "$current_branch" && "$branch" == "$current_branch" ]] && return 0
@@ -476,7 +495,7 @@ _relativize_linked_worktree_metadata() {
 
 _prepare_integration_worktree() {
   local run_id="$1"
-  local branch dir base_ref existing_dir
+  local branch dir base_ref existing_dir current_branch output
   branch="$(_integration_branch_name "$run_id")"
   dir="$(_orchestrator_worktrees_root)/$run_id/integration"
   mkdir -p "$(dirname "$dir")"
@@ -496,11 +515,19 @@ _prepare_integration_worktree() {
   if [[ -d "$dir" && ! -e "$dir/.git" ]]; then
     _delete_worktree_directory "$dir"
   fi
+  current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
+  if [[ "$current_branch" == "$branch" ]]; then
+    _error "Integration branch '$branch' is checked out in the main project worktree. Switch to '$BASE_BRANCH' or another non-integration branch before running g8ldfish."
+  fi
   if _branch_exists "$branch"; then
-    git -C "$PROJECT_ROOT" worktree add "$dir" "$branch" > /dev/null 2>&1
+    if ! output="$(git -C "$PROJECT_ROOT" worktree add "$dir" "$branch" 2>&1)"; then
+      _error "Could not prepare integration worktree for run $run_id on branch '$branch': $output"
+    fi
   else
     base_ref="$(_base_ref)"
-    git -C "$PROJECT_ROOT" worktree add -b "$branch" "$dir" "$base_ref" > /dev/null 2>&1
+    if ! output="$(git -C "$PROJECT_ROOT" worktree add -b "$branch" "$dir" "$base_ref" 2>&1)"; then
+      _error "Could not prepare integration worktree for run $run_id from base '$base_ref' on branch '$branch': $output"
+    fi
   fi
   _relativize_linked_worktree_metadata "$dir"
   printf '%s\n%s\n' "$branch" "$dir"
@@ -567,6 +594,7 @@ _prepare_verifier_worktree() {
 # ── Commit And Integration ────────────────────────────────────────────────────
 _commit_worker_changes() {
   local worktree="$1" ticket_id="$2" title="$3" allow_empty="${4:-false}"
+  local add_output
   if [[ -z "$(git -C "$worktree" status --short)" ]]; then
     if [[ "$allow_empty" == 'true' ]]; then
       git -C "$worktree" commit --allow-empty -m "worker: #${ticket_id} ${title}" > /dev/null 2>&1
@@ -574,7 +602,11 @@ _commit_worker_changes() {
     fi
     return 2
   fi
-  git -C "$worktree" add -A
+  if ! add_output="$(git -C "$worktree" add -A 2>&1)"; then
+    [[ -n "$add_output" ]] && printf '%s\n' "$add_output" >&2
+    return 1
+  fi
+  [[ -n "$add_output" ]] && _run_verbose_log "$add_output"
   git -C "$worktree" commit -m "worker: #${ticket_id} ${title}" > /dev/null 2>&1
 }
 

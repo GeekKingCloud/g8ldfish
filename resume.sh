@@ -9,7 +9,7 @@
 # Options:
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
-#   --quality <profile> Quality gate profile: fast, balanced, or strict
+#   --verify <level>   Verification level: low, medium, or heavy
 #   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
 # Options (Output):
 #   --json|-j           Emit machine-readable output
@@ -30,7 +30,7 @@ run_args=(--g8ldfish-internal-resume)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --parallel|--tickets|--quality)
+    --parallel|--tickets|--verify)
       [[ $# -lt 2 ]] && _error "$1 requires a value."
       run_args+=("$1" "$2")
       shift 2 ;;

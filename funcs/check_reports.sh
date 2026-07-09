@@ -206,7 +206,7 @@ _check_pre_summary_report_json() {
       status: "pre_summary_failure",
       goal_status: null,
       ready_for_pr: false,
-      quality_profile: null,
+      verification_level: null,
       processed: [],
       failed: [],
       blocked: [],
@@ -250,7 +250,7 @@ _check_report_json() {
       status: ($summary.status // "unknown"),
       goal_status: ($summary.goal_status // null),
       ready_for_pr: ($summary.ready_for_pr // false),
-      quality_profile: ($summary.quality_profile // null),
+      verification_level: ($summary.verification_level // null),
       processed: ($summary.processed // []),
       failed: ($summary.failed // []),
       blocked: ($summary.blocked // []),
@@ -365,7 +365,7 @@ _check_ticket_report_json() {
       recommended_next_step:$recommended_next_step,
       log_file:$log_file,
       completion_report_file:$completion_report_file,
-      quality_profile: ($result.quality_profile // $state.quality_profile // null),
+      verification_level: ($result.verification_level // $state.verification_level // null),
       quality_review: ($result.quality_review // $state.quality_review // null),
       evidence: ($result.evidence // {})
     }')"
@@ -408,7 +408,7 @@ _check_ticket_report_json() {
       status: ($issue.status // "unknown"),
       goal_status: null,
       ready_for_pr: false,
-      quality_profile: ($summary.quality_profile // null),
+      verification_level: ($summary.verification_level // null),
       processed: [],
       failed: (if $issue.category == "failed" then [$ticket_id] else [] end),
       blocked: (if $issue.category == "blocked" then [$ticket_id] else [] end),
@@ -526,7 +526,7 @@ _check_run_agent_prompt() {
   local phase="$6"
   local primary_report_file="$7"
   local label="$8"
-  local timeout_seconds="${CHECK_TIMEOUT:-${ADAPTER_TIMEOUT:-300}}"
+  local timeout_seconds="${CHECK_TIMEOUT:-300}"
 
   mkdir -p "$report_dir" "$(dirname "$log_file")"
   [[ -n "${SELECTED_CODING_AGENT:-}" || -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT or ORCHESTRATOR_CODING_AGENT_DEFAULT in .g8ldfish/config.env to run check reports.'
