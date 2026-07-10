@@ -236,10 +236,10 @@ jobs:
             os: ubuntu-latest
             manager: Bun
           - label: macOS
-            os: macos-latest
+            os: macos-26
             manager: npm
           - label: macOS
-            os: macos-latest
+            os: macos-26
             manager: Bun
           - label: Windows
             os: windows-latest
@@ -389,7 +389,7 @@ jobs:
           - label: Linux
             os: ubuntu-latest
           - label: macOS
-            os: macos-latest
+            os: macos-26
           - label: Windows
             os: windows-latest
     steps:
