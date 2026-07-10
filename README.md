@@ -203,12 +203,15 @@ Start a fresh orchestrator run against ready tickets.
 g8ldfish run
 g8ldfish run --parallel 4
 g8ldfish run --tickets 12,14
+g8ldfish run --restart 011 --dangerous
+g8ldfish run --restart 011 --tickets 18,19 --dangerous
 g8ldfish run --verify heavy
 g8ldfish run --dangerous
 ```
 
 | Flag           | Aliases  | Values                        | Description                                                        |
 |----------------|----------|-------------------------------|--------------------------------------------------------------------|
+| `--restart`    |          | run id or `latest`            | Restore a source cohort and rerun it from its captured base         |
 | `--parallel`   |          | `1`-`5`                       | Maximum concurrent workers for this run; overrides `MAX_PARALLEL`   |
 | `--tickets`    |          | comma-separated ticket ids    | Run only selected ticket ids after dependency validation           |
 | `--verify`    |          | `low`, `medium`, `heavy`      | Override the verification level for this run                         |
@@ -236,6 +239,14 @@ Workers must write a structured completion report to `ORCHESTRATOR_COMPLETION_RE
 
 `g8ldfish run` always creates the next fresh run id. Use `g8ldfish resume [latest|RUN_ID]` to continue an existing run; run ids are not accepted as positional `run` arguments. `MAX_PARALLEL` in `.g8ldfish/config.env` sets the default concurrency, and `--parallel` overrides it for one command. Parallel values accept `1` through `5`; when greater than `1`, g8ldfish asks the coding agent to assign conflict lanes so independent tickets can share a batch while likely-overlapping work is serialized.
 
+Use `g8ldfish run --restart RUN_ID --dangerous` when the complete source attempt should be discarded. Restart restores every ticket in that run's authoritative cohort to its captured status and Goldfish-owned failure/approval state, creates the next run from the source run's captured base commit, and leaves ticket content, size, priority, dependencies, and comments untouched. When `--tickets` is also present, the full source cohort is still restored but only the selected tickets enter the new run cohort. Selected dependencies are validated against the projected restored queue before any mutation, so a selected ticket whose reset dependency is not also selected fails safely.
+
+Restart is deliberately fail-closed. It requires the non-empty immutable cohort and base metadata written when the source run started, rejects newer overlapping run evidence and malformed newer cohort snapshots, verifies adapter state after restoration and rollback, and records transaction evidence in the new run's `restart.json` if a mutation fails. Runs without an authoritative source snapshot cannot be restarted destructively; use an explicit operator reset rather than treating inferred history as exact.
+
+`restart.json` is also the write-ahead recovery record. Goldfish persists the in-flight ticket, every applied restoration, and staged source-process quarantine before continuing; `INT`/`TERM` attempts immediate rollback, and the next `run`, `retry`, or approved `clean` repairs any interrupted restart before starting new work. A rollback that cannot be verified remains `partial_failure` and blocks execution. After manual review, `g8ldfish clean --dangerous` marks that transaction abandoned before archiving its evidence so later runs are not permanently gated.
+
+The selected execution scope is written to `run.json` before restart becomes terminal. If execution is interrupted before `ticket-cohort.json` exists, `g8ldfish resume RUN_ID` restores that exact selection instead of expanding to every Ready ticket.
+
 g8ldfish creates a durable integration branch for each run. `G8LDFISH_BRANCH` is the branch prefix and defaults to `g8ldfish`, so run `001` rolls up to `g8ldfish_001` and run `002` rolls up to `g8ldfish_002`. A normal fresh run starts from `BASE_BRANCH` or `BASE_REMOTE/BASE_BRANCH`; a retry starts from the selected source run's exact integration commit so already-completed ticket work carries into the new run. Each run records the Ready tickets it accepted in `ticket-cohort.json`. Retry uses that source cohort as its queue boundary, so tickets added before a later planning/execution cycle are not reset or scheduled accidentally. If the source run failed before creating an integration branch and has no integrated work, retry uses the resolved base commit instead. Worker branches and worktrees are temporary; each successfully integrated ticket still lands as its own `worker: #<id> <title>` commit on that run's integration branch.
 
 A completed run removes its disposable `runs/<id>/tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written. A failed, blocked, or incomplete run keeps those artifacts so `check` can diagnose them and `retry` can preserve the failed run while launching new work. Starting a fresh `g8ldfish run` without a run id means starting over; before creating the next run, g8ldfish removes scratch from previous runs while keeping small evidence such as summaries, logs, results, notes, prompts, and check reports.
@@ -249,6 +260,8 @@ Before scheduling the next batch, `g8ldfish run` asks the selected adapter to re
 | Goal                             | Command                          |
 |----------------------------------|----------------------------------|
 | Start the normal execution path  | `g8ldfish run`                   |
+| Discard and rerun a complete source cohort | `g8ldfish run --restart 011 --dangerous` |
+| Restore a cohort but execute a subset | `g8ldfish run --restart 011 --tickets 18,19 --dangerous` |
 | Run one or more known tickets    | `g8ldfish run --tickets 12,14`   |
 | Increase worker concurrency      | `g8ldfish run --parallel 4`      |
 | Require heavier verification     | `g8ldfish run --verify heavy`   |
@@ -529,17 +542,19 @@ The normal operator path is intentionally small: initialize/configure the projec
 | Add or refresh current-state context  | `g8ldfish scan [--from PATH_OR_HINT]` | Repository, source hints, or explicit source files/folders     | `.g8ldfish/project-context/analysis.md` and scan review artifacts             |
 | Add or refresh target-state spec      | `g8ldfish spec --from PATH_OR_HINT`   | Product, design, architecture, proof hints, or source files    | `.g8ldfish/spec/spec.md` and preserved references                             |
 | Happy path execution                  | `g8ldfish run`                        | Ready tickets from the selected adapter                       | Integrated worker commits, run state, progress logs, and `summary.json`       |
+| Restart a complete source attempt     | `g8ldfish run --restart RUN --dangerous` | Authoritative source cohort and captured base commit        | Fully restored source cohort plus a new run from the original base            |
 | Resume an existing run                | `g8ldfish resume [RUN]`               | Existing run artifacts                                        | The selected run id continues from recorded state                             |
 | Understand a problem                  | `g8ldfish check [RUN] [--ticket ID]`  | Existing run artifacts                                        | Human-readable report, issue details, evidence paths, and next-step commands  |
 | Stop live work                        | `g8ldfish cancel`                     | Current project                                               | Stops registered live g8ldfish processes without changing ticket queues       |
 | Try failed work again                 | `g8ldfish retry [RUN]`                | Failed, blocked, in-progress, or approval-pending run state   | Preserved failed-run evidence and a fresh run based on its integrated commit  |
 | Reset abandoned state                 | `g8ldfish clean --dangerous`          | Explicit danger acknowledgement                               | Archived non-temp run evidence plus removed temporary run/worktree scratch    |
 
-Use `run` when you want a new attempt from `BASE_BRANCH` and the current Ready queue. Use `resume` when you want the same run id to continue from its existing run state. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when a new run should retain the selected run's integrated successes while retrying unfinished work. Use `clean` when you want to abandon old scratch and leave the project ready for a later fresh run.
+Use `run` when you want a new attempt from `BASE_BRANCH` and the current Ready queue. Add `--restart RUN` when the selected run's complete cohort and implementation should return to their captured starting state. Use `resume` when you want the same run id to continue from its existing run state. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when a new run should retain the selected run's integrated successes while retrying unfinished work. Use `clean` when you want to abandon old scratch and leave the project ready for a later fresh run.
 
 | Intent                                            | Command                               | Scratch behavior                                                                                           | Ticket/queue behavior                                                                                   | Starts workers  |
 |---------------------------------------------------|---------------------------------------|------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------|-----------------|
 | Start current Ready work from scratch             | `g8ldfish run`                        | Removes previous run tmp/worktree scratch before creating the next fresh run id                            | Uses current Ready tickets                                                                              | Yes             |
+| Discard and restart an authoritative source run   | `g8ldfish run --restart RUN --dangerous` | Starts the next run from the source's captured base and records restoration evidence                    | Restores the full source cohort; `--tickets` independently limits new execution                          | Yes             |
 | Continue the same run id                          | `g8ldfish resume [RUN]`               | Keeps selected run scratch/worktrees and continues from recorded state                                     | Uses the selected run state and current adapter queue                                                   | Yes             |
 | Inspect a failed or incomplete run                | `g8ldfish check [RUN]`                | Preserves run tmp/worktree scratch for diagnosis                                                           | Does not mutate tickets                                                                                 | No              |
 | Retry failed work with preserved diagnosis state  | `g8ldfish retry [RUN]`                | Preserves source scratch and starts a fresh run id from the source integration commit                      | Moves retryable failed, blocked, in-progress, approval-held, and default Backlog tickets back to Ready  | Yes             |

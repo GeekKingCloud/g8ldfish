@@ -7,6 +7,7 @@
 # Aliases: swim, execute
 #
 # Options:
+#   --restart <run>    Restore the complete source cohort and rerun it from its original base
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
 #   --verify <level>   Verification level: low, medium, or heavy
@@ -25,6 +26,7 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested=''
+restart_requested=''
 tickets_csv=''
 max_parallel=''
 verification_level_override=''
@@ -39,6 +41,8 @@ check_next_steps_json='[]'
 stale_recovered_attempts_json='[]'
 abandoned_scratch_json='[]'
 abandoned_scratch_count=0
+resume_run_id=''
+resume_run_file=''
 
 normalize_run_selector() {
   local selector="$1"
@@ -57,6 +61,10 @@ normalize_run_selector() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --restart)
+      [[ $# -lt 2 || "$2" == --* ]] && _error '--restart requires a run id or latest.'
+      restart_requested="$2"
+      shift 2 ;;
     --parallel)
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"
@@ -110,11 +118,22 @@ done
 G8LDFISH_INTERNAL_RETRY_LAUNCH="$internal_retry_launch"
 export G8LDFISH_INTERNAL_RETRY_LAUNCH
 unset INTEGRATION_BRANCH_OVERRIDE INTEGRATION_BASE_COMMIT
+unset G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID G8LDFISH_INTERNAL_RESTART_BASE_REF
+unset G8LDFISH_INTERNAL_RESTART_BASE_COMMIT G8LDFISH_INTERNAL_RESTART_RESTORED_IDS_JSON
+unset G8LDFISH_INTERNAL_RESTART_SELECTED_IDS_JSON G8LDFISH_INTERNAL_RESTART_PLAN_FILE
+
+if [[ -n "$restart_requested" && ( "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ) ]]; then
+  _error '--restart cannot be combined with internal retry or resume execution.'
+fi
 
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
-stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
+if [[ -n "$restart_requested" ]]; then
+  stale_process_records_json='[]'
+else
+  stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
+fi
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
@@ -124,7 +143,24 @@ if [[ -n "$verification_level_override" ]]; then
   export VERIFICATION_LEVEL
 fi
 _require_git_repo
+if [[ -n "$restart_requested" ]]; then
+  G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS='true'
+  export G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS
+fi
 _acquire_project_command_lock run
+_restart_recover_incomplete_transactions
+
+if [[ -z "$restart_requested" ]]; then
+  RUN_BASE_REF="$(_base_ref)"
+  RUN_BASE_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse --verify "$RUN_BASE_REF^{commit}")" \
+    || _error "Could not resolve run base commit '$RUN_BASE_REF'."
+fi
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  RUN_BASE_REF="${G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH:-${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}}"
+  RUN_BASE_COMMIT="${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}"
+  INTEGRATION_BASE_COMMIT="$RUN_BASE_COMMIT"
+fi
+export RUN_BASE_REF RUN_BASE_COMMIT INTEGRATION_BASE_COMMIT
 
 if [[ "$internal_retry_launch" == 'true' ]]; then
   [[ "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}" =~ ^[0-9]+$ ]] \
@@ -143,6 +179,19 @@ elif [[ -n "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}${G8LDFISH_INTERNAL_RETRY_
   _error "Retry lineage was provided without an internal retry launch. Start retries with 'g8ldfish retry'."
 fi
 
+if [[ -n "$restart_requested" && "$dangerous_mode" != 'true' ]]; then
+  if _clean_prompt_allowed; then
+    _clean_prompt_yes_no "Restore the complete ticket cohort from run $restart_requested and discard that run's implementation?" 'n' \
+      || _error 'Restart cancelled.'
+  else
+    _error 'run --restart requires --dangerous in non-interactive mode.'
+  fi
+fi
+
+if [[ -n "$restart_requested" ]]; then
+  _run_restart_static_preflight "$restart_requested" "$tickets_csv" || exit $?
+fi
+
 # Startup repair runs before scheduling so stale records can become real result
 # files instead of stranding tickets in "running" forever.
 
@@ -152,9 +201,23 @@ elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestr
   _error "Run id not found: $run_requested"
 fi
 
+if [[ "$internal_resume" == 'true' && -z "$tickets_csv" ]]; then
+  resume_run_id="$run_requested"
+  [[ "$resume_run_id" == 'latest' ]] && resume_run_id="$(_latest_run_id)"
+  resume_run_file="$(_orchestrator_runs_root)/$resume_run_id/run.json"
+  if [[ -f "$resume_run_file" ]] && jq -e '(.restart.selected_ticket_ids // []) | length > 0' "$resume_run_file" > /dev/null 2>&1; then
+    tickets_csv="$(jq -r '.restart.selected_ticket_ids | map(tostring) | join(",")' "$resume_run_file")"
+    _run_verbose_logf 'Resume restored restart execution scope from run %s: %s.' "$resume_run_id" "$tickets_csv"
+  fi
+fi
+
 _run_context_preflight
 
-stale_recovered_attempts_json="$(_stale_attempt_recover_records_json "$stale_process_records_json")"
+if [[ -n "$restart_requested" ]]; then
+  stale_recovered_attempts_json='[]'
+else
+  stale_recovered_attempts_json="$(_stale_attempt_recover_records_json "$stale_process_records_json")"
+fi
 if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')" -gt 0 ]]; then
   _run_logf 'Recovered %s stale completed worker attempt(s) before starting run.' "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
 fi
@@ -172,17 +235,26 @@ if ! initial_tickets_json="$(_adapter_operation_load_all_tickets)"; then
 fi
 RUN_REQUESTED="$run_requested"
 export RUN_REQUESTED
-_validate_selected_ticket_dependencies "$initial_tickets_json" "$tickets_csv"
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
-if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' ]]; then
+if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' && -z "$restart_requested" ]]; then
   abandoned_scratch_json="$(_clean_abandon_run_scratch_json "$(_clean_all_run_ids_json)")"
   abandoned_scratch_count="$(printf '%s\n' "$abandoned_scratch_json" | jq 'length')"
   if [[ "$abandoned_scratch_count" -gt 0 ]]; then
     _run_logf 'Fresh run removed scratch from %s previous run(s).' "$abandoned_scratch_count"
   fi
 fi
-_create_run "$run_requested" "$initial_tickets_json"
-if [[ "$internal_retry_launch" == 'true' ]]; then
+if [[ -n "$restart_requested" ]]; then
+  _run_restart_prepare "$restart_requested" "$tickets_csv" || exit $?
+  tickets_csv="$RESTART_EFFECTIVE_TICKETS_CSV"
+  _adapter_operation_clear_all_tickets_cache
+  initial_tickets_json="$(_adapter_operation_load_all_tickets)"
+else
+  _validate_selected_ticket_dependencies "$initial_tickets_json" "$tickets_csv"
+fi
+if [[ -z "${RUN_ID:-}" ]]; then
+  _create_run "$run_requested" "$initial_tickets_json"
+fi
+if [[ "$internal_retry_launch" == 'true' || -n "$restart_requested" ]]; then
   INTEGRATION_BRANCH="$(_integration_branch_name "$RUN_ID")"
   INTEGRATION_DIR="$(_orchestrator_worktrees_root)/$RUN_ID/integration"
   export INTEGRATION_BRANCH INTEGRATION_DIR

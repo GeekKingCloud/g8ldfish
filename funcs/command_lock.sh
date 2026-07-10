@@ -69,7 +69,9 @@ _live_registered_project_processes_json() {
         --slurpfile record "$record_file" \
         '$existing + [$record[0]]')"
     else
-      rm -f "$record_file" 2>/dev/null || true
+      if [[ "${G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS:-false}" != 'true' ]]; then
+        rm -f "$record_file" 2>/dev/null || true
+      fi
     fi
   done
 

@@ -131,6 +131,7 @@ if [[ -n "$verification_level_override" ]]; then
   export VERIFICATION_LEVEL
 fi
 _require_git_repo
+_restart_recover_incomplete_transactions
 
 if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
   _error 'No previous runs found.'

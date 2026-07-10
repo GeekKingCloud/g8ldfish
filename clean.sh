@@ -84,6 +84,8 @@ if [[ "$dangerous_mode" == 'true' ]]; then
   export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
 
+_restart_recover_incomplete_transactions destructive_clean
+
 # ── Clean runtime and ticket state ────────────────────────────────────────────
 run_ids_json="$(_clean_all_run_ids_json)"
 _run_logf 'Preparing clean across %s run(s).' "$(printf '%s\n' "$run_ids_json" | jq 'length')"

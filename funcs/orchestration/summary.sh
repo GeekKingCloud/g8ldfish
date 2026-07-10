@@ -88,21 +88,32 @@ _run_ticket_cohort_file_is_valid() {
     .schema_version == "1" and
     .run_id == $run_id and
     (.captured_at | type == "string" and length > 0) and
+    (.base | type == "object") and
+    (.base.ref | type == "string" and length > 0) and
+    (.base.commit | type == "string" and test("^[0-9a-fA-F]{40,64}$")) and
     (.ticket_ids | type == "array") and
     (.tickets | type == "array") and
     all(.ticket_ids[]?; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")) and
     (.ticket_ids | length) == (.ticket_ids | unique | length) and
     all(.tickets[]?;
-      type == "object" and
+      . as $ticket
+      | type == "object" and
       (.id | type == "string") and
       (.title | type == "string") and
-      (.status | type == "string")) and
+      (.status | type == "string" and length > 0) and
+      has("failure_count") and
+      (.failure_count | type == "number" and floor == . and . >= 0) and
+      has("approval_entry") and
+      (($ticket.approval_entry == null) or
+        (($ticket.approval_entry | type) == "object" and
+         ($ticket.approval_entry.id | tostring) == $ticket.id))) and
     [.tickets[].id] == .ticket_ids
   ' "$cohort_file" > /dev/null 2>&1
 }
 
 _write_run_ticket_cohort() {
-  local tickets_json="$1" ticket_ids_json="$2" cohort_file tmp_file
+  local tickets_json="$1" ticket_ids_json="$2" cohort_file tmp_file tickets_snapshot_json='[]'
+  local ticket_id ticket_json failure_count approval_entry approval_file
 
   cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
   if [[ -f "$cohort_file" ]]; then
@@ -110,24 +121,49 @@ _write_run_ticket_cohort() {
       || _error "Run $RUN_ID has an invalid ticket cohort artifact: $cohort_file"
     return 0
   fi
+  [[ -n "${RUN_BASE_REF:-}" ]] || _error "Run $RUN_ID is missing its immutable base ref before cohort capture."
+  [[ "${RUN_BASE_COMMIT:-}" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+    || _error "Run $RUN_ID is missing its immutable base commit before cohort capture."
+  approval_file="$(_approval_pending_file)"
+
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    ticket_json="$(printf '%s\n' "$tickets_json" | jq -c --arg id "$ticket_id" 'map(select((.id | tostring) == $id))[0] // empty')"
+    [[ -n "$ticket_json" ]] || _error "Run $RUN_ID could not snapshot selected ticket #$ticket_id."
+    failure_count="$(_adapter_operation_get_ticket_failures "$ticket_id")"
+    approval_entry='null'
+    if [[ -f "$approval_file" ]]; then
+      approval_entry="$(jq -c --arg id "$ticket_id" '[.tickets[]? | select((.id | tostring) == $id)][0] // null' "$approval_file")"
+    fi
+    tickets_snapshot_json="$(printf '%s\n' "$tickets_snapshot_json" | jq -c \
+      --argjson ticket "$ticket_json" \
+      --argjson failure_count "$failure_count" \
+      --argjson approval_entry "$approval_entry" \
+      '. + [{
+        id:($ticket.id | tostring),
+        title:($ticket.title // ""),
+        status:($ticket.status // ""),
+        failure_count:$failure_count,
+        approval_entry:$approval_entry
+      }]')"
+  done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
+
   tmp_file="${cohort_file}.tmp.$$"
   jq -n \
     --arg schema_version '1' \
     --arg run_id "$RUN_ID" \
     --arg captured_at "$(_timestamp)" \
+    --arg base_ref "$RUN_BASE_REF" \
+    --arg base_commit "$RUN_BASE_COMMIT" \
     --argjson ticket_ids "$ticket_ids_json" \
-    --argjson tickets "$tickets_json" \
+    --argjson tickets "$tickets_snapshot_json" \
     '{
       schema_version:$schema_version,
       run_id:$run_id,
       captured_at:$captured_at,
+      base:{ref:$base_ref,commit:$base_commit},
       ticket_ids:($ticket_ids | map(tostring)),
-      tickets:[
-        $ticket_ids[] as $ticket_id
-        | $tickets[]
-        | select((.id | tostring) == ($ticket_id | tostring))
-        | {id:(.id | tostring), title:(.title // ""), status:(.status // "")}
-      ]
+      tickets:$tickets
     }' > "$tmp_file"
   if ! _run_ticket_cohort_file_is_valid "$tmp_file" "$RUN_ID"; then
     rm -f "$tmp_file"
@@ -150,7 +186,10 @@ _load_existing_run_metadata() {
   local run_file="$RUN_DIR/run.json" integration_branch_established
 
   [[ -f "$run_file" ]] || return 0
-  INTEGRATION_BASE_COMMIT="$(_jq_text '.retry.source_commit // empty' "$run_file")"
+  RUN_BASE_REF="$(_jq_text '.base.ref // empty' "$run_file")"
+  RUN_BASE_COMMIT="$(_jq_text '.base.commit // .retry.source_commit // empty' "$run_file")"
+  INTEGRATION_BASE_COMMIT="$RUN_BASE_COMMIT"
+  export RUN_BASE_REF RUN_BASE_COMMIT
   export INTEGRATION_BASE_COMMIT
   integration_branch_established="$(_jq_text '
     if has("integration_branch_established") then .integration_branch_established
@@ -527,7 +566,11 @@ _summary_issue_details_json() {
 # ── Run Summary Writer ────────────────────────────────────────────────────────
 _write_run_summary() {
   local summary_status="$1" backlog_complete="$2" rolled_up_branch="$3" processed_json="$4" failed_json="$5" blocked_json="$6"
-  local approval_needed_json issues_json pending_proof_json
+  local approval_needed_json issues_json pending_proof_json restart_json='null'
+
+  if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
+    restart_json="$(jq -c '.restart // null' "$RUN_DIR/run.json")"
+  fi
 
   pending_proof_json="$(_summary_pending_proof_ids)"
   _run_final_goal_gate_if_needed "$backlog_complete" "$processed_json" "$failed_json" "$blocked_json" "$pending_proof_json"
@@ -566,6 +609,7 @@ _write_run_summary() {
     --argjson backlog_complete "$(if [[ "$backlog_complete" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
     --argjson spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON" \
     --argjson recovery "$RUN_RECOVERY_JSON" \
+    --argjson restart "$restart_json" \
     '{
       status:$status,
       run_id:$run_id,
@@ -587,7 +631,8 @@ _write_run_summary() {
       rolled_up_branch:(if $rolled_up_branch == "" then null else $rolled_up_branch end),
       pr_message_file:(if $pr_message_file == "" then null else $pr_message_file end),
       spec_reevaluation:$spec_reevaluation,
-      recovery:$recovery
+      recovery:$recovery,
+      restart:$restart
     }')
   printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
 }
@@ -639,10 +684,12 @@ _validate_selected_ticket_dependencies() {
 }
 
 _write_run_metadata() {
-  local existing_retry_json='null' existing_branch_established='false' integration_branch_established='false' retry_json
+  local existing_retry_json='null' existing_restart_json='null'
+  local existing_branch_established='false' integration_branch_established='false' retry_json restart_json
 
   if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
     existing_retry_json="$(jq -c '.retry // null' "$RUN_DIR/run.json")"
+    existing_restart_json="$(jq -c '.restart // null' "$RUN_DIR/run.json")"
     existing_branch_established="$(_jq_text '
       if has("integration_branch_established") then .integration_branch_established
       else ((.integration_branch // "") != "")
@@ -664,6 +711,24 @@ _write_run_metadata() {
   else
     retry_json="$existing_retry_json"
   fi
+  if [[ -n "${G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID:-}" ]]; then
+    restart_json="$(jq -nc \
+      --arg source_run_id "$G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID" \
+      --arg source_base_ref "${G8LDFISH_INTERNAL_RESTART_BASE_REF:-}" \
+      --arg source_base_commit "${G8LDFISH_INTERNAL_RESTART_BASE_COMMIT:-}" \
+      --arg plan_file "${G8LDFISH_INTERNAL_RESTART_PLAN_FILE:-}" \
+      --argjson restored_ticket_ids "${G8LDFISH_INTERNAL_RESTART_RESTORED_IDS_JSON:-[]}" \
+      --argjson selected_ticket_ids "${G8LDFISH_INTERNAL_RESTART_SELECTED_IDS_JSON:-[]}" \
+      '{
+        source_run_id:$source_run_id,
+        source_base:{ref:$source_base_ref,commit:$source_base_commit},
+        restored_ticket_ids:$restored_ticket_ids,
+        selected_ticket_ids:$selected_ticket_ids,
+        plan_file:$plan_file
+      }')"
+  else
+    restart_json="$existing_restart_json"
+  fi
   if [[ "$existing_branch_established" == 'true' ]] || { [[ -n "${INTEGRATION_BRANCH:-}" ]] && _branch_exists "$INTEGRATION_BRANCH"; }; then
     integration_branch_established='true'
   fi
@@ -675,7 +740,10 @@ _write_run_metadata() {
     --arg integration_branch "$INTEGRATION_BRANCH" \
     --arg integration_dir "$INTEGRATION_DIR" \
     --argjson integration_branch_established "$integration_branch_established" \
+    --arg base_ref "${RUN_BASE_REF:-}" \
+    --arg base_commit "${RUN_BASE_COMMIT:-}" \
     --argjson retry "$retry_json" \
+    --argjson restart "$restart_json" \
     --arg recovery_parent_run_id "${ORCHESTRATOR_RECOVERY_PARENT_RUN_ID:-}" \
     --argjson recovery_round "$(if [[ -n "${ORCHESTRATOR_RECOVERY_ROUND:-}" ]]; then printf '%s' "${ORCHESTRATOR_RECOVERY_ROUND}"; else printf '0'; fi)" \
     '{
@@ -685,7 +753,9 @@ _write_run_metadata() {
       integration_branch:$integration_branch,
       integration_dir:$integration_dir,
       integration_branch_established:$integration_branch_established,
+      base:{ref:$base_ref,commit:$base_commit},
       retry:$retry,
+      restart:$restart,
       recovery:{
         round:$recovery_round,
         parent_run_id:(if $recovery_parent_run_id == "" then null else $recovery_parent_run_id end)

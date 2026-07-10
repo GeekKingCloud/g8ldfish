@@ -177,6 +177,12 @@ jobs:
               tests/bats/bin/bats --print-output-on-failure
               --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run tickets|run only|run creates|resume latest|resume numeric|run positional|run numeric|run unknown|resume missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run routes coding-agent|run routes run-level|run routes independent|run fails fast when CODING_AGENT|run ignores coding-agent failure classifiers|run classifies coding-agent quota|run does not treat ordinary worker quota|run does not treat product JSON quota|run keeps successful ticket internals|run verbose output keeps successful ticket internals|parallel worker batches keep activity control)'
               tests/unit/run.bats
+          - group: run-restart
+            label: Run restart
+            timeout_minutes: 35
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              tests/unit/run_restart.bats
           - group: run-timeouts
             label: Run timeouts
             timeout_minutes: 20

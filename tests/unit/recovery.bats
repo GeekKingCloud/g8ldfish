@@ -30,7 +30,9 @@ run_recovery_helper() {
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
-      export RUN_ID RUN_DIR INTEGRATION_DIR
+      RUN_BASE_REF=main
+      RUN_BASE_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse main)"
+      export RUN_ID RUN_DIR INTEGRATION_DIR RUN_BASE_REF RUN_BASE_COMMIT
       eval "$COMMAND"
     '
 }
@@ -88,6 +90,8 @@ JSON
 
 @test "_write_run_ticket_cohort atomically installs a valid immutable artifact" {
   run_recovery_helper '
+    export RUN_BASE_REF=main
+    export RUN_BASE_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse main)"
     tickets="[{\"id\":\"1\",\"title\":\"one\",\"status\":\"Ready\"}]"
     _write_run_ticket_cohort "$tickets" "[\"1\"]"
     cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
@@ -99,6 +103,18 @@ JSON
   [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "440" ]
   [ "$(printf '%s\n' "$output" | jq -r '.ticket_ids | join(",")')" = "1" ]
   [ "$(printf '%s\n' "$output" | jq -r '.tickets[0].status')" = "Ready" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.tickets[0].failure_count')" = "0" ]
+}
+
+@test "_write_run_ticket_cohort permits an ordinary no-work run" {
+  run_recovery_helper '
+    _write_run_ticket_cohort "[]" "[]"
+    cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
+    _run_ticket_cohort_file_is_valid "$cohort_file" "$RUN_ID"
+    jq -c ".ticket_ids" "$cohort_file"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | tail -1)" = "[]" ]
 }
 
 @test "_goal_status_from_reevaluation_json maps reevaluation states to run goal states" {

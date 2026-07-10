@@ -117,6 +117,21 @@ write_already_integrated_success_result() {
     }' > "$result_file"
 }
 
+@test "invalid restart source fails before stale-attempt recovery mutates tickets" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_already_integrated_success_result
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --restart 001 --dangerous --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no authoritative ticket cohort snapshot"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ "$(jq -r '.recovered_after_stale_process // false' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
+  [ -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
+}
+
 @test "stale recovery repairs an already integrated success result" {
   write_recovery_ticket "In Progress"
   write_recovery_state

@@ -58,7 +58,7 @@ stub_adapter_actor() {
 # temporary fixture store used by core tests.
 run_test_adapter_operation() {
   local request_file="${ORCHESTRATOR_ADAPTER_REQUEST_FILE:?missing adapter request file}"
-  local operation payload store_file log_file ticket_id value body actor ts
+  local operation payload store_file log_file ticket_id value body actor ts occurrence fail_occurrences
 
   operation="$(jq -r '.operation' "$request_file")"
   payload="$(jq -c '.payload // {}' "$request_file")"
@@ -69,6 +69,19 @@ run_test_adapter_operation() {
   mkdir -p "$(dirname "$store_file")" "$(dirname "$log_file")"
   [[ -f "$store_file" ]] || printf '{"tickets":[]}\n' > "$store_file"
   jq -nc --arg operation "$operation" --argjson payload "$payload" '{operation:$operation,payload:$payload}' >> "$log_file"
+
+  # Durable failure injection exercises adapter rollback without replacing the
+  # production operation path in individual tests.
+  if [[ "${ORCHESTRATOR_TEST_ADAPTER_FAIL_OPERATION:-}" == "$operation" ]]; then
+    occurrence="$(jq -s --arg operation "$operation" '[.[] | select(.operation == $operation)] | length' "$log_file")"
+    fail_occurrences=",${ORCHESTRATOR_TEST_ADAPTER_FAIL_OCCURRENCES:-},"
+    if [[ "$fail_occurrences" == *",$occurrence,"* ]]; then
+      jq -nc --arg operation "$operation" --argjson occurrence "$occurrence" \
+        '{ok:false,error:("Injected " + $operation + " failure at occurrence " + ($occurrence | tostring) + ".")}' \
+        > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+      return 0
+    fi
+  fi
 
   case "$operation" in
     list_tickets)
@@ -111,6 +124,16 @@ run_test_adapter_operation() {
           end
         )
       '
+      if [[ "${ORCHESTRATOR_TEST_ADAPTER_FAIL_AFTER_OPERATION:-}" == "$operation" ]]; then
+        occurrence="$(jq -s --arg operation "$operation" '[.[] | select(.operation == $operation)] | length' "$log_file")"
+        fail_occurrences=",${ORCHESTRATOR_TEST_ADAPTER_FAIL_AFTER_OCCURRENCES:-},"
+        if [[ "$fail_occurrences" == *",$occurrence,"* ]]; then
+          jq -nc --arg operation "$operation" --argjson occurrence "$occurrence" \
+            '{ok:false,error:("Injected post-mutation " + $operation + " failure at occurrence " + ($occurrence | tostring) + ".")}' \
+            > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+          return 0
+        fi
+      fi
       jq -nc --arg ticket_id "$ticket_id" --arg status "$value" '{ok:true,summary:("Set ticket " + $ticket_id + " to " + $status + ".")}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
       ;;
     set_ticket_size)

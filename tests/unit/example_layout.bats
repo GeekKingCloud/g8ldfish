@@ -52,12 +52,15 @@ setup() {
     cd "$ORCHESTRATOR_REPO"
     jq -e "
       def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
-      has_exact_keys([\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"integration_branch_established\",\"retry\",\"recovery\"]) and
+      has_exact_keys([\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"integration_branch_established\",\"base\",\"retry\",\"restart\",\"recovery\"]) and
       .run_id == \"001\" and
       .ticket_cohort_file == \".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json\" and
       .integration_branch == \"g8ldfish_001\" and
       .integration_branch_established == true and
+      .base.ref == \"main\" and
+      (.base.commit | test(\"^[0-9a-f]{40}$\")) and
       .retry == null and
+      .restart == null and
       (.recovery | has_exact_keys([\"round\",\"parent_run_id\"])) and
       .recovery.round == 0 and
       .recovery.parent_run_id == null
@@ -88,7 +91,7 @@ setup() {
     cd "$ORCHESTRATOR_REPO"
     jq -e "
       def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
-      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"state_file\",\"verification_level\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"]) and
+      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"state_file\",\"verification_level\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\",\"restart\"]) and
       .verification_level == \"medium\" and
       .ticket_cohort_file == \".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json\" and
       .integration_dir == \".g8ldfish/internal/orchestrator/worktrees/001/integration\" and
@@ -97,6 +100,7 @@ setup() {
       .approval_needed == [] and
       .backlog_complete == true and
       .rolled_up_branch == \"g8ldfish_001\" and
+      .restart == null and
       (.spec_reevaluation | type == \"object\") and
       (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\",\"error\",\"recommended_fix\",\"agent_fix_prompt\"]))
     " .g8ldfish.example/internal/orchestrator/runs/001/summary.json >/dev/null
@@ -109,12 +113,14 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      (keys | sort) == ([\"captured_at\",\"run_id\",\"schema_version\",\"ticket_ids\",\"tickets\"] | sort) and
+      (keys | sort) == ([\"base\",\"captured_at\",\"run_id\",\"schema_version\",\"ticket_ids\",\"tickets\"] | sort) and
       .schema_version == \"1\" and
       .run_id == \"001\" and
+      .base.ref == \"main\" and
+      (.base.commit | test(\"^[0-9a-f]{40}$\")) and
       .ticket_ids == [\"1\",\"2\"] and
       [.tickets[].id] == .ticket_ids and
-      all(.tickets[]; .status == \"Ready\")
+      all(.tickets[]; .status == \"Ready\" and .failure_count == 0 and .approval_entry == null)
     " .g8ldfish.example/internal/orchestrator/runs/001/ticket-cohort.json >/dev/null
   '
   [ "$status" -eq 0 ]
