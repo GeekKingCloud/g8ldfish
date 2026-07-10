@@ -1,8 +1,11 @@
 {
   "run_id": "001",
   "run_dir": ".g8ldfish/internal/orchestrator/runs/001",
+  "ticket_cohort_file": ".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json",
   "integration_branch": "g8ldfish_001",
   "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
+  "integration_branch_established": true,
+  "retry": null,
   "recovery": {
     "round": 0,
     "parent_run_id": null

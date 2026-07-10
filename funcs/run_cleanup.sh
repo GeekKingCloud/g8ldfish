@@ -129,9 +129,83 @@ _clean_repair_missing_result_files() {
   printf '%s\n' "$repaired_json"
 }
 
+_clean_ticket_cohort_ids_json() {
+  local run_id="$1" run_dir cohort_file run_file summary_file state_file capability_file ticket_file ticket_id
+  local cohort_ids_json='[]' artifact_ids_json
+
+  run_dir="$(_orchestrator_runs_root)/$run_id"
+  cohort_file="$(_run_ticket_cohort_file_for_id "$run_id")"
+  run_file="$run_dir/run.json"
+  if [[ -f "$cohort_file" ]]; then
+    _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" \
+      || _error "Run $run_id has an invalid ticket cohort artifact: $cohort_file"
+    jq -c '[.ticket_ids[]? | tostring] | unique' "$cohort_file"
+    return 0
+  fi
+  if { [[ -f "$run_file" ]] && jq -e '(.ticket_cohort_file // "") != ""' "$run_file" > /dev/null 2>&1; } \
+    || { [[ -f "$(_run_summary_file_for_id "$run_id")" ]] && jq -e '(.ticket_cohort_file // "") != ""' "$(_run_summary_file_for_id "$run_id")" > /dev/null 2>&1; }; then
+    _error "Run $run_id declares a ticket cohort artifact, but it is missing: $cohort_file"
+  fi
+
+  # Unmarked historical runs predate the cohort contract. Reconstruct only
+  # those runs from their immutable evidence so existing recovery remains usable.
+  summary_file="$(_run_summary_file_for_id "$run_id")"
+  if [[ -f "$summary_file" ]] && jq -e 'type == "object"' "$summary_file" > /dev/null 2>&1; then
+    artifact_ids_json="$(jq -c '[.processed[]?, .failed[]?, .blocked[]?, .pending_proof[]?, .approval_needed[]?] | map(tostring)' "$summary_file")"
+    cohort_ids_json="$(jq -nc --argjson current "$cohort_ids_json" --argjson found "$artifact_ids_json" '$current + $found | unique')"
+  fi
+  state_file="$run_dir/state.json"
+  if [[ -f "$state_file" ]] && jq -e 'type == "object"' "$state_file" > /dev/null 2>&1; then
+    artifact_ids_json="$(jq -c '[(.tickets // {}) | keys[]? | tostring]' "$state_file")"
+    cohort_ids_json="$(jq -nc --argjson current "$cohort_ids_json" --argjson found "$artifact_ids_json" '$current + $found | unique')"
+  fi
+  capability_file="$run_dir/capability-preflight.json"
+  if [[ -f "$capability_file" ]] && jq -e 'type == "object"' "$capability_file" > /dev/null 2>&1; then
+    artifact_ids_json="$(jq -c '[.pending_ticket_ids[]? | tostring]' "$capability_file")"
+    cohort_ids_json="$(jq -nc --argjson current "$cohort_ids_json" --argjson found "$artifact_ids_json" '$current + $found | unique')"
+  fi
+  for ticket_file in "$run_dir"/tickets/*.json; do
+    [[ -f "$ticket_file" ]] || continue
+    ticket_id="$(_jq_text '.id // empty' "$ticket_file" 2>/dev/null || true)"
+    [[ -n "$ticket_id" ]] || continue
+    cohort_ids_json="$(printf '%s\n' "$cohort_ids_json" | jq -c --arg id "$ticket_id" 'if index($id) then . else . + [$id] end')"
+  done
+  printf '%s\n' "$cohort_ids_json"
+}
+
+_clean_unfinished_ticket_cohort_ids_json() {
+  local run_id="$1" run_dir summary_file state_file result_file result_id
+  local cohort_ids_json completed_ids_json='[]' found_ids_json
+
+  if ! cohort_ids_json="$(_clean_ticket_cohort_ids_json "$run_id")"; then
+    [[ -z "$cohort_ids_json" ]] || printf '%s\n' "$cohort_ids_json"
+    return 1
+  fi
+  run_dir="$(_orchestrator_runs_root)/$run_id"
+  summary_file="$(_run_summary_file_for_id "$run_id")"
+  if [[ -f "$summary_file" ]] && jq -e 'type == "object"' "$summary_file" > /dev/null 2>&1; then
+    found_ids_json="$(jq -c '[.processed[]? | tostring]' "$summary_file")"
+    completed_ids_json="$(jq -nc --argjson current "$completed_ids_json" --argjson found "$found_ids_json" '$current + $found | unique')"
+  fi
+  state_file="$run_dir/state.json"
+  if [[ -f "$state_file" ]] && jq -e 'type == "object"' "$state_file" > /dev/null 2>&1; then
+    found_ids_json="$(jq -c '[(.tickets // {}) | to_entries[]? | select(.value.phase == "completed" or .value.next_action == "integrated") | .key | tostring]' "$state_file")"
+    completed_ids_json="$(jq -nc --argjson current "$completed_ids_json" --argjson found "$found_ids_json" '$current + $found | unique')"
+  fi
+  for result_file in "$run_dir"/results/*.json; do
+    [[ -f "$result_file" ]] || continue
+    [[ -n "$(_jq_text '.integrated_commit_sha // empty' "$result_file" 2>/dev/null || true)" ]] || continue
+    result_id="$(_jq_text '(.id // .ticket_id // empty) | tostring' "$result_file" 2>/dev/null || true)"
+    [[ -n "$result_id" ]] || continue
+    completed_ids_json="$(printf '%s\n' "$completed_ids_json" | jq -c --arg id "$result_id" 'if index($id) then . else . + [$id] end')"
+  done
+  jq -nc --argjson cohort "$cohort_ids_json" --argjson completed "$completed_ids_json" \
+    '$cohort | map(. as $id | select(($completed | index($id)) == null))'
+}
+
 _clean_ticket_candidates_json() {
   local run_id="$1"
-  local summary_file state_file summary_ids_json state_ids_json in_progress_ids_json approval_ids_json
+  local summary_file state_file summary_ids_json state_ids_json in_progress_ids_json approval_ids_json cohort_ids_json
   local in_progress_status all_tickets_json
 
   if [[ -n "$run_id" ]]; then
@@ -173,13 +247,18 @@ _clean_ticket_candidates_json() {
   fi
   in_progress_ids_json="$(printf '%s\n' "$all_tickets_json" | jq -c --arg status "$in_progress_status" '[.[]? | select((.status // "") == $status) | .id | tostring]')"
   approval_ids_json="$(_current_approval_pending_ids_json)"
+  if ! cohort_ids_json="$(_clean_ticket_cohort_ids_json "$run_id")"; then
+    [[ -z "$cohort_ids_json" ]] || printf '%s\n' "$cohort_ids_json"
+    return 1
+  fi
 
   jq -nc \
     --argjson summary "$summary_ids_json" \
     --argjson state "$state_ids_json" \
     --argjson in_progress "$in_progress_ids_json" \
     --argjson approval "$approval_ids_json" \
-    '$summary + $state + $in_progress + $approval | unique'
+    --argjson cohort "$cohort_ids_json" \
+    '$summary + $state + $in_progress + $approval | unique | map(. as $id | select(($cohort | index($id)) != null))'
 }
 
 _clean_all_backlog_ids_json() {
@@ -955,9 +1034,15 @@ _clean_prepare_runs_json() {
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
   local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
 
-  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
-    [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
-    return 1
+  if [[ -n "${CLEAN_PREP_RECOVERED_ATTEMPTS_JSON+x}" ]]; then
+    recovered_attempts_json="$CLEAN_PREP_RECOVERED_ATTEMPTS_JSON"
+    printf '%s\n' "$recovered_attempts_json" | jq -e 'type == "array"' > /dev/null 2>&1 \
+      || _error 'Retry supplied invalid preflight stale-recovery evidence.'
+  else
+    if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
+      [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
+      return 1
+    fi
   fi
   recovered_attempts_count="$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
   recovered_ticket_ids_json="$(printf '%s\n' "$recovered_attempts_json" | jq -c '[.[]? | select(.status == "recovered") | .ticket_id] | unique')"
@@ -1017,6 +1102,10 @@ _clean_prepare_runs_json() {
         return 1
       fi
       ;;
+    selected)
+      # The caller already resolved the exact ticket cohort. Cleanup may span
+      # more runs than ticket preparation, so do not widen or filter it here.
+      ;;
     *)
       _error "Invalid clean backlog mode: $backlog_mode"
       ;;
@@ -1029,8 +1118,8 @@ _clean_prepare_runs_json() {
       --argjson scale "$scale_ids_json" \
       '$existing + $scale | unique')"
   fi
-  ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(select(($recovered | index(.)) == null))')"
-  scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(select(($recovered | index(.)) == null))')"
+  ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
+  scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
   _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled" || return 1
 
   while IFS= read -r ticket_id; do

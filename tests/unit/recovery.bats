@@ -58,6 +58,49 @@ JSON
   [ "$(printf "%s\n" "$output" | jq -r '.parent_run_id')" = "777" ]
 }
 
+@test "_write_run_metadata preserves retry lineage during later run updates" {
+  cat > "$RUN_DIR/run.json" <<'JSON'
+{
+  "run_id": "440",
+  "integration_branch": "g8ldfish_440",
+  "integration_dir": "/old/path",
+  "retry": {
+    "source_run_id": "439",
+    "source_integration_branch": "g8ldfish_439",
+    "source_commit": "0123456789012345678901234567890123456789",
+    "baseline_kind": "integration_branch"
+  },
+  "recovery": {"round": 0, "parent_run_id": null}
+}
+
+JSON
+
+  run_recovery_helper '
+    export INTEGRATION_BRANCH=g8ldfish_440
+    _write_run_metadata
+    jq -c ".retry" "$RUN_DIR/run.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.source_run_id')" = "439" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.source_integration_branch')" = "g8ldfish_439" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.source_commit')" = "0123456789012345678901234567890123456789" ]
+}
+
+@test "_write_run_ticket_cohort atomically installs a valid immutable artifact" {
+  run_recovery_helper '
+    tickets="[{\"id\":\"1\",\"title\":\"one\",\"status\":\"Ready\"}]"
+    _write_run_ticket_cohort "$tickets" "[\"1\"]"
+    cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
+    _run_ticket_cohort_file_is_valid "$cohort_file" "$RUN_ID"
+    test -z "$(find "$RUN_DIR" -maxdepth 1 -type f -name "ticket-cohort.json.tmp.*" -print -quit)"
+    jq -c "{run_id,ticket_ids,tickets}" "$cohort_file"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "440" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ticket_ids | join(",")')" = "1" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.tickets[0].status')" = "Ready" ]
+}
+
 @test "_goal_status_from_reevaluation_json maps reevaluation states to run goal states" {
   run_recovery_helper '
     printf "a=%s\n" "$(_goal_status_from_reevaluation_json "{\"status\":\"accomplished\"}")"

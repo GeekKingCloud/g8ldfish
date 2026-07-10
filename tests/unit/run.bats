@@ -2194,6 +2194,7 @@ SCRIPT
 }
 
 @test "resume latest resumes the latest existing run" {
+  local integration_dir source_sha
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
@@ -2202,17 +2203,29 @@ SCRIPT
 JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
+if [[ "$ORCHESTRATOR_TICKET_ID" == '2' ]]; then
+  grep -q '^1$' app.txt || {
+    printf 'resume lost ticket 1 integration state\n' >&2
+    exit 44
+  }
+fi
 printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
 SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 1
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+  integration_dir="$(jq -r '.integration_dir' "$ORCHESTRATOR_ROOT/runs/001/run.json")"
+  source_sha="$(git -C "$PROJECT_ROOT" rev-parse g8ldfish_001)"
 
   run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish_001" ]
+  [ "$(jq -r '.integration_dir' "$ORCHESTRATOR_ROOT/runs/001/run.json")" = "$integration_dir" ]
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$source_sha" g8ldfish_001
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list g8ldfish_002)" ]
 }
 
 @test "resume numeric id resumes the normalized existing run" {

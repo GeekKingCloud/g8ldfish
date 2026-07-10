@@ -75,6 +75,67 @@ _run_summary_file_for_id() {
   printf '%s/%s/summary.json' "$(_orchestrator_runs_root)" "$run_id"
 }
 
+_run_ticket_cohort_file_for_id() {
+  local run_id="$1"
+  printf '%s/%s/ticket-cohort.json' "$(_orchestrator_runs_root)" "$run_id"
+}
+
+_run_ticket_cohort_file_is_valid() {
+  local cohort_file="$1" expected_run_id="$2"
+
+  jq -e --arg run_id "$expected_run_id" '
+    type == "object" and
+    .schema_version == "1" and
+    .run_id == $run_id and
+    (.captured_at | type == "string" and length > 0) and
+    (.ticket_ids | type == "array") and
+    (.tickets | type == "array") and
+    all(.ticket_ids[]?; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")) and
+    (.ticket_ids | length) == (.ticket_ids | unique | length) and
+    all(.tickets[]?;
+      type == "object" and
+      (.id | type == "string") and
+      (.title | type == "string") and
+      (.status | type == "string")) and
+    [.tickets[].id] == .ticket_ids
+  ' "$cohort_file" > /dev/null 2>&1
+}
+
+_write_run_ticket_cohort() {
+  local tickets_json="$1" ticket_ids_json="$2" cohort_file tmp_file
+
+  cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
+  if [[ -f "$cohort_file" ]]; then
+    _run_ticket_cohort_file_is_valid "$cohort_file" "$RUN_ID" \
+      || _error "Run $RUN_ID has an invalid ticket cohort artifact: $cohort_file"
+    return 0
+  fi
+  tmp_file="${cohort_file}.tmp.$$"
+  jq -n \
+    --arg schema_version '1' \
+    --arg run_id "$RUN_ID" \
+    --arg captured_at "$(_timestamp)" \
+    --argjson ticket_ids "$ticket_ids_json" \
+    --argjson tickets "$tickets_json" \
+    '{
+      schema_version:$schema_version,
+      run_id:$run_id,
+      captured_at:$captured_at,
+      ticket_ids:($ticket_ids | map(tostring)),
+      tickets:[
+        $ticket_ids[] as $ticket_id
+        | $tickets[]
+        | select((.id | tostring) == ($ticket_id | tostring))
+        | {id:(.id | tostring), title:(.title // ""), status:(.status // "")}
+      ]
+    }' > "$tmp_file"
+  if ! _run_ticket_cohort_file_is_valid "$tmp_file" "$RUN_ID"; then
+    rm -f "$tmp_file"
+    _error "Could not write a valid ticket cohort artifact for run $RUN_ID."
+  fi
+  mv "$tmp_file" "$cohort_file"
+}
+
 # ── Existing Run Metadata ─────────────────────────────────────────────────────
 _tickets_backlog_complete() {
   local tickets_json="$1"
@@ -86,15 +147,27 @@ _tickets_backlog_complete() {
 }
 
 _load_existing_run_metadata() {
-  local run_file="$RUN_DIR/run.json"
+  local run_file="$RUN_DIR/run.json" integration_branch_established
 
   [[ -f "$run_file" ]] || return 0
+  INTEGRATION_BASE_COMMIT="$(_jq_text '.retry.source_commit // empty' "$run_file")"
+  export INTEGRATION_BASE_COMMIT
+  integration_branch_established="$(_jq_text '
+    if has("integration_branch_established") then .integration_branch_established
+    else ((.integration_branch // "") != "")
+    end
+  ' "$run_file")"
+  if [[ "$integration_branch_established" != 'true' ]]; then
+    INTEGRATION_BRANCH_OVERRIDE="$(_jq_text '.integration_branch // empty' "$run_file")"
+    export INTEGRATION_BRANCH_OVERRIDE
+    return 0
+  fi
   if [[ -z "${INTEGRATION_BRANCH:-}" ]]; then
-    INTEGRATION_BRANCH="$(jq -r '.integration_branch // empty' "$run_file")"
+    INTEGRATION_BRANCH="$(_jq_text '.integration_branch // empty' "$run_file")"
     export INTEGRATION_BRANCH
   fi
   if [[ -z "${INTEGRATION_DIR:-}" ]]; then
-    INTEGRATION_DIR="$(jq -r '.integration_dir // empty' "$run_file")"
+    INTEGRATION_DIR="$(_jq_text '.integration_dir // empty' "$run_file")"
     export INTEGRATION_DIR
   fi
 }
@@ -191,13 +264,17 @@ _default_run_spec_reevaluation_json() {
 }
 
 _ensure_run_integration_worktree() {
-  local integration_data
+  local integration_data integration_output
 
   if [[ -n "${INTEGRATION_DIR:-}" && -d "${INTEGRATION_DIR:-}" && -n "${INTEGRATION_BRANCH:-}" ]]; then
     return 0
   fi
 
-  mapfile -t integration_data < <(_prepare_integration_worktree "$RUN_ID")
+  if ! integration_output="$(_prepare_integration_worktree "$RUN_ID")"; then
+    [[ -z "$integration_output" ]] || printf '%s\n' "$integration_output"
+    return 1
+  fi
+  mapfile -t integration_data <<< "$integration_output"
   [[ "${#integration_data[@]}" -ge 2 ]] || _error "Failed to prepare integration worktree for run $RUN_ID."
   INTEGRATION_BRANCH="${integration_data[0]}"
   INTEGRATION_DIR="${integration_data[1]}"
@@ -471,6 +548,7 @@ _write_run_summary() {
     --arg status "$summary_status" \
     --arg run_id "$RUN_ID" \
     --arg run_dir "$RUN_DIR" \
+    --arg ticket_cohort_file "$(_run_ticket_cohort_file_for_id "$RUN_ID")" \
     --arg integration_branch "${INTEGRATION_BRANCH:-}" \
     --arg integration_dir "${INTEGRATION_DIR:-}" \
     --arg state_file "$(_run_state_file)" \
@@ -492,6 +570,7 @@ _write_run_summary() {
       status:$status,
       run_id:$run_id,
       run_dir:$run_dir,
+      ticket_cohort_file:$ticket_cohort_file,
       integration_branch:(if $integration_branch == "" then null else $integration_branch end),
       integration_dir:(if $integration_dir == "" then null else $integration_dir end),
       state_file:$state_file,
@@ -560,18 +639,53 @@ _validate_selected_ticket_dependencies() {
 }
 
 _write_run_metadata() {
+  local existing_retry_json='null' existing_branch_established='false' integration_branch_established='false' retry_json
+
+  if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
+    existing_retry_json="$(jq -c '.retry // null' "$RUN_DIR/run.json")"
+    existing_branch_established="$(_jq_text '
+      if has("integration_branch_established") then .integration_branch_established
+      else ((.integration_branch // "") != "")
+      end
+    ' "$RUN_DIR/run.json")"
+  fi
+  if [[ -n "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}" ]]; then
+    retry_json="$(jq -nc \
+      --arg source_run_id "$G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID" \
+      --arg source_integration_branch "${G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH:-}" \
+      --arg source_commit "${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}" \
+      --arg baseline_kind "${G8LDFISH_INTERNAL_RETRY_BASELINE_KIND:-}" \
+      '{
+        source_run_id:$source_run_id,
+        source_integration_branch:(if $source_integration_branch == "" then null else $source_integration_branch end),
+        source_commit:$source_commit,
+        baseline_kind:$baseline_kind
+      }')"
+  else
+    retry_json="$existing_retry_json"
+  fi
+  if [[ "$existing_branch_established" == 'true' ]] || { [[ -n "${INTEGRATION_BRANCH:-}" ]] && _branch_exists "$INTEGRATION_BRANCH"; }; then
+    integration_branch_established='true'
+  fi
+
   jq -n \
     --arg run_id "$RUN_ID" \
     --arg run_dir "$RUN_DIR" \
+    --arg ticket_cohort_file "$(_run_ticket_cohort_file_for_id "$RUN_ID")" \
     --arg integration_branch "$INTEGRATION_BRANCH" \
     --arg integration_dir "$INTEGRATION_DIR" \
+    --argjson integration_branch_established "$integration_branch_established" \
+    --argjson retry "$retry_json" \
     --arg recovery_parent_run_id "${ORCHESTRATOR_RECOVERY_PARENT_RUN_ID:-}" \
     --argjson recovery_round "$(if [[ -n "${ORCHESTRATOR_RECOVERY_ROUND:-}" ]]; then printf '%s' "${ORCHESTRATOR_RECOVERY_ROUND}"; else printf '0'; fi)" \
     '{
       run_id:$run_id,
       run_dir:$run_dir,
+      ticket_cohort_file:$ticket_cohort_file,
       integration_branch:$integration_branch,
       integration_dir:$integration_dir,
+      integration_branch_established:$integration_branch_established,
+      retry:$retry,
       recovery:{
         round:$recovery_round,
         parent_run_id:(if $recovery_parent_run_id == "" then null else $recovery_parent_run_id end)

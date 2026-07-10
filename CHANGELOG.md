@@ -10,6 +10,9 @@
 - Improved run/check output for completed ticket lists, empty fields, PR readiness, and final-review recovery guidance.
 - Changed run scratch cleanup so completed runs, fresh runs, and `clean` remove disposable `runs/<id>/tmp/` data and g8ldfish-owned worktrees while preserving small run evidence.
 - Changed normal `retry` to preserve selected failed-run scratch for `check` and diagnosis; `retry --reset --dangerous` and `clean --dangerous` remain the explicit cleanup/reset paths.
+- Fixed fresh retry runs to start from the selected run's exact integrated commit, preserving completed ticket work while rerunning only unfinished tickets and recording retry lineage in run metadata.
+- Added immutable per-run ticket cohorts so retry resets and schedules only unfinished tickets from its source cycle, including when unrelated tickets are added later.
+- Added fail-closed retry lineage checks for missing source commits, ambiguous target branches, and older runs superseded by newer integrated work.
 - Added `g8ldfish resume [latest|RUN_ID]` as the explicit same-run continuation command, with `awaken` and `unpause` aliases.
 - Changed `g8ldfish run` to always start a fresh run and point run-id positionals to `resume`; `retry` keeps fresh-run recovery behavior.
 - Fixed runtime capability preflight so large ready-ticket queues do not exceed Windows/Git Bash argument limits.

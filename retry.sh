@@ -8,8 +8,8 @@
 #
 # Options:
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
-#   --backlog           Move all Backlog tickets back to Ready
-#   --leave             Leave Backlog tickets alone
+#   --backlog           Move all source-run Backlog tickets back to Ready
+#   --leave             Leave source-run Backlog tickets alone
 #   --reset             Stop live work, archive non-temp evidence, and remove run tmp/worktrees and unused branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
@@ -26,6 +26,10 @@ set -euo pipefail
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
+G8LDFISH_INTERNAL_RETRY_LAUNCH=false
+export G8LDFISH_INTERNAL_RETRY_LAUNCH
+unset G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH
+unset G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIND
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
@@ -157,20 +161,50 @@ if [[ "$dangerous_mode" == 'true' ]]; then
   export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
 
-# ── Delegate cleanup then launch ──────────────────────────────────────────────
-_run_retry_prep
+# ── Resolve lineage, delegate prep, then launch ───────────────────────────────
+retry_source_run_id="$(_retry_run_selector "$RUN_REQUESTED")"
+if ! retry_lineage_json="$(_retry_source_lineage_before_prep_json "$retry_source_run_id")"; then
+  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
+  exit 1
+fi
 next_run_id="$(_next_fresh_run_id)"
+_retry_validate_fresh_target "$next_run_id"
+retry_recovery_run_ids_json="$(if [[ "$retry_reset" == 'true' ]]; then _clean_all_run_ids_json; else jq -nc --arg id "$retry_source_run_id" '[$id]'; fi)"
+if ! retry_recovered_attempts_json="$(_stale_attempt_recover_runs_json "$retry_recovery_run_ids_json")"; then
+  [[ -z "$retry_recovered_attempts_json" ]] || printf '%s\n' "$retry_recovered_attempts_json"
+  exit 1
+fi
+_retry_require_clean_stale_recovery "$retry_recovered_attempts_json"
+if ! retry_lineage_json="$(_retry_source_lineage_before_prep_json "$retry_source_run_id")"; then
+  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
+  exit 1
+fi
+_retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit_before_prep')"
+CLEAN_PREP_RECOVERED_ATTEMPTS_JSON="$retry_recovered_attempts_json"
+_run_retry_prep
+unset CLEAN_PREP_RECOVERED_ATTEMPTS_JSON
+if ! retry_lineage_json="$(_retry_source_lineage_after_prep_json "$retry_lineage_json")"; then
+  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
+  exit 1
+fi
+G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_run_id')"
+G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_integration_branch // empty')"
+G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit')"
+G8LDFISH_INTERNAL_RETRY_BASELINE_KIND="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.baseline_kind')"
+export G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH
+export G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIND
 _run_logf \
   'Retry prepared %s ticket(s) from run %s; launching fresh run %s.' \
   "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq '.tickets | length')" \
-  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq -r '.run_id')" \
+  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | _jq_text '.run_id')" \
   "$next_run_id"
 
 run_args=()
 run_args+=(--g8ldfish-internal-retry-launch)
-if [[ -n "$retry_tickets_csv" ]]; then
-  run_args+=(--tickets "$retry_tickets_csv")
-fi
+retry_launch_tickets_csv="$(printf '%s\n' "$RETRY_SUMMARY_JSON" | _jq_text '[.tickets[]?.id | tostring] | join(",")')"
+[[ -n "$retry_launch_tickets_csv" ]] \
+  || _error "Run $retry_source_run_id has no unfinished tickets left to retry. Start a fresh run when new Ready tickets are available."
+run_args+=(--tickets "$retry_launch_tickets_csv")
 if [[ -n "$max_parallel" ]]; then
   run_args+=(--parallel "$max_parallel")
 fi

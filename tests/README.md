@@ -33,7 +33,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/package.bats`** — npm-compatible package metadata, tarball contents, and package launcher dispatch.
 - **`unit/prompts.bats`** — prompt asset presence and static prompt-library expectations.
 - **`unit/recovery.bats`** — recovery analysis, repair prompts, and broken run-state handling.
-- **`unit/retry.bats`** — retry selection, selected-run scratch preservation, queue reset, and relaunch behavior.
+- **`unit/retry.bats`** — retry cohort isolation, source integration lineage, selected-run scratch preservation, queue reset, and fresh-run relaunch behavior.
 - **`unit/run.bats`** — main orchestration loop, scheduling, worker results, verification, integration, scratch lifecycle, and summaries.
 - **`unit/runtime_cleanup.bats`** — runtime temp/process residue cleanup.
 - **`unit/scan.bats`** — project-context scan command behavior and source reference preservation.

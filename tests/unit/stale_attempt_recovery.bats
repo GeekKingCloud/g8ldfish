@@ -221,6 +221,47 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
 }
 
+@test "stale recovery honors the run metadata branch after the configured prefix changes" {
+  local source_worktree="$TEST_ROOT/stale-source"
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  git -C "$PROJECT_ROOT" worktree add -b retry-source "$source_worktree" main > /dev/null
+  printf 'inherited stale baseline\n' > "$source_worktree/inherited-stale.txt"
+  git -C "$source_worktree" add inherited-stale.txt
+  git -C "$source_worktree" commit -m 'inherited stale recovery baseline' > /dev/null
+  base_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+  cat > "$ORCHESTRATOR_ROOT/runs/001/run.json" <<JSON
+{
+  "run_id": "001",
+  "run_dir": "$ORCHESTRATOR_ROOT/runs/001",
+  "integration_branch": "legacy_001",
+  "integration_dir": "$ORCHESTRATOR_ROOT/worktrees/001/integration",
+  "retry": {
+    "source_run_id": "000",
+    "source_integration_branch": "legacy_000",
+    "source_commit": "$base_sha",
+    "baseline_kind": "integration_branch"
+  },
+  "recovery": {"round": 0, "parent_run_id": null}
+}
+JSON
+  G8LDFISH_BRANCH=newfish
+  export G8LDFISH_BRANCH
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  printf 'recovered on recorded branch\n' > "${worker_data[1]}/recorded-branch.txt"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "recovered" ]
+  [ "$(git -C "$PROJECT_ROOT" show legacy_001:inherited-stale.txt)" = "inherited stale baseline" ]
+  [ "$(git -C "$PROJECT_ROOT" show legacy_001:recorded-branch.txt)" = "recovered on recorded branch" ]
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list newfish_001)" ]
+  [ "$(jq -r '.integration_branch' "$ORCHESTRATOR_ROOT/runs/001/run.json")" = "legacy_001" ]
+}
+
 @test "stale recovery reuses an existing worker commit" {
   write_recovery_ticket "In Progress"
   write_recovery_state

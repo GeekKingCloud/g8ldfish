@@ -21,12 +21,12 @@ _stale_attempt_records_for_runs_json() {
     [[ -n "$record_file" && -f "$record_file" ]] || continue
     record_json="$(_stale_attempt_record_for_file_json "$record_file" 2>/dev/null || true)"
     [[ -n "$record_json" ]] || continue
-    run_id="$(printf '%s\n' "$record_json" | jq -r '.run_id // empty')"
+    run_id="$(printf '%s\n' "$record_json" | _jq_text '.run_id // empty')"
     [[ -n "$run_id" ]] || continue
     if ! jq -e --arg id "$run_id" 'index($id) != null' <<< "$run_ids_json" >/dev/null 2>&1; then
       continue
     fi
-    pid="$(printf '%s\n' "$record_json" | jq -r '.pid // empty')"
+    pid="$(printf '%s\n' "$record_json" | _jq_text '.pid // empty')"
     _pid_is_live "$pid" && continue
     records_json="$(jq -nc --argjson existing "$records_json" --argjson record "$record_json" '$existing + [$record]')"
   done < <(find "$registry_root" -type f -name '*.json' | sort)
@@ -38,7 +38,7 @@ _stale_attempt_records_for_runs_json() {
 _stale_attempt_ticket_id_from_record() {
   local record_json="$1" run_id output_file agent_id base
 
-  output_file="$(printf '%s\n' "$record_json" | jq -r '.output_file // empty')"
+  output_file="$(printf '%s\n' "$record_json" | _jq_text '.output_file // empty')"
   if [[ -n "$output_file" ]]; then
     base="$(basename "$output_file")"
     case "$base" in
@@ -49,8 +49,8 @@ _stale_attempt_ticket_id_from_record() {
     esac
   fi
 
-  run_id="$(printf '%s\n' "$record_json" | jq -r '.run_id // empty')"
-  agent_id="$(printf '%s\n' "$record_json" | jq -r '.agent_id // empty')"
+  run_id="$(printf '%s\n' "$record_json" | _jq_text '.run_id // empty')"
+  agent_id="$(printf '%s\n' "$record_json" | _jq_text '.agent_id // empty')"
   if [[ -n "$run_id" && "$agent_id" == "$run_id"-* ]]; then
     agent_id="${agent_id#"$run_id"-}"
     agent_id="${agent_id%-r[0-9]*}"
@@ -64,7 +64,7 @@ _stale_attempt_ticket_id_from_record() {
 _stale_attempt_attempt_from_record() {
   local record_json="$1" output_file agent_id base
 
-  output_file="$(printf '%s\n' "$record_json" | jq -r '.output_file // empty')"
+  output_file="$(printf '%s\n' "$record_json" | _jq_text '.output_file // empty')"
   if [[ -n "$output_file" ]]; then
     base="$(basename "$output_file")"
     if [[ "$base" =~ \.attempt-([0-9]+)\.log$ ]]; then
@@ -73,7 +73,7 @@ _stale_attempt_attempt_from_record() {
     fi
   fi
 
-  agent_id="$(printf '%s\n' "$record_json" | jq -r '.agent_id // empty')"
+  agent_id="$(printf '%s\n' "$record_json" | _jq_text '.agent_id // empty')"
   if [[ "$agent_id" =~ -r([0-9]+)$ ]]; then
     printf '%s\n' "${BASH_REMATCH[1]}"
     return 0
@@ -101,7 +101,7 @@ _stale_attempt_worktree_for_ticket() {
 
   state_file="$(_orchestrator_runs_root)/$run_id/state.json"
   if [[ -f "$result_file" ]]; then
-    worktree="$(jq -r '.worktree // empty' "$result_file" 2>/dev/null || true)"
+    worktree="$(_jq_text '.worktree // empty' "$result_file" 2>/dev/null || true)"
     [[ -n "$worktree" && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]] && {
       printf '%s\n' "$worktree"
       return 0
@@ -109,7 +109,7 @@ _stale_attempt_worktree_for_ticket() {
   fi
 
   if [[ -f "$state_file" ]]; then
-    worktree="$(jq -r --arg id "$ticket_id" '.tickets[$id].worker.worktree // empty' "$state_file" 2>/dev/null || true)"
+    worktree="$(_jq_text --arg id "$ticket_id" '.tickets[$id].worker.worktree // empty' "$state_file" 2>/dev/null || true)"
     [[ -n "$worktree" && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]] && {
       printf '%s\n' "$worktree"
       return 0
@@ -173,12 +173,12 @@ _stale_attempt_commit_exists() {
 _stale_attempt_result_commits_are_proven() {
   local result_file="$1" commit_sha integrated_commit_sha already_satisfied integration_branch run_id
 
-  commit_sha="$(jq -r '.commit_sha // empty' "$result_file")"
-  integrated_commit_sha="$(jq -r '.integrated_commit_sha // empty' "$result_file")"
-  already_satisfied="$(jq -r '.already_satisfied // false' "$result_file")"
-  integration_branch="$(jq -r '.integration_branch // empty' "$result_file")"
+  commit_sha="$(_jq_text '.commit_sha // empty' "$result_file")"
+  integrated_commit_sha="$(_jq_text '.integrated_commit_sha // empty' "$result_file")"
+  already_satisfied="$(_jq_text '.already_satisfied // false' "$result_file")"
+  integration_branch="$(_jq_text '.integration_branch // empty' "$result_file")"
   if [[ -z "$integration_branch" ]]; then
-    run_id="$(jq -r '.run_id // empty' "$result_file" 2>/dev/null || true)"
+    run_id="$(_jq_text '.run_id // empty' "$result_file" 2>/dev/null || true)"
     if [[ -z "$run_id" && "$result_file" =~ /runs/([^/]+)/results/ ]]; then
       run_id="${BASH_REMATCH[1]}"
     fi
@@ -311,10 +311,10 @@ _stale_attempt_write_failure_result() {
 _stale_attempt_recover_record_json() {
   local record_json="$1"
   local run_id run_dir previous_run_id previous_run_dir previous_integration_branch previous_integration_dir
-  local ticket_id attempt ticket_file result_file report_file gate_json worktree ticket_title base_sha commit_sha integration_head
-  local integration_rc integration_data
+  local ticket_id attempt ticket_file result_file report_file gate_json worktree ticket_title base_sha commit_sha integration_head source_integration_branch source_integration_base
+  local integration_rc integration_data integration_output
 
-  run_id="$(printf '%s\n' "$record_json" | jq -r '.run_id // empty')"
+  run_id="$(printf '%s\n' "$record_json" | _jq_text '.run_id // empty')"
   [[ -n "$run_id" ]] || return 1
   run_dir="$(_orchestrator_runs_root)/$run_id"
   [[ -d "$run_dir" ]] || return 1
@@ -333,9 +333,9 @@ _stale_attempt_recover_record_json() {
   export RUN_ID RUN_DIR
 
   if _stale_attempt_result_is_success "$result_file"; then
-    commit_sha="$(jq -r '.commit_sha // empty' "$result_file")"
-    integrated_commit_sha="$(jq -r '.integrated_commit_sha // empty' "$result_file")"
-    _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'result_file' "$(jq -r '.completion_report_file // empty' "$result_file")" "$commit_sha" "$integrated_commit_sha" "$record_json"
+    commit_sha="$(_jq_text '.commit_sha // empty' "$result_file")"
+    integrated_commit_sha="$(_jq_text '.integrated_commit_sha // empty' "$result_file")"
+    _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'result_file' "$(_jq_text '.completion_report_file // empty' "$result_file")" "$commit_sha" "$integrated_commit_sha" "$record_json"
     jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'result_file' '{status:"recovered",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 0
@@ -347,7 +347,18 @@ _stale_attempt_recover_record_json() {
     return 1
   fi
 
-  mapfile -t integration_data < <(_prepare_integration_worktree "$run_id")
+  source_integration_branch=''
+  source_integration_base=''
+  if [[ -f "$run_dir/run.json" ]] && jq -e 'type == "object"' "$run_dir/run.json" > /dev/null 2>&1; then
+    source_integration_branch="$(_jq_text '.integration_branch // empty' "$run_dir/run.json")"
+    source_integration_base="$(_jq_text '.retry.source_commit // empty' "$run_dir/run.json")"
+  fi
+  if ! integration_output="$(_prepare_integration_worktree "$run_id" "$source_integration_branch" "$source_integration_base")"; then
+    [[ -z "$integration_output" ]] || printf '%s\n' "$integration_output"
+    _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+    return 1
+  fi
+  mapfile -t integration_data <<< "$integration_output"
   [[ "${#integration_data[@]}" -ge 2 ]] || {
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 1
@@ -401,11 +412,11 @@ _stale_attempt_recover_record_json() {
   jq -n \
     --arg id "$ticket_id" \
     --arg title "$ticket_title" \
-    --arg agent_id "$(printf '%s\n' "$record_json" | jq -r '.agent_id // empty')" \
+    --arg agent_id "$(printf '%s\n' "$record_json" | _jq_text '.agent_id // empty')" \
     --arg branch "$(git -C "$worktree" branch --show-current 2>/dev/null || true)" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
-    --arg log_file "$(printf '%s\n' "$record_json" | jq -r '.output_file // empty')" \
+    --arg log_file "$(printf '%s\n' "$record_json" | _jq_text '.output_file // empty')" \
     --arg completion_report_file "$report_file" \
     --argjson attempt "$attempt" \
     --argjson gate "$gate_json" \
@@ -493,9 +504,9 @@ _stale_attempt_recover_records_json() {
       recovery_rc=$?
       error_text="$(tr '\r\n' '  ' < "$recovery_stderr" | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
       if [[ -n "$error_text" ]]; then
-        run_id="$(printf '%s\n' "$record_json" | jq -r '.run_id // empty')"
+        run_id="$(printf '%s\n' "$record_json" | _jq_text '.run_id // empty')"
         ticket_id="$(_stale_attempt_ticket_id_from_record "$record_json" 2>/dev/null || true)"
-        record_file="$(printf '%s\n' "$record_json" | jq -r '.record_path // .record_file // empty')"
+        record_file="$(printf '%s\n' "$record_json" | _jq_text '.record_path // .record_file // empty')"
         error_json="$(jq -nc \
           --arg run_id "$run_id" \
           --arg ticket_id "$ticket_id" \

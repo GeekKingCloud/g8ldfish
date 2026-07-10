@@ -79,11 +79,13 @@ Run lifecycle defaults:
 - Successful runs remove their own run-scoped `tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written.
 - Failed, blocked, and incomplete runs preserve `tmp/` and worktrees for `check` and normal `retry`.
 - A fresh `g8ldfish run` without a run id removes scratch from previous runs before creating the next run; small evidence such as summaries, logs, results, notes, prompts, and check reports remains in place.
-- `g8ldfish retry` prepares stale failed, blocked, in-progress, or approval-pending tickets, moves failed Backlog tickets back to Ready, preserves selected run scratch for diagnosis, and then launches a fresh `g8ldfish run` by default.
-- Normal `retry` launches the next fresh run id; it does not keep mutating the selected source run id.
+- Each run records its accepted Ready-ticket cohort in `ticket-cohort.json`. `g8ldfish retry` prepares only unfinished tickets from that source cohort, moves failed source-run Backlog tickets back to Ready, preserves selected run scratch for diagnosis, and then launches a fresh run from the selected run's exact integrated commit.
+- Normal `retry` launches the next fresh run id and integration branch; it does not keep mutating the selected source run id, but it must carry that run's committed integration state forward.
+- A retry source that failed before creating an integration branch and has no integrated work may use the resolved base commit. Missing integration branches for runs that record integrated work must fail before ticket mutation.
 - `g8ldfish retry <id>` selects a run id; ticket targeting requires `g8ldfish retry --tickets <ticket-ids>`.
+- Retrying an older run must fail before queue mutation when any newer active or archived run records integrated work. This keeps the integration branch aligned with globally completed adapter tickets.
 - `g8ldfish retry --leave` leaves Backlog tickets alone.
-- `g8ldfish retry --backlog` moves every current Backlog ticket back to Ready.
+- `g8ldfish retry --backlog` moves every Backlog ticket in the selected source run's cohort back to Ready; it must not mutate tickets from earlier or later queue cycles.
 - `g8ldfish retry --reset --dangerous` stops registered live worker/adapter process trees for the runs it will reset, archives non-temp run evidence, removes run tmp/worktrees and unused temporary worker branches while preserving run integration branches, and launches the next fresh run after the highest active or archived run id.
 - `g8ldfish retry --scale` bumps timeout-failed retry tickets by one size tier and fails before mutation when a selected timeout-failed ticket is already `XL`.
 - `g8ldfish clean --dangerous` stops registered live worker/adapter process trees, archives non-temp run evidence, removes run tmp/worktrees and unused temporary worker branches while preserving run integration branches, and exits without launching workers.

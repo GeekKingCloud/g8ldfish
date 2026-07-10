@@ -15,13 +15,394 @@ teardown() {
 }
 
 write_failed_run_summary() {
-  local run_id="$1" ticket_id="$2"
+  local run_id="$1" ticket_id="$2" integration_branch integration_dir
+  integration_branch="g8ldfish_${run_id}"
+  integration_dir="$ORCHESTRATOR_ROOT/worktrees/$run_id/integration"
   mkdir -p "$ORCHESTRATOR_ROOT/runs/$run_id"
+  if ! git -C "$PROJECT_ROOT" show-ref --verify --quiet "refs/heads/$integration_branch"; then
+    git -C "$PROJECT_ROOT" branch "$integration_branch" main
+  fi
+  jq -n \
+    --arg run_id "$run_id" \
+    --arg run_dir "$ORCHESTRATOR_ROOT/runs/$run_id" \
+    --arg integration_branch "$integration_branch" \
+    --arg integration_dir "$integration_dir" \
+    '{
+      run_id:$run_id,
+      run_dir:$run_dir,
+      integration_branch:$integration_branch,
+      integration_dir:$integration_dir,
+      integration_branch_established:true,
+      retry:null,
+      recovery:{round:0,parent_run_id:null}
+    }' \
+    > "$ORCHESTRATOR_ROOT/runs/$run_id/run.json"
   jq -n \
     --arg run_id "$run_id" \
     --arg ticket_id "$ticket_id" \
-    '{status:"partial_failure",run_id:$run_id,failed:[$ticket_id],blocked:[]}' \
+    --arg integration_branch "$integration_branch" \
+    '{status:"partial_failure",run_id:$run_id,integration_branch:$integration_branch,processed:[],failed:[$ticket_id],blocked:[]}' \
     > "$ORCHESTRATOR_ROOT/runs/$run_id/summary.json"
+}
+
+@test "retry carries the source run integration commit into the fresh run" {
+  local source_sha invocation_log
+  invocation_log="$ORCHESTRATOR_ROOT/retry-lineage-workers.log"
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"integrated foundation","description":"Create the foundation used by the dependent ticket.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"retry dependent work","description":"Continue from the integrated foundation.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"],"dependencies":["1"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$ORCHESTRATOR_RUN_ID" "$ORCHESTRATOR_TICKET_ID" >> "$ORCHESTRATOR_PROJECT_ROOT/.g8ldfish/internal/orchestrator/retry-lineage-workers.log"
+case "$ORCHESTRATOR_TICKET_ID" in
+  1)
+    printf 'foundation from run 001\n' > foundation.txt
+    ;;
+  2)
+    test -f foundation.txt || {
+      printf 'retry worker did not inherit foundation.txt\n' >&2
+      exit 42
+    }
+    if [[ "$ORCHESTRATOR_RUN_ID" == '001' ]]; then
+      printf 'force the source run to stop after ticket 1 integrates\n' >&2
+      exit 43
+    fi
+    printf 'continued from inherited foundation\n' > continued.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "001" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "1" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.failed | join(",")')" = "2" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:foundation.txt)" = "foundation from run 001" ]
+  source_sha="$(git -C "$PROJECT_ROOT" rev-parse g8ldfish_001)"
+  jq '.tickets += [{
+    id:3,
+    title:"later unrelated work",
+    description:"This ticket was added after run 001 started.",
+    status:"Backlog",
+    type:"Task",
+    priority:"P2",
+    size:"S",
+    disciplines:["Core"],
+    accountable:[],
+    dependencies:[],
+    comments:[]
+  }]' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE" > "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE.tmp"
+  mv "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE.tmp" "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --backlog --verify low --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "2" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:foundation.txt)" = "foundation from run 001" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:continued.txt)" = "continued from inherited foundation" ]
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$source_sha" g8ldfish_002
+  [ "$(git -C "$PROJECT_ROOT" rev-parse g8ldfish_001)" = "$source_sha" ]
+  [ "$(grep -c '^001|1$' "$invocation_log")" -eq 1 ]
+  [ "$(grep -c '^002|1$' "$invocation_log" || true)" -eq 0 ]
+  [ "$(grep -c '^002|2$' "$invocation_log")" -eq 1 ]
+  [ "$(grep -c '|3$' "$invocation_log" || true)" -eq 0 ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(adapter_ticket_field 2 status)" = "Done" ]
+  [ "$(adapter_ticket_field 3 status)" = "Backlog" ]
+  [ "$(jq -r '.ticket_ids | join(",")' "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json")" = "1,2" ]
+  [ "$(jq -r '.ticket_ids | join(",")' "$ORCHESTRATOR_ROOT/runs/002/ticket-cohort.json")" = "2" ]
+  [ "$(jq -r '.retry.source_run_id' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "001" ]
+  [ "$(jq -r '.retry.source_integration_branch' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "g8ldfish_001" ]
+  [ "$(jq -r '.retry.source_commit' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "$source_sha" ]
+}
+
+@test "retry fails before queue mutation when integrated source lineage is missing" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"missing source branch","description":"Do not retry without the integrated source branch.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  jq '.integration_branch_established = false' "$ORCHESTRATOR_ROOT/runs/001/run.json" > "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/run.json"
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results"
+  jq -n --arg integrated_commit_sha "$(git -C "$PROJECT_ROOT" rev-parse main)" '{integrated_commit_sha:$integrated_commit_sha}' > "$ORCHESTRATOR_ROOT/runs/001/results/7.json"
+  git -C "$PROJECT_ROOT" branch -D g8ldfish_001 > /dev/null
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"source branch 'g8ldfish_001' is missing"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry rejects recorded integrated commits missing from the source branch" {
+  local result_worktree="$TEST_ROOT/mismatched-result" integrated_commit
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"mismatched integrated result","description":"Reject source branches that omit recorded integration commits.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add -b mismatched-result "$result_worktree" main > /dev/null
+  printf 'recorded elsewhere\n' > "$result_worktree/elsewhere.txt"
+  git -C "$result_worktree" add elsewhere.txt
+  git -C "$result_worktree" commit -m 'recorded integrated result' > /dev/null
+  integrated_commit="$(git -C "$result_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$result_worktree" > /dev/null
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results"
+  jq -n --arg integrated_commit_sha "$integrated_commit" '{integrated_commit_sha:$integrated_commit_sha}' > "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not contain recorded integrated commit '$integrated_commit'"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry fails if preparation removes a required source branch" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_failed_run_summary 001 1
+  jq '.processed = ["1"]' "$ORCHESTRATOR_ROOT/runs/001/summary.json" > "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  lineage_json="$(_retry_source_lineage_before_prep_json 001)"
+  git -C "$PROJECT_ROOT" branch -D g8ldfish_001 > /dev/null
+
+  run _retry_source_lineage_after_prep_json "$lineage_json"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Retry preparation removed required source branch 'g8ldfish_001'"* ]]
+}
+
+@test "retry rejects an existing fresh target branch before queue mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"ambiguous retry target","description":"Do not mutate the queue when the new run branch already exists.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" branch g8ldfish_002 main
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Retry target branch 'g8ldfish_002' already exists"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry rejects an older lineage when a newer run recorded integrated work" {
+  local newer_worktree="$TEST_ROOT/newer-integration"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"older lineage failure","description":"Do not retry behind newer integrated work.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  write_failed_run_summary 002 2
+  git -C "$PROJECT_ROOT" worktree add "$newer_worktree" g8ldfish_002 > /dev/null
+  printf 'newer integrated work\n' > "$newer_worktree/newer.txt"
+  git -C "$newer_worktree" add newer.txt
+  git -C "$newer_worktree" commit -m 'newer integrated work' > /dev/null
+  git -C "$PROJECT_ROOT" worktree remove "$newer_worktree" > /dev/null
+  jq '.processed = ["2"]' "$ORCHESTRATOR_ROOT/runs/002/summary.json" > "$ORCHESTRATOR_ROOT/runs/002/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/002/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Run 001 is not the current integrated lineage"* ]]
+  [[ "$output" == *"Run(s) 002 contain completed work"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
+}
+
+@test "retry rejects a source branch that omits its inherited retry commit" {
+  local source_worktree="$TEST_ROOT/inherited-source" source_sha
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"broken inherited lineage","description":"Reject a retry branch that lost its inherited base.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
+  printf 'must be inherited\n' > "$source_worktree/must-inherit.txt"
+  git -C "$source_worktree" add must-inherit.txt
+  git -C "$source_worktree" commit -m 'required inherited commit' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+  write_failed_run_summary 002 1
+  jq --arg source_sha "$source_sha" '
+    .retry = {
+      source_run_id:"001",
+      source_integration_branch:"g8ldfish_001",
+      source_commit:$source_sha,
+      baseline_kind:"integration_branch"
+    }
+  ' "$ORCHESTRATOR_ROOT/runs/002/run.json" > "$ORCHESTRATOR_ROOT/runs/002/run.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/002/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/002/run.json"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 002 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not contain its inherited retry commit"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
+}
+
+@test "retry uses the base commit when an empty source run lost its branch" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"empty source retry","description":"Retry from base because the source integrated no work.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  jq '.integration_branch_established = false' "$ORCHESTRATOR_ROOT/runs/001/run.json" > "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/run.json"
+  git -C "$PROJECT_ROOT" branch -D g8ldfish_001 > /dev/null
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(jq -r '.retry.baseline_kind' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "base_branch" ]
+  [ "$(jq -r '.retry.source_integration_branch // ""' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "" ]
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor main g8ldfish_002
+}
+
+@test "resume of a pre-worktree retry preserves the inherited source commit" {
+  local source_worktree="$TEST_ROOT/chained-source" source_sha
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"Build Unreal prototype","description":"Create an Unreal Engine game prototype.","status":"Backlog","priority":"P1","size":"M","disciplines":["Game"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
+  printf 'inherited retry baseline\n' > "$source_worktree/inherited.txt"
+  git -C "$source_worktree" add inherited.txt
+  git -C "$source_worktree" commit -m 'source work before chained retry' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "blocked" ]
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list g8ldfish_002)" ]
+  [ "$(jq -r '.retry.source_commit' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "$source_sha" ]
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"continue inherited work","description":"Continue after the intermediate preflight failure.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+test -f inherited.txt || {
+  printf 'chained retry lost inherited source work\n' >&2
+  exit 45
+}
+printf 'continued chained retry\n' > chained.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 002 --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:inherited.txt)" = "inherited retry baseline" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:chained.txt)" = "continued chained retry" ]
+  [ "$(jq -r '.retry.source_run_id' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "001" ]
+  [ "$(jq -r '.retry.source_commit' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "$source_sha" ]
+  [ "$(jq -r '.integration_branch_established' "$ORCHESTRATOR_ROOT/runs/002/run.json")" = "true" ]
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list g8ldfish_003)" ]
+}
+
+@test "resume rejects an existing retry branch that omits its recorded base commit" {
+  local source_worktree="$TEST_ROOT/resume-source" source_sha
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"resume lineage guard","description":"Do not resume from an unrelated branch.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
+  printf 'required resume base\n' > "$source_worktree/resume-base.txt"
+  git -C "$source_worktree" add resume-base.txt
+  git -C "$source_worktree" commit -m 'required resume source' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+  git -C "$PROJECT_ROOT" branch g8ldfish_002 main
+  mkdir -p "$ORCHESTRATOR_ROOT/worktrees/002"
+  git -C "$PROJECT_ROOT" worktree add "$ORCHESTRATOR_ROOT/worktrees/002/integration" g8ldfish_002 > /dev/null
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/002"
+  jq -n \
+    --arg run_dir "$ORCHESTRATOR_ROOT/runs/002" \
+    --arg integration_dir "$ORCHESTRATOR_ROOT/worktrees/002/integration" \
+    --arg source_sha "$source_sha" \
+    '{
+      run_id:"002",
+      run_dir:$run_dir,
+      integration_branch:"g8ldfish_002",
+      integration_dir:$integration_dir,
+      integration_branch_established:false,
+      retry:{source_run_id:"001",source_integration_branch:"g8ldfish_001",source_commit:$source_sha,baseline_kind:"integration_branch"},
+      recovery:{round:0,parent_run_id:null}
+    }' > "$ORCHESTRATOR_ROOT/runs/002/run.json"
+  jq -n '{status:"blocked",run_id:"002",integration_branch:"g8ldfish_002",processed:[],failed:[],blocked:["1"]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 002 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not contain recorded base commit '$source_sha'"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ -z "$(git -C "$PROJECT_ROOT" show g8ldfish_002:resume-base.txt 2>/dev/null || true)" ]
+}
+
+@test "retry of a pre-worktree retry creates a new run from the inherited commit" {
+  local source_worktree="$TEST_ROOT/retry-chain-source" source_sha
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"retry inherited work","description":"Continue inherited work in another fresh run.","status":"Backlog","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
+  printf 'retry inherited baseline\n' > "$source_worktree/retry-inherited.txt"
+  git -C "$source_worktree" add retry-inherited.txt
+  git -C "$source_worktree" commit -m 'retry inherited source' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/002"
+  jq -n \
+    --arg run_dir "$ORCHESTRATOR_ROOT/runs/002" \
+    --arg integration_dir "$ORCHESTRATOR_ROOT/worktrees/002/integration" \
+    --arg source_sha "$source_sha" \
+    '{
+      run_id:"002",
+      run_dir:$run_dir,
+      integration_branch:"g8ldfish_002",
+      integration_dir:$integration_dir,
+      integration_branch_established:false,
+      retry:{source_run_id:"001",source_integration_branch:"g8ldfish_001",source_commit:$source_sha,baseline_kind:"integration_branch"},
+      recovery:{round:0,parent_run_id:null}
+    }' > "$ORCHESTRATOR_ROOT/runs/002/run.json"
+  jq -n '{status:"partial_failure",run_id:"002",integration_branch:"g8ldfish_002",processed:[],failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+test -f retry-inherited.txt || exit 46
+printf 'retry chain continued\n' > retry-chain.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 002 --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "003" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_003:retry-inherited.txt)" = "retry inherited baseline" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_003:retry-chain.txt)" = "retry chain continued" ]
+  [ "$(jq -r '.retry.source_run_id' "$ORCHESTRATOR_ROOT/runs/003/run.json")" = "002" ]
+  [ "$(jq -r '.retry.baseline_kind' "$ORCHESTRATOR_ROOT/runs/003/run.json")" = "inherited_retry" ]
+  [ "$(jq -r '.retry.source_commit' "$ORCHESTRATOR_ROOT/runs/003/run.json")" = "$source_sha" ]
 }
 
 @test "retry defaults to the latest run" {
@@ -130,7 +511,7 @@ JSON
   write_failed_run_summary 001 1
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics" "$ORCHESTRATOR_ROOT/worktrees/001"
   printf 'temp\n' > "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics/temp.txt"
-  git -C "$PROJECT_ROOT" worktree add -b g8ldfish "$ORCHESTRATOR_ROOT/worktrees/001/integration" main > /dev/null
+  git -C "$PROJECT_ROOT" worktree add "$ORCHESTRATOR_ROOT/worktrees/001/integration" g8ldfish_001 > /dev/null
   git -C "$PROJECT_ROOT" worktree add -b worker/1-preserve-scratch "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch" main > /dev/null
   printf 'worker evidence\n' > "$ORCHESTRATOR_ROOT/worktrees/001/1-preserve-scratch/evidence.txt"
 
@@ -224,10 +605,98 @@ JSON
   [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "5,7" ]
   [ "$(adapter_ticket_field 5 status)" = "Done" ]
   [ "$(adapter_ticket_field 7 status)" = "Done" ]
-  [ "$(adapter_ticket_field 9 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 9 status)" = "Backlog" ]
 }
 
-@test "retry leave leaves failed backlog tickets alone" {
+@test "retry tickets rejects ids outside the source run cohort before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"source failure","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"later unrelated ticket","description":"two","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --tickets 2 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"outside source run 001's recorded cohort: 2"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry tickets rejects completed source-run ids before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"completed source ticket","description":"one","status":"Done","priority":"P1","size":"S"},
+  {"id":2,"title":"unfinished source ticket","description":"two","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 2
+  jq '.processed = ["1"]' "$ORCHESTRATOR_ROOT/runs/001/summary.json" > "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --tickets 1 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already completed in source run 001: 1"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry rejects a malformed source ticket cohort before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"malformed cohort source","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  cat > "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json" <<'JSON'
+{"schema_version":"1","run_id":"001","captured_at":"2026-07-10T00:00:00Z","ticket_ids":["1"],"tickets":[]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"invalid ticket cohort artifact"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry rejects a missing declared ticket cohort before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"missing cohort source","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  jq '.ticket_cohort_file = ".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json"' "$ORCHESTRATOR_ROOT/runs/001/run.json" > "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/run.json"
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"declares a ticket cohort artifact, but it is missing"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry rejects structured stale recovery errors before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"stale recovery guard","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+
+  run _retry_require_clean_stale_recovery '[{"status":"error","run_id":"001","ticket_id":"1","error":"simulated recovery failure"}]'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Stale attempt recovery failed before retry mutation: simulated recovery failure"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry leave fails clearly when no source-run tickets remain" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"leave failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"}
@@ -236,8 +705,10 @@ JSON
   write_failed_run_summary 001 1
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --leave --quiet --json
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has no unfinished tickets left to retry"* ]]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
 }
 
 @test "retry rejects tickets with leave because the tickets could not be worked on" {
@@ -268,7 +739,7 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
 }
 
-@test "retry backlog moves all backlog tickets" {
+@test "retry backlog moves all source-run backlog tickets" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"},
@@ -276,6 +747,17 @@ JSON
 ]}
 JSON
   write_failed_run_summary 001 1
+  jq '.blocked = ["2"]' "$ORCHESTRATOR_ROOT/runs/001/summary.json" > "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  run _clean_ticket_cohort_ids_json 001
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'sort | join(",")')" = "1,2" ]
+  run _clean_ticket_candidates_json 001
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'sort | join(",")')" = "1,2" ]
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --backlog --quiet --json
   [ "$status" -eq 0 ]
@@ -374,12 +856,19 @@ JSON
 }
 
 @test "retry reset requires dangerous outside an interactive terminal" {
+  local source_worktree="$TEST_ROOT/reset-source" source_sha
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"reset retry","description":"one","status":"In Progress","priority":"P1","size":"S"}
 ]}
 JSON
   write_failed_run_summary 001 1
+  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
+  printf 'preserved through reset\n' > "$source_worktree/reset-source.txt"
+  git -C "$source_worktree" add reset-source.txt
+  git -C "$source_worktree" commit -m 'integrated before reset retry' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --quiet --json
   [ "$status" -eq 1 ]
@@ -391,9 +880,11 @@ JSON
   [ -d "$ORCHESTRATOR_ROOT/failed-runs" ]
   [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:reset-source.txt)" = "preserved through reset" ]
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$source_sha" g8ldfish_002
 }
 
-@test "retry reset includes failed backlog tickets across reset runs by default" {
+@test "retry reset prepares only the selected source-run cohort by default" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"old failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"},
@@ -406,8 +897,8 @@ JSON
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --dangerous --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.processed | sort | join(",")')" = "1,2" ]
-  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | sort | join(",")')" = "2" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
   [ "$(adapter_ticket_field 2 status)" = "Done" ]
   [ "$(adapter_ticket_field 3 status)" = "Backlog" ]
 }
@@ -423,7 +914,9 @@ JSON
   write_failed_run_summary 002 2
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --dangerous --leave --quiet --json
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has no unfinished tickets left to retry"* ]]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
   [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
 }

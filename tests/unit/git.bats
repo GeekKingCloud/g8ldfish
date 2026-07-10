@@ -126,6 +126,43 @@ run_git_helper() {
   [[ "$output" == *"$base_sha"* ]]
 }
 
+@test "_prepare_integration_worktree creates retry branches from the exact source commit" {
+  local source_worktree="$TEST_ROOT/source-integration" source_sha
+  git -C "$PROJECT_ROOT" worktree add -b g8ldfish_429 "$source_worktree" main > /dev/null
+  printf 'integrated source work\n' > "$source_worktree/source.txt"
+  git -C "$source_worktree" add source.txt
+  git -C "$source_worktree" commit -m 'source integration' > /dev/null
+  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+
+  run_git_helper "
+    export G8LDFISH_INTERNAL_RETRY_LAUNCH=true
+    export G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT=$source_sha
+    mapfile -t values < <(_prepare_integration_worktree \"\$RUN_ID\")
+    printf 'branch=%s\\n' \"\${values[0]}\"
+    git -C \"\${values[1]}\" rev-parse HEAD
+    cat \"\${values[1]}/source.txt\"
+  "
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"branch=g8ldfish_430"* ]]
+  [[ "$output" == *"$source_sha"* ]]
+  [[ "$output" == *"integrated source work"* ]]
+}
+
+@test "_prepare_integration_worktree rejects an existing retry target branch" {
+  local source_sha
+  source_sha="$(git -C "$PROJECT_ROOT" rev-parse main)"
+  git -C "$PROJECT_ROOT" branch g8ldfish_430 main
+
+  run_git_helper "
+    export G8LDFISH_INTERNAL_RETRY_LAUNCH=true
+    export G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT=$source_sha
+    _prepare_integration_worktree \"\$RUN_ID\"
+  "
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Retry target branch 'g8ldfish_430' already exists"* ]]
+}
+
 @test "_prepare_integration_worktree explains checked-out integration branch conflicts" {
   run_git_helper '
     git -C "$PROJECT_ROOT" checkout -b g8ldfish_430 >/dev/null

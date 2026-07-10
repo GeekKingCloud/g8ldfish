@@ -1,0 +1,21 @@
+{
+  "schema_version": "1",
+  "run_id": "001",
+  "captured_at": "2026-04-29T10:02:00Z",
+  "ticket_ids": [
+    "1",
+    "2"
+  ],
+  "tickets": [
+    {
+      "id": "1",
+      "title": "Add notes list contract",
+      "status": "Ready"
+    },
+    {
+      "id": "2",
+      "title": "Add verification smoke test",
+      "status": "Ready"
+    }
+  ]
+}

@@ -494,12 +494,24 @@ _relativize_linked_worktree_metadata() {
 }
 
 _prepare_integration_worktree() {
-  local run_id="$1"
-  local branch dir base_ref existing_dir current_branch output
-  branch="$(_integration_branch_name "$run_id")"
+  local run_id="$1" branch_override="${2:-}" base_override="${3:-}"
+  local branch dir base_ref existing_dir current_branch output resolved_retry_commit
+  branch="${branch_override:-$(_integration_branch_name "$run_id")}"
+  git check-ref-format --branch "$branch" > /dev/null 2>&1 \
+    || _error "Invalid integration branch '$branch' for run $run_id."
   dir="$(_orchestrator_worktrees_root)/$run_id/integration"
   mkdir -p "$(dirname "$dir")"
   existing_dir="$(_worktree_path_for_branch "$branch")"
+  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' ]] && _branch_exists "$branch"; then
+    _error "Retry target branch '$branch' already exists. Retry requires a new run id and will not reuse ambiguous integration state."
+  fi
+  if [[ -n "$base_override" ]] && _branch_exists "$branch"; then
+    resolved_retry_commit="$(git -C "$PROJECT_ROOT" rev-parse --verify "$base_override^{commit}" 2>/dev/null || true)"
+    [[ -n "$resolved_retry_commit" && "$resolved_retry_commit" == "$base_override" ]] \
+      || _error "Recorded integration base commit '$base_override' is unavailable for run $run_id."
+    git -C "$PROJECT_ROOT" merge-base --is-ancestor "$base_override" "refs/heads/$branch" \
+      || _error "Integration branch '$branch' does not contain recorded base commit '$base_override' for run $run_id."
+  fi
   if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]] && _path_within_dir "$existing_dir" "$(_worktrees_root_dir)"; then
     git -C "$existing_dir" checkout --detach HEAD > /dev/null 2>&1 || true
     existing_dir="$(_worktree_path_for_branch "$branch")"
@@ -524,9 +536,28 @@ _prepare_integration_worktree() {
       _error "Could not prepare integration worktree for run $run_id on branch '$branch': $output"
     fi
   else
-    base_ref="$(_base_ref)"
+    if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' ]]; then
+      base_ref="${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}"
+      [[ -n "$base_ref" ]] \
+        || _error "Retry launch for run $run_id is missing its source integration commit. Start retries with 'g8ldfish retry'."
+      resolved_retry_commit="$(git -C "$PROJECT_ROOT" rev-parse --verify "$base_ref^{commit}" 2>/dev/null || true)"
+      [[ -n "$resolved_retry_commit" && "$resolved_retry_commit" == "$base_ref" ]] \
+        || _error "Retry source commit '$base_ref' is unavailable for run $run_id. Restore the selected source run branch before retrying."
+    elif [[ -n "$base_override" ]]; then
+      resolved_retry_commit="$(git -C "$PROJECT_ROOT" rev-parse --verify "$base_override^{commit}" 2>/dev/null || true)"
+      [[ -n "$resolved_retry_commit" && "$resolved_retry_commit" == "$base_override" ]] \
+        || _error "Recorded integration base commit '$base_override' is unavailable for run $run_id."
+      base_ref="$base_override"
+    else
+      base_ref="$(_base_ref)"
+    fi
     if ! output="$(git -C "$PROJECT_ROOT" worktree add -b "$branch" "$dir" "$base_ref" 2>&1)"; then
       _error "Could not prepare integration worktree for run $run_id from base '$base_ref' on branch '$branch': $output"
+    fi
+    if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' ]]; then
+      resolved_retry_commit="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+      [[ "$resolved_retry_commit" == "$base_ref" ]] \
+        || _error "Retry integration branch '$branch' did not start from source commit '$base_ref'."
     fi
   fi
   _relativize_linked_worktree_metadata "$dir"

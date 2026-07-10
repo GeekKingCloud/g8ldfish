@@ -1362,7 +1362,7 @@ _run_orchestration() {
   local ticket_id ticket_file result_file worker_done_file attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
-  local integration_data=() batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
+  local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
   # Refresh adapter state and build the pending queue before touching
   # integration worktrees. Stale ticket repair is adapter-owned, but the queue
@@ -1397,6 +1397,7 @@ _run_orchestration() {
   fi
   pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
   pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
+  _write_run_ticket_cohort "$tickets_json" "$pending_json"
   _run_logf 'Found %s ready ticket(s) to schedule.' "$pending_count"
   completed_json='[]'
   implementation_ready_json='[]'
@@ -1413,7 +1414,7 @@ _run_orchestration() {
     _state_init
     backlog_complete="$(_tickets_backlog_complete "$tickets_json")"
     rolled_up_branch=''
-    if [[ "$backlog_complete" == 'true' && -n "${INTEGRATION_BRANCH:-}" ]]; then
+    if [[ "$backlog_complete" == 'true' && -n "${INTEGRATION_BRANCH:-}" ]] && _branch_exists "$INTEGRATION_BRANCH"; then
       rolled_up_branch="$INTEGRATION_BRANCH"
     fi
     summary_processed_json="$(_summary_processed_ids)"
@@ -1454,9 +1455,13 @@ _run_orchestration() {
 
   # From here on, every worker result is judged against this run's integration
   # worktree. Worker branches can come and go; this branch is the PR source.
+  if ! integration_output="$(_prepare_integration_worktree "$RUN_ID" "${INTEGRATION_BRANCH_OVERRIDE:-${INTEGRATION_BRANCH:-}}" "${INTEGRATION_BASE_COMMIT:-}")"; then
+    [[ -z "$integration_output" ]] || printf '%s\n' "$integration_output"
+    return 1
+  fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     integration_data+=("$line")
-  done < <(_prepare_integration_worktree "$RUN_ID")
+  done <<< "$integration_output"
   [[ "${#integration_data[@]}" -ge 2 ]] || _error "Failed to prepare integration worktree for run $RUN_ID."
   INTEGRATION_BRANCH="${integration_data[0]}"
   INTEGRATION_DIR="${integration_data[1]}"

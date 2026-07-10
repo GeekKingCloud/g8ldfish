@@ -109,6 +109,7 @@ done
 
 G8LDFISH_INTERNAL_RETRY_LAUNCH="$internal_retry_launch"
 export G8LDFISH_INTERNAL_RETRY_LAUNCH
+unset INTEGRATION_BRANCH_OVERRIDE INTEGRATION_BASE_COMMIT
 
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
@@ -124,6 +125,23 @@ if [[ -n "$verification_level_override" ]]; then
 fi
 _require_git_repo
 _acquire_project_command_lock run
+
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  [[ "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}" =~ ^[0-9]+$ ]] \
+    || _error "Retry launch is missing its source run id. Start retries with 'g8ldfish retry'."
+  [[ "${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+    || _error "Retry launch has an invalid source integration commit. Start retries with 'g8ldfish retry'."
+  [[ "${G8LDFISH_INTERNAL_RETRY_BASELINE_KIND:-}" == 'integration_branch' || "${G8LDFISH_INTERNAL_RETRY_BASELINE_KIND:-}" == 'inherited_retry' || "${G8LDFISH_INTERNAL_RETRY_BASELINE_KIND:-}" == 'base_branch' ]] \
+    || _error "Retry launch has an invalid source baseline kind. Start retries with 'g8ldfish retry'."
+  if [[ -n "${G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH:-}" ]]; then
+    git check-ref-format --branch "$G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH" > /dev/null 2>&1 \
+      || _error "Retry launch has an invalid source integration branch. Start retries with 'g8ldfish retry'."
+  fi
+  git -C "$PROJECT_ROOT" cat-file -e "${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT}^{commit}" 2>/dev/null \
+    || _error "Retry source commit '${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT}' is unavailable. Restore the selected source run branch before retrying."
+elif [[ -n "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}" ]]; then
+  _error "Retry lineage was provided without an internal retry launch. Start retries with 'g8ldfish retry'."
+fi
 
 # Startup repair runs before scheduling so stale records can become real result
 # files instead of stranding tickets in "running" forever.
@@ -164,6 +182,13 @@ if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' ]]; then
   fi
 fi
 _create_run "$run_requested" "$initial_tickets_json"
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  INTEGRATION_BRANCH="$(_integration_branch_name "$RUN_ID")"
+  INTEGRATION_DIR="$(_orchestrator_worktrees_root)/$RUN_ID/integration"
+  export INTEGRATION_BRANCH INTEGRATION_DIR
+  _write_run_metadata
+  unset INTEGRATION_BRANCH INTEGRATION_DIR
+fi
 max_parallel="${max_parallel:-${MAX_PARALLEL:-1}}"
 if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
