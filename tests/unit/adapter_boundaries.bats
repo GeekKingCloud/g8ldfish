@@ -16,6 +16,15 @@ setup() {
     )"
     [[ -n "${names//[[:space:]]/}" ]]
     pattern="$(printf "%s\n" "$names" | paste -sd "|" -)"
+    reference_pattern="adapters/(ticket_managers|coding_agents)/(${pattern})(/|$)|([[:alnum:]_]*(adapter|coding_agent)[[:alnum:]_]*)[[:space:]]*(=|==|!=)[^[:alnum:]_-]*(${pattern})([^[:alnum:]_-]|$)|(^|[[:space:]|])(${pattern})([|)]|$)|(^|[[:space:];])exec[[:space:]]+(${pattern})([[:space:];]|$)|(^|[[:space:];])command[[:space:]]+(-[[:alnum:]-]+[[:space:]]+)*(${pattern})([[:space:];]|$)|^[[:space:]]*(${pattern})([[:space:]]|$)"
+    sample_name="$(printf "%s\n" "$names" | sed -n "1p")"
+    printf "adapter=\"%s\"\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "  %s)\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "  custom|%s)\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "exec %s --json\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "command -v %s\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "%s --json\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    ! printf "ordinary %s prose\n" "$sample_name" | grep -E -i -q "$reference_pattern"
     if find . \
       \( -path "./adapters/ticket_managers/*" \
         -o -path "./adapters/coding_agents/*" \
@@ -30,7 +39,7 @@ setup() {
         ! -name CHANGELOG.md \
         ! -name .gitignore \
         -print0 |
-      xargs -0 grep -I -E -i -n "$pattern"; then
+      xargs -0 grep -I -E -i -n "$reference_pattern"; then
       exit 1
     fi
   '

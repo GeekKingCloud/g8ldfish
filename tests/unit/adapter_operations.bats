@@ -27,7 +27,12 @@ run_adapter_operation_helper() {
     '
 }
 
+use_coding_agent_operation_fallback() {
+  rm -f "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+}
+
 @test "_adapter_operation_run_operation_raw accepts valid adapter output even when managed coding agent exits nonzero" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -101,6 +106,7 @@ SCRIPT
 }
 
 @test "_adapter_operation_run_operation_raw falls back to the coding-agent adapter when no operation runner exists" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -206,6 +212,7 @@ SCRIPT
 }
 
 @test "_adapter_operation_run_operation_raw scopes git safe directories to project run and repo" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -290,6 +297,7 @@ SCRIPT
 }
 
 @test "_adapter_operation_run_operation_raw executes coding-agent fallback adapter operations" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -369,6 +377,7 @@ JSON
 }
 
 @test "list_tickets rejects nested ticket arrays instead of repairing adapter output" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -398,6 +407,7 @@ SCRIPT
 }
 
 @test "list_tickets rejects nested non-canonical tickets before normalization" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -427,6 +437,7 @@ SCRIPT
 }
 
 @test "ticket_policy invalid JSON fails before status helpers return empty strings" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -463,6 +474,7 @@ SCRIPT
 }
 
 @test "successful adapter operation logs are verbose-only" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -538,6 +550,7 @@ SCRIPT
 }
 
 @test "_adapter_operation_write_ticket_file preserves existing cache when adapter read fails" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -626,6 +639,11 @@ SCRIPT
 
 @test "_adapter_operation_write_operation_prompt_file redacts project adapter override values" {
   mkdir -p "$CONFIG_ROOT/internal/adapters/ticket_managers"
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env" <<'EOF'
+# Stub adapter runtime config
+STUB_TOKEN=""
+STUB_TEAM_ID=""
+EOF
   cat > "$CONFIG_ROOT/internal/adapters/ticket_managers/stub.env" <<'EOF'
 # Local service credentials
 STUB_TOKEN="secret-token"
@@ -695,6 +713,7 @@ EOF
 }
 
 @test "_adapter_operation_post_ticket_comment writes concrete actor to adapter request" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -723,6 +742,7 @@ SCRIPT
 }
 
 @test "_adapter_operation_post_ticket_comment omits generic agent sentinel from adapter request" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -751,6 +771,7 @@ SCRIPT
 }
 
 @test "_adapter operation mutation failures report generic adapter mutation failure" {
+  use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then

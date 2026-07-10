@@ -576,6 +576,8 @@ EOF
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unsupported config key GIT_REMOTE"* ]]
+  grep -q '^GIT_REMOTE=upstream$' "$CONFIG_FILE"
+  [ -z "$(find "$CONFIG_ROOT" -maxdepth 1 -type f \( -name 'config.env.tmp.*' -o -name 'config.env.dynamic.*' \) -print)" ]
 }
 
 @test "adapter runtime config rejects unsafe syntax in documented keys" {

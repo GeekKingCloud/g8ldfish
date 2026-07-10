@@ -124,6 +124,7 @@ SCRIPT
 }
 
 @test "run does not leave zero-byte ticket cache when adapter get_ticket dies during queueing" {
+  rm -f "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]; then
@@ -590,8 +591,7 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" =~ Worker\ ticket\ \#1\ launching\ stub\ agent\ 001-1\ \(model=default,\ started_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[-+][0-9]{2}:[0-9]{2}),\ timeout_w_buffer=[0-9]+s,\ forced_end=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[-+][0-9]{2}:[0-9]{2}),\ log= ]]
-  [[ "$output" =~ Ticket\ \#1\ failed\ with\ agent_failed\ after\ [0-9]+s\;\ manual\ review\ needed\. ]]
+  [[ "$output" != *"launching stub agent"* ]]
   [[ "$output" == *"Issues"* ]]
   [[ "$output" == *"Ticket 1 (failed)"* ]]
   [[ "$output" == *"Reason: agent_failed"* ]]
@@ -2058,7 +2058,7 @@ SCRIPT
   [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "" ]
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
-  adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish during run 001"
+  adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish_001 during run 001"
 }
 
 @test "run summary stays pending-proof while downstream tickets can build on integrated work" {
@@ -2489,6 +2489,7 @@ SCRIPT
 }
 
 @test "run routes independent verifier through selected coding-agent model" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
   mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
   cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -2924,6 +2925,7 @@ SCRIPT
 }
 
 @test "run respawns a fresh worker after independent verification fails" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFICATION_LEVEL=heavy
 EOF
@@ -3637,6 +3639,7 @@ SCRIPT
 }
 
 @test "run records independent verify timeout evidence" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFICATION_LEVEL=heavy
 VERIFY_CMD=true
@@ -3709,7 +3712,7 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [[ "$(adapter_ticket_comments_text 1)" == *"Recovered from stale In Progress state before orchestrator run 001."* ]]
-  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into g8ldfish during run 001."* ]]
+  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into g8ldfish_001 during run 001."* ]]
 }
 
 @test "run marks completed tickets done instead of in review" {

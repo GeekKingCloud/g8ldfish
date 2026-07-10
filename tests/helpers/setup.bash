@@ -313,6 +313,9 @@ elif [[ "\$phase" == "completion_assessment" && "\${ORCHESTRATOR_TEST_RUN_COMPLE
 elif [[ "\$phase" == "quality_review" && "\${ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
   printf '{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Default test quality review passed.","cap_reason":"","recommended_next_step":"integrate"}\n' > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
   worker_status=0
+elif [[ "\$phase" == "verify" && "\${ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_VERIFY_REPORT_FILE:-}" ]]; then
+  printf 'Default test independent verification passed.\n' > "\$ORCHESTRATOR_VERIFY_REPORT_FILE"
+  worker_status=0
 elif [[ "\$phase" == "orchestrator_brief" && "\${ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
   printf '{"ok":false,"error":"No test agent-task body configured for %s."}\n' "\$phase" > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
   worker_status=0

@@ -69,8 +69,12 @@ EOF
 {"ok":true,"worker_notes":"Adapter runtime notes for prompt coverage.","env":{}}
 JSON
 
-  mkdir -p "$CONFIG_ROOT/adapters/ticket_managers"
-  cat > "$CONFIG_ROOT/adapters/ticket_managers/stub.env" <<'EOF'
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/config.env" <<'EOF'
+# Stub adapter runtime config
+STUB_TOKEN=""
+EOF
+  mkdir -p "$CONFIG_ROOT/internal/adapters/ticket_managers"
+  cat > "$CONFIG_ROOT/internal/adapters/ticket_managers/stub.env" <<'EOF'
 # Local service credentials
 STUB_TOKEN="prompt-secret"
 EOF

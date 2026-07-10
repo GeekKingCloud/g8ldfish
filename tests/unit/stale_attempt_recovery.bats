@@ -70,7 +70,7 @@ JSON
 
 write_already_integrated_success_result() {
   local result_file="$ORCHESTRATOR_ROOT/runs/001/results/1.json"
-  local base_sha worker_commit integrated_commit
+  local base_sha worker_commit integrated_commit integration_branch
 
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" checkout -b worker/1-stale-complete "$base_sha" >/dev/null
@@ -78,7 +78,8 @@ write_already_integrated_success_result() {
   git -C "$PROJECT_ROOT" add recovered-result.txt
   git -C "$PROJECT_ROOT" commit -m "worker: #1 stale complete" >/dev/null
   worker_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
-  git -C "$PROJECT_ROOT" checkout -b g8ldfish "$base_sha" >/dev/null
+  integration_branch="$(_integration_branch_name 001)"
+  git -C "$PROJECT_ROOT" checkout -b "$integration_branch" "$base_sha" >/dev/null
   git -C "$PROJECT_ROOT" cherry-pick "$worker_commit" >/dev/null
   integrated_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" checkout main >/dev/null
@@ -86,6 +87,7 @@ write_already_integrated_success_result() {
   jq -n \
     --arg worker_commit "$worker_commit" \
     --arg integrated_commit "$integrated_commit" \
+    --arg integration_branch "$integration_branch" \
     '{
       id: "1",
       title: "stale complete",
@@ -96,7 +98,7 @@ write_already_integrated_success_result() {
       worktree: "",
       commit_sha: $worker_commit,
       integrated_commit_sha: $integrated_commit,
-      integration_branch: "g8ldfish_001",
+      integration_branch: $integration_branch,
       phase: "completed",
       attempt: 1,
       summary: "Worker passed.",

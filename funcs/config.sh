@@ -1111,7 +1111,7 @@ _timestamp() {
 
 # ── Config Sync And Validation ────────────────────────────────────────────────
 _sync_config_vars() {
-  local file="$1" tmp dynamic_file line trimmed key rhs value known_keys
+  local file="$1" tmp dynamic_file line trimmed key rhs value known_keys default_rhs default_value
 
   tmp="${file}.tmp.$$"
   dynamic_file="${file}.dynamic.$$"
@@ -1127,14 +1127,24 @@ _sync_config_vars() {
     rhs="${BASH_REMATCH[2]}"
 
     if [[ "$known_keys" != *" $key "* ]]; then
-      _config_key_is_dynamic_project_key "$key" || continue
+      _config_key_is_dynamic_project_key "$key" \
+        || {
+          rm -f "$tmp" "$dynamic_file"
+          _error "Unsupported config key $key in $file. Use the keys from the generated config template."
+        }
     fi
     if ! _config_parse_value_into value "$rhs"; then
+      rm -f "$tmp" "$dynamic_file"
       _error "Invalid config value for $key in $file. Use a plain KEY=value assignment or quote the value."
     fi
 
     if _config_key_is_dynamic_project_key "$key"; then
       printf '%s\n' "$(_format_env_assignment "$key" "$value")" >> "$dynamic_file"
+      continue
+    fi
+
+    default_rhs="$(_config_default_value "$key")"
+    if _config_parse_value_into default_value "$default_rhs" && [[ "$value" == "$default_value" ]]; then
       continue
     fi
     _set_config_value_in_file "$tmp" "$key" "$value"
