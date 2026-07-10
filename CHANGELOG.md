@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added `run --restart RUN_ID|latest --dangerous` to restore an authoritative source cohort and rerun it from its captured base, with independent `--tickets` execution scoping, dependency preflight, verified compensating rollback, and write-ahead recovery for interrupted restoration.
+- Added `run --restart [RUN_ID|latest] --dangerous` to restore an authoritative source cohort and rerun it from its captured base, defaulting to the latest run, with independent `--tickets` execution scoping, dependency preflight, verified compensating rollback, and write-ahead recovery for interrupted restoration.
 - Expanded immutable run cohorts with exact base commits and initial Goldfish-owned ticket state so destructive restart fails closed instead of inferring queue history.
 - Added natural-language source hints for `scan --from` and `spec --from`; non-path hints are resolved by a coding-agent task into existing local files or folders before the normal validated aggregation step.
 - Changed `run` to block before ticket loading when project context or spec are missing, empty, or still the shipped example, with interactive setup prompts for current-state and future-state source material.

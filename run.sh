@@ -7,7 +7,7 @@
 # Aliases: swim, execute
 #
 # Options:
-#   --restart <run>    Restore the complete source cohort and rerun it from its original base
+#   --restart [run]    Restore the complete source cohort (default: latest)
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
 #   --verify <level>   Verification level: low, medium, or heavy
@@ -62,9 +62,13 @@ normalize_run_selector() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --restart)
-      [[ $# -lt 2 || "$2" == --* ]] && _error '--restart requires a run id or latest.'
-      restart_requested="$2"
-      shift 2 ;;
+      if [[ $# -ge 2 && "$2" != --* ]]; then
+        restart_requested="$2"
+        shift 2
+      else
+        restart_requested='latest'
+        shift
+      fi ;;
     --parallel)
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"

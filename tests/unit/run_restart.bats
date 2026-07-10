@@ -85,7 +85,7 @@ SCRIPT
   [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "1,2" ]
   [ "$(jq -r '.base.commit' "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json")" = "$original_base" ]
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" --restart latest --dangerous --verify low --quiet --json
+  run bash "$ORCHESTRATOR_REPO/run.sh" --restart --dangerous --verify low --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "002" ]
   [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "1,2" ]
@@ -622,10 +622,6 @@ JSON
 JSON
   write_restart_source 001 '["1"]'
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" --restart --dangerous --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"--restart requires a run id or latest"* ]]
-
   run bash "$ORCHESTRATOR_REPO/run.sh" --restart 001 --quiet --json
   [ "$status" -eq 1 ]
   [[ "$output" == *"run --restart requires --dangerous"* ]]
@@ -641,6 +637,7 @@ JSON
 @test "run help exposes the restart contract" {
   run bash "$ORCHESTRATOR_REPO/run.sh" --help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"--restart <run>"* ]]
+  [[ "$output" == *"--restart [run]"* ]]
+  [[ "$output" == *"default: latest"* ]]
   [[ "$output" == *"Restore the complete source cohort"* ]]
 }

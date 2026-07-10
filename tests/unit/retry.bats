@@ -460,6 +460,9 @@ EOF
 ]}
 JSON
   write_failed_run_summary 001 1
+  jq '.failed = ["1", "2"]' \
+    "$ORCHESTRATOR_ROOT/runs/001/summary.json" > "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/summary.json"
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" --backlog
   [ "$status" -eq 0 ]
@@ -467,7 +470,7 @@ JSON
   [[ "$output" == *"Retry source run 001 checked 2 ticket(s): 2 moved to Ready, 0 already Ready, 0 failure counter(s) cleared, 0 approval hold(s) cleared, 0 size bump(s)."* ]]
   [[ "$output" == *"Cleanup checked process/artifact state: 0 registered process record(s), 0 unregistered runtime process(es), run artifact archive: skipped (0), reset branch cleanup: skipped (0)."* ]]
   [[ "$output" == *"Retry prepared 2 ticket(s) from run 001; launching fresh run 002."* ]]
-  [[ "$output" == *"Starting orchestration (parallel=1, verification=medium)."* ]]
+  [[ "$output" == *"Starting orchestration (parallel=1, verification=medium, ticket_scope=1,2)."* ]]
   [[ "$output" == *"Loading 2 ticket detail(s) for this run."* ]]
   [[ "$output" != *"selected="* ]]
   [[ "$output" != *"Preparing ticket #1"* ]]
