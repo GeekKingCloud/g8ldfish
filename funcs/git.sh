@@ -186,8 +186,9 @@ _path_within_dir() {
 }
 
 # ── Worktree Archive And Cleanup ──────────────────────────────────────────────
-# Worker branches and worktrees are disposable, but the configured integration
-# branch is durable and must never be deleted by cleanup helpers.
+# Generic worktree cleanup may delete disposable worker branches, but it never
+# deletes run integration branches. Clean closeout uses a separate run-owned
+# helper only after the selected run evidence has been archived successfully.
 _worktrees_root_dir() {
   printf '%s' "$(_orchestrator_worktrees_root)"
 }
@@ -290,6 +291,84 @@ _delete_branch_if_allowed() {
   [[ "$branch" == worker/* || "$branch" =~ ^[0-9]+$ ]] || return 0
   _branch_exists "$branch" || return 0
   git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1 || true
+}
+
+_delete_abandoned_run_integration_branch() {
+  local run_id="$1" branch="${2:-}" ownership_verified="${3:-false}" current_branch branch_prefix
+
+  [[ "$ownership_verified" == 'true' ]] || return 1
+  [[ "$run_id" =~ ^[0-9]+$ ]] || return 0
+  [[ -n "$branch" ]] || branch="$(_integration_branch_name "$run_id")"
+  git check-ref-format --branch "$branch" > /dev/null 2>&1 || return 0
+  [[ "$branch" == *"_${run_id}" ]] || return 0
+  branch_prefix="${branch%"_${run_id}"}"
+  [[ -n "$branch_prefix" && "$branch_prefix" != worker/* ]] || return 0
+  [[ "$branch" == "$BASE_BRANCH" || "$branch" == 'main' || "$branch" == "${G8LDFISH_BRANCH:-g8ldfish}" ]] && return 0
+  current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
+  [[ -n "$current_branch" && "$branch" == "$current_branch" ]] && return 0
+  _branch_exists "$branch" || return 0
+  git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1
+}
+
+_run_integration_branch_ownership_is_valid() {
+  local run_id="$1" branch="$2" run_file recorded_branch established base_commit result_file integrated_commit branch_head worktree_path
+  local integrated_commits_json='[]'
+
+  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
+  [[ -f "$run_file" ]] || return 1
+  jq -e 'type == "object"' "$run_file" > /dev/null 2>&1 || return 1
+  recorded_branch="$(_jq_text '.integration_branch // empty' "$run_file")"
+  established="$(_jq_text 'if has("integration_branch_established") then .integration_branch_established else ((.integration_branch // "") != "") end' "$run_file")"
+  [[ "$recorded_branch" == "$branch" && "$established" == 'true' ]] || return 1
+  base_commit="$(_jq_text '.base.commit // .retry.source_commit // empty' "$run_file")"
+  [[ "$base_commit" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$base_commit" "$branch" > /dev/null 2>&1 || return 1
+
+  worktree_path="$(_worktree_path_for_branch "$branch" 2>/dev/null || true)"
+  if [[ -n "$worktree_path" ]] && _path_within_dir "$worktree_path" "$(_orchestrator_worktrees_root)/$run_id"; then
+    return 0
+  fi
+
+  for result_file in "$(_orchestrator_runs_root)/$run_id"/results/*.json; do
+    [[ -f "$result_file" ]] || continue
+    integrated_commit="$(_jq_text '.integrated_commit_sha // empty' "$result_file" 2>/dev/null || true)"
+    [[ -n "$integrated_commit" ]] || continue
+    git -C "$PROJECT_ROOT" merge-base --is-ancestor "$integrated_commit" "$branch" > /dev/null 2>&1 || return 1
+    integrated_commits_json="$(printf '%s\n' "$integrated_commits_json" | jq -c --arg commit "$integrated_commit" 'if index($commit) then . else . + [$commit] end')"
+  done
+  [[ "$(printf '%s\n' "$integrated_commits_json" | jq 'length')" -gt 0 ]] || return 1
+  branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  printf '%s\n' "$integrated_commits_json" | jq -e --arg head "$branch_head" 'index($head) != null' > /dev/null
+}
+
+_run_is_finalized_success() {
+  [[ "$(_run_finalization_state "$1")" == 'finalized' ]]
+}
+
+_run_finalization_state() {
+  local run_id="$1" summary_file run_file
+
+  summary_file="$(_run_summary_file_for_id "$run_id")"
+  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
+  if [[ -f "$summary_file" ]]; then
+    jq -e 'type == "object"' "$summary_file" > /dev/null 2>&1 || { printf 'unknown\n'; return 0; }
+    jq -r '
+      if has("backlog_complete") and (.backlog_complete | type) == "boolean" then
+        if .backlog_complete then "finalized" else "unfinished" end
+      elif (.status | type) == "string" then
+        .status as $status
+        | if $status == "completed" then "finalized"
+        elif (["active","blocked","partial_failure","failed"] | index($status)) != null then "unfinished"
+        else "unknown" end
+      else "unknown" end
+    ' "$summary_file"
+    return 0
+  fi
+  if [[ -f "$run_file" ]] && jq -e 'type == "object"' "$run_file" > /dev/null 2>&1; then
+    printf 'unfinished\n'
+  else
+    printf 'unknown\n'
+  fi
 }
 
 _archive_worktree_snapshot() {
@@ -413,15 +492,20 @@ _cleanup_worker_result_git_state() {
 }
 
 _run_integration_branch_for_id() {
-  local run_id="$1" run_file summary_file
+  local run_id="$1" run_file summary_file run_branch='' summary_branch=''
 
   run_file="$(_orchestrator_runs_root)/$run_id/run.json"
   summary_file="$(_orchestrator_runs_root)/$run_id/summary.json"
   if [[ -f "$run_file" ]]; then
-    jq -r '.integration_branch // empty' "$run_file"
-  elif [[ -f "$summary_file" ]]; then
-    jq -r '.integration_branch // empty' "$summary_file"
+    run_branch="$(jq -r '.integration_branch // empty' "$run_file")"
   fi
+  if [[ -f "$summary_file" ]]; then
+    summary_branch="$(jq -r '.integration_branch // empty' "$summary_file")"
+  fi
+  if [[ -n "$run_branch" && -n "$summary_branch" && "$run_branch" != "$summary_branch" ]]; then
+    _error "Run $run_id records conflicting integration branches in run.json and summary.json."
+  fi
+  printf '%s\n' "${run_branch:-$summary_branch}"
 }
 
 _run_integration_dir_for_id() {

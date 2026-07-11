@@ -28,11 +28,212 @@ write_timeout_run() {
     > "$ORCHESTRATOR_ROOT/runs/$run_id/tickets/${ticket_id}.json"
 }
 
+write_clean_cohort() {
+  local run_id="$1" ticket_ids_json="$2" base_commit ticket_id tickets_json='[]'
+  base_commit="$(git -C "$PROJECT_ROOT" rev-parse main)"
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/$run_id/tickets"
+  while IFS= read -r ticket_id; do
+    ticket_id="${ticket_id//$'\r'/}"
+    [[ -n "$ticket_id" ]] || continue
+    tickets_json="$(jq -nc --argjson existing "$tickets_json" --arg id "$ticket_id" '$existing + [{id:$id,title:("ticket " + $id),status:"Backlog",failure_count:0,approval_entry:null}]')"
+    jq -n --arg id "$ticket_id" '{id:$id,title:("ticket " + $id)}' > "$ORCHESTRATOR_ROOT/runs/$run_id/tickets/$ticket_id.json"
+  done < <(printf '%s\n' "$ticket_ids_json" | jq -r '.[]')
+  jq -n \
+    --arg run_id "$run_id" \
+    --arg captured_at '2026-07-11T00:00:00Z' \
+    --arg base_commit "$base_commit" \
+    --argjson ticket_ids "$ticket_ids_json" \
+    --argjson tickets "$tickets_json" \
+    '{schema_version:"1",run_id:$run_id,captured_at:$captured_at,base:{ref:"main",commit:$base_commit},ticket_ids:$ticket_ids,tickets:$tickets}' \
+    > "$ORCHESTRATOR_ROOT/runs/$run_id/ticket-cohort.json"
+  jq -n \
+    --arg run_id "$run_id" \
+    --arg branch "g8ldfish_${run_id}" \
+    --arg base_commit "$base_commit" \
+    '{run_id:$run_id,integration_branch:$branch,integration_branch_established:true,base:{ref:"main",commit:$base_commit}}' \
+    > "$ORCHESTRATOR_ROOT/runs/$run_id/run.json"
+}
+
 @test "clean requires dangerous outside an interactive terminal" {
   run bash "$ORCHESTRATOR_REPO/clean.sh" --quiet --json
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"clean requires --dangerous in non-interactive mode."* ]]
+}
+
+@test "clean keep requires a selector value" {
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --keep --dangerous --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"clean --keep requires latest or a run id."* ]]
+}
+
+@test "clean help documents retained retry state" {
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --help
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--keep RUN"* ]]
+  [[ "$output" == *"latest|RUN_ID"* ]]
+  [[ "$output" == *"complete retry state"* ]]
+}
+
+@test "clean rejects an unknown kept run before cleanup mutation" {
+  local record_file
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"unchanged","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
+  write_clean_cohort 001 '["1"]'
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+  jq -n '{pid:999999,run_id:"001",agent_id:"001-1",phase:"implement",process_status:"running",process_identity:"proc:gone"}' > "$record_file"
+
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --keep 999 --dangerous --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Run 999 is not active and cannot be kept."* ]]
+  [ -f "$record_file" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/failed-runs" ]
+}
+
+@test "clean keep rejects an overlapping restart transaction before mutation" {
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"protected","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
+  write_clean_cohort 001 '["1"]'
+  write_clean_cohort 002 '["1"]'
+  jq -n '{status:"partial_failure",source_run_id:"001",target_run_id:"003",restored_ticket_ids:["1"],applied_ticket_ids:["1"]}' > "$ORCHESTRATOR_ROOT/runs/001/restart.json"
+
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --keep 002 --dangerous --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Interrupted restart transaction overlaps kept run 002."* ]]
+  [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/002" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/restart.json")" = "partial_failure" ]
+}
+
+@test "clean keep refuses unregistered retained-run processes" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  _runtime_cleanup_unregistered_processes_json() {
+    jq -n '[{kind:"unregistered_runtime",pid:424242,run_id:"002",match_reason:"runs_path:node_runtime",action:"matched"}]'
+  }
+
+  run _clean_assert_no_unregistered_kept_processes 002
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unregistered or unscoped live g8ldfish runtime processes"* ]]
+}
+
+@test "clean keep latest preserves complete retry state and protects overlapping tickets" {
+  local kept_record kept_worktree base_commit tree kept_commit
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"kept overlap","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"old timeout","description":"two","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_clean_cohort 001 '["1","2"]'
+  write_clean_cohort 002 '["1"]'
+  jq -n '{status:"partial_failure",run_id:"001",failed:["1","2"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  jq -n '{status:"partial_failure",run_id:"002",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/results" "$ORCHESTRATOR_ROOT/runs/002/tmp/keep" "$ORCHESTRATOR_ROOT/runtime/processes"
+  jq -n '{id:"1",status:"failed",reason:"agent_timed_out"}' > "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+  jq -n '{id:"2",status:"failed",reason:"agent_timed_out"}' > "$ORCHESTRATOR_ROOT/runs/001/results/2.json"
+  printf 'keep\n' > "$ORCHESTRATOR_ROOT/runs/002/tmp/keep/data.txt"
+  printf '{"1":3,"2":2}\n' > "$ORCHESTRATOR_ROOT/failure-counts.json"
+  printf '{"tickets":[{"id":"1","run_id":"002","reason":"keep"},{"id":"2","run_id":"001","reason":"clean"}]}\n' > "$ORCHESTRATOR_ROOT/approval-pending.json"
+  kept_record="$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+  jq -n '{pid:999999,run_id:"002",agent_id:"002-1",phase:"implement",process_status:"running",process_identity:"proc:gone"}' > "$kept_record"
+  git -C "$PROJECT_ROOT" branch g8ldfish_001 main
+  git -C "$PROJECT_ROOT" branch g8ldfish_002 main
+  git -C "$PROJECT_ROOT" worktree add "$ORCHESTRATOR_ROOT/worktrees/001/integration" g8ldfish_001 > /dev/null
+  base_commit="$(git -C "$PROJECT_ROOT" rev-parse main)"
+  tree="$(git -C "$PROJECT_ROOT" rev-parse 'main^{tree}')"
+  kept_commit="$(printf 'retained integration work\n' | git -C "$PROJECT_ROOT" commit-tree "$tree" -p "$base_commit")"
+  git -C "$PROJECT_ROOT" update-ref refs/heads/g8ldfish_002 "$kept_commit"
+  kept_worktree="$ORCHESTRATOR_ROOT/worktrees/002/1-kept"
+  git -C "$PROJECT_ROOT" worktree add -b worker/1-kept "$kept_worktree" main > /dev/null
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --keep latest --backlog --scale --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.kept_run_id')" = "002" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.kept_ticket_ids | join(",")')" = "1" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_ids | join(",")')" = "001" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.tickets | map(.id) | join(",")')" = "2" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 1 size)" = "S" ]
+  [ "$(jq -r '.["1"]' "$ORCHESTRATOR_ROOT/failure-counts.json")" -eq 3 ]
+  [ "$(jq -r '[.tickets[] | select((.id | tostring) == "1")] | length' "$ORCHESTRATOR_ROOT/approval-pending.json")" -eq 1 ]
+  [ "$(adapter_ticket_field 2 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 2 size)" = "M" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/002" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/002/tmp/keep/data.txt" ]
+  [ -d "$kept_worktree" ]
+  [ -f "$kept_record" ]
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/worker/1-kept
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish_002
+  ! git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish_001
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ -n "$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/summary.json' -print -quit)" ]
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  [ "$(_clean_resolve_kept_run_id 2)" = "002" ]
+  retry_lineage_json="$(_retry_source_lineage_before_prep_json 002)"
+  _retry_validate_lineage_head 002 "$(printf '%s\n' "$retry_lineage_json" | jq -r '.source_commit_before_prep')"
+  [ "$(printf '%s\n' "$retry_lineage_json" | jq -r '.source_run_id')" = "002" ]
+  [ "$(_clean_unfinished_ticket_cohort_ids_json 002 | jq -r 'join(",")')" = "1" ]
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 002 --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "003" ]
+  [ "$(jq -r '.retry.source_run_id' "$ORCHESTRATOR_ROOT/runs/003/run.json")" = "002" ]
+  [ "$(jq -r '.retry.source_commit' "$ORCHESTRATOR_ROOT/runs/003/run.json")" = "$kept_commit" ]
+}
+
+@test "clean rejects conflicting integration metadata before archival or branch deletion" {
+  write_backlog <<'JSON'
+{"tickets":[]}
+JSON
+  write_clean_cohort 001 '[]'
+  jq -n '{status:"blocked",run_id:"001",integration_branch:"other_001",failed:[],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  git -C "$PROJECT_ROOT" branch g8ldfish_001 main
+  git -C "$PROJECT_ROOT" branch other_001 main
+
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --dangerous --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"conflicting integration branches"* ]]
+  [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/failed-runs" ]
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish_001
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/other_001
+}
+
+@test "clean preserves finalized integration branches while deleting abandoned ones" {
+  write_backlog <<'JSON'
+{"tickets":[]}
+JSON
+  write_clean_cohort 001 '[]'
+  write_clean_cohort 002 '[]'
+  jq -n '{status:"completed",backlog_complete:true,run_id:"001",processed:[],failed:[],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  jq -n '{status:"blocked",backlog_complete:false,run_id:"002",processed:[],failed:[],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+  base_commit="$(git -C "$PROJECT_ROOT" rev-parse main)"
+  jq -n --arg base_commit "$base_commit" '{run_id:"002",integration_branch:"oldfish_002",integration_branch_established:true,base:{ref:"main",commit:$base_commit}}' > "$ORCHESTRATOR_ROOT/runs/002/run.json"
+  git -C "$PROJECT_ROOT" branch g8ldfish_001 main
+  git -C "$PROJECT_ROOT" branch oldfish_002 main
+  git -C "$PROJECT_ROOT" worktree add "$ORCHESTRATOR_ROOT/worktrees/002/integration" oldfish_002 > /dev/null
+
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish_001
+  ! git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/oldfish_002
+  [ "$(printf '%s\n' "$output" | jq -r '.actions.deleted_branches | join(",")')" = "oldfish_002" ]
 }
 
 @test "clean backlog scale prepares tickets and does not launch a run" {
@@ -67,7 +268,7 @@ JSON
   [ -z "$(find "$ORCHESTRATOR_ROOT/runs" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)" ]
 }
 
-@test "clean prepares backlog tickets before reporting archive failure" {
+@test "clean leaves ticket state unchanged when archive publication fails" {
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   _load_config
   write_backlog <<'JSON'
@@ -78,7 +279,7 @@ JSON
 JSON
   write_timeout_run 001 1
 
-  _clean_archive_run_artifacts() {
+  _clean_stage_run_evidence_json() {
     jq -n '[{
       ok:false,
       run_id:"001",
@@ -96,8 +297,8 @@ JSON
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"Clean could not fully archive selected run artifacts."* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
-  [ "$(adapter_ticket_field 2 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
 }
 
 @test "archive copy fallback omits run tmp artifacts" {
@@ -140,6 +341,26 @@ SCRIPT
   [ ! -e "$dest_path/tmp" ]
   [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs/source-run" -maxdepth 1 -name 'run.tmp.omitted.*' -type d -print -quit)" ]
   [ ! -e "$source_path" ]
+}
+
+@test "clean refreshes staged evidence after recovery before destructive finalization" {
+  local staged_json refreshed_json archive_file
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_clean_cohort 001 '[]'
+  printf '{"phase":"before"}\n' > "$ORCHESTRATOR_ROOT/runs/001/state.json"
+
+  staged_json="$(_clean_stage_run_evidence_json '["001"]')"
+  archive_file="$(printf '%s\n' "$staged_json" | jq -r '.[0].archive_dir')/run/state.json"
+  [ "$(jq -r '.phase' "$archive_file")" = "before" ]
+
+  printf '{"phase":"recovered"}\n' > "$ORCHESTRATOR_ROOT/runs/001/state.json"
+  refreshed_json="$(_clean_refresh_staged_run_evidence_json "$staged_json")"
+
+  [ "$(printf '%s\n' "$refreshed_json" | jq -r '.[0].ok')" = "true" ]
+  [ "$(printf '%s\n' "$refreshed_json" | jq -r '.[0].artifacts[0].action')" = "refreshed_copy" ]
+  [ "$(jq -r '.phase' "$archive_file")" = "recovered" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
 }
 
 @test "archive copy fallback succeeds when locked run tmp must be retained" {
@@ -236,8 +457,14 @@ SCRIPT
       action:"terminated"
     }]'
   }
-  _clean_archive_run_artifacts() {
+  _clean_stage_run_evidence_json() {
     jq -n '[{ok:true,run_id:"001",archive_dir:"/archive",artifacts:[],cleaned_worktrees:[]}]'
+  }
+  _clean_refresh_staged_run_evidence_json() {
+    printf '%s\n' "$1"
+  }
+  _clean_finalize_staged_run_artifacts_json() {
+    jq -n '[{ok:true,run_id:"001",archive_dir:"/archive",artifacts:[],cleaned_worktrees:[],integration_branch_deleted:false}]'
   }
 
   prep_json="$(_clean_prepare_all_runs_json failed false)"
@@ -295,7 +522,7 @@ JSON
       action:"stop_failed"
     }]'
   }
-  _clean_archive_run_artifacts() {
+  _clean_stage_run_evidence_json() {
     printf 'called\n' > "$TEST_ROOT/unexpected-archive"
     jq -n '[]'
   }

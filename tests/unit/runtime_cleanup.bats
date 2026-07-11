@@ -196,6 +196,24 @@ EOF
   [ "$(printf '%s\n' "$output" | jq -r '.[0].action')" = "stop_failed" ]
 }
 
+@test "unregistered runtime dry run reports matches without signaling" {
+  run_runtime_cleanup_helper '
+    _runtime_cleanup_posix_protected_pids_json() { printf "[]\n"; }
+    _process_identity_token() { printf "proc:100\n"; }
+    _signal_pid_tree() { printf "signalled\n" > "$TEST_ROOT/unexpected-signal"; }
+    result="$(_runtime_cleanup_unregistered_processes_from_process_list_json "[]" true <<EOF
+424242 $ORCHESTRATOR_ROOT/runs/001/tmp/node server.js
+EOF
+)"
+    printf "%s\n" "$result"
+    test ! -f "$TEST_ROOT/unexpected-signal"
+  '
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.[0].action')" = "matched" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.[0].run_id')" = "001" ]
+}
+
 @test "unregistered POSIX cleanup revalidates command scope before signal" {
   run_runtime_cleanup_helper '
     _process_identity_token() { printf "proc:100\n"; }

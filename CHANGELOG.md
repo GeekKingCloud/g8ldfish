@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `g8ldfish clean --keep latest|RUN_ID` to preserve one active run as a complete retry source while cleaning other run state, including overlap-safe protection for its ticket cohort.
+- Changed clean branch closeout to delete unfinished run integration branches only after successful evidence archival while retaining finalized successful integration branches.
 - Fixed clean worker branches with agent-created commits being misclassified as already satisfied, which discarded verified ticket work before integration.
 - Added exact worker-base, worktree, branch, and attempt-result provenance so retries and stale recovery fail closed instead of combining mismatched evidence.
 - Changed multi-commit integration to build the complete candidate in an isolated worktree before atomically advancing the integration branch.

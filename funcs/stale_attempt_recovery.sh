@@ -579,6 +579,16 @@ _stale_attempt_recover_records_json() {
 }
 
 _stale_attempt_recover_runs_json() {
-  local run_ids_json="$1"
-  _stale_attempt_recover_records_json "$(_stale_attempt_records_for_runs_json "$run_ids_json")"
+  local run_ids_json="$1" excluded_ticket_ids_json="${2:-[]}" records_json filtered_json='[]' record_json ticket_id
+
+  records_json="$(_stale_attempt_records_for_runs_json "$run_ids_json")"
+  while IFS= read -r record_json; do
+    [[ -n "$record_json" ]] || continue
+    ticket_id="$(_stale_attempt_ticket_id_from_record "$record_json" 2>/dev/null || true)"
+    if [[ -n "$ticket_id" ]] && printf '%s\n' "$excluded_ticket_ids_json" | jq -e --arg id "$ticket_id" 'index($id) != null' > /dev/null; then
+      continue
+    fi
+    filtered_json="$(jq -nc --argjson existing "$filtered_json" --argjson record "$record_json" '$existing + [$record]')"
+  done < <(printf '%s\n' "$records_json" | jq -c '.[]?')
+  _stale_attempt_recover_records_json "$filtered_json"
 }

@@ -506,10 +506,31 @@ _restart_has_nonterminal_transaction() {
 }
 
 _restart_recover_incomplete_transactions() {
-  local mode="${1:-execution}" plan_file plan_json transaction_status recovered_count=0
+  local mode="${1:-execution}" protected_run_id="${2:-}" protected_ticket_ids_json="${3:-[]}"
+  local plan_file plan_json transaction_status recovered_count=0 plan_source_run_id plan_target_run_id plan_container_run_id plan_ticket_ids_json protection_overlap
 
   for plan_file in "$(_orchestrator_runs_root)"/*/restart.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/restart.json; do
     [[ -f "$plan_file" ]] || continue
+    if [[ -n "$protected_run_id" ]]; then
+      plan_source_run_id="$(_jq_text '.source_run_id // empty' "$plan_file" 2>/dev/null || true)"
+      plan_target_run_id="$(_jq_text '.target_run_id // .run_id // empty' "$plan_file" 2>/dev/null || true)"
+      plan_container_run_id="$(basename "$(dirname "$plan_file")")"
+      plan_ticket_ids_json="$(jq -c '[.restored_ticket_ids[]?, .selected_ticket_ids[]?, .applied_ticket_ids[]?, .rolled_back_ticket_ids[]?, .unresolved_ticket_ids[]?, .in_flight_ticket_id? | select(. != null) | tostring] | unique' "$plan_file" 2>/dev/null || printf '[]\n')"
+      protection_overlap="$(jq -nc \
+        --arg protected_run "$protected_run_id" \
+        --arg source_run "$plan_source_run_id" \
+        --arg target_run "$plan_target_run_id" \
+        --arg container_run "$plan_container_run_id" \
+        --argjson protected_tickets "$protected_ticket_ids_json" \
+        --argjson plan_tickets "$plan_ticket_ids_json" '
+          ($protected_run == $source_run)
+          or ($protected_run == $target_run)
+          or ($protected_run == $container_run)
+          or (($protected_tickets - ($protected_tickets - $plan_tickets)) | length > 0)
+        ')"
+      [[ "$protection_overlap" == 'false' ]] \
+        || _error "Interrupted restart transaction overlaps kept run $protected_run_id. Resume or retry that run before cleaning other run state: $plan_file"
+    fi
     transaction_status="$(_jq_text '.status // empty' "$plan_file" 2>/dev/null || true)"
     if [[ "$transaction_status" == 'partial_failure' ]]; then
       if [[ "$mode" == 'destructive_clean' ]]; then

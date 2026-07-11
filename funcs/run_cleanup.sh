@@ -38,6 +38,57 @@ _clean_all_run_ids_json() {
   printf '%s\n' "$ids_json"
 }
 
+_clean_resolve_kept_run_id() {
+  local selector="${1:-}" run_id all_run_ids_json
+
+  [[ -n "$selector" ]] || _error 'clean --keep requires latest or a run id.'
+  all_run_ids_json="$(_clean_all_run_ids_json)"
+  if [[ "$selector" == 'latest' ]]; then
+    run_id="$(printf '%s\n' "$all_run_ids_json" | jq -r '[.[] | select(test("^[0-9]+$")) | {raw:., number:(tonumber)}] | sort_by(.number) | last.raw // empty')"
+  elif [[ "$selector" =~ ^[0-9]+$ ]]; then
+    run_id="$(printf '%03d' "$((10#$selector))")"
+  else
+    _error "Invalid clean --keep run selector: $selector. Use latest or a numeric run id."
+  fi
+
+  [[ -n "$run_id" ]] || _error 'No active g8ldfish run is available to keep.'
+  printf '%s\n' "$all_run_ids_json" | jq -e --arg id "$run_id" 'index($id) != null' > /dev/null \
+    || _error "Run $run_id is not active and cannot be kept."
+  [[ -d "$(_orchestrator_runs_root)/$run_id" ]] \
+    || _error "Run $run_id has no active run artifacts and cannot be kept as a retry source."
+  _clean_ticket_cohort_ids_json "$run_id" > /dev/null
+  printf '%s\n' "$run_id"
+}
+
+_clean_assert_kept_run_is_quiescent() {
+  local run_id="$1" record_file record_run_id process_status pid process_identity identity_status
+
+  for record_file in "$(_process_registry_root)"/*.json; do
+    [[ -f "$record_file" ]] || continue
+    record_run_id="$(_jq_text '.run_id // empty' "$record_file" 2>/dev/null || true)"
+    [[ "$record_run_id" == "$run_id" ]] || continue
+    process_status="$(_jq_text '.process_status // empty' "$record_file" 2>/dev/null || true)"
+    [[ "$process_status" == 'agent_exited' ]] && continue
+    pid="$(_jq_text '.pid // empty' "$record_file" 2>/dev/null || true)"
+    process_identity="$(_jq_text '.process_identity // empty' "$record_file" 2>/dev/null || true)"
+    identity_status="$(_process_identity_status "$pid" "$process_identity")"
+    case "$identity_status" in
+      matched|missing_identity|unverified)
+        _error "Run $run_id still has live or unverifiable worker process $pid. Cancel or resume it before using clean --keep."
+        ;;
+    esac
+  done
+}
+
+_clean_assert_no_unregistered_kept_processes() {
+  local run_id="$1" matches_json blocking_json
+
+  matches_json="$(_runtime_cleanup_unregistered_processes_json '[]' true)"
+  blocking_json="$(printf '%s\n' "$matches_json" | jq -c --arg run_id "$run_id" '[.[]? | select((.run_id // "") == $run_id or (.run_id // "") == "")]')"
+  [[ "$(printf '%s\n' "$blocking_json" | jq 'length')" -eq 0 ]] \
+    || _error "Run $run_id has unregistered or unscoped live g8ldfish runtime processes. Cancel or resume it before using clean --keep."
+}
+
 # ── Retry Candidate Selection ─────────────────────────────────────────────────
 _clean_ids_from_failure_counts_json() {
   printf '%s\n' "$(_adapter_operation_failure_counts)" | jq -c 'keys | map(tostring)'
@@ -621,7 +672,7 @@ _clean_rollback_ticket_prep_transaction_json() {
 }
 
 _clean_recover_incomplete_ticket_prep() {
-  local transaction_file status rollback_json transaction_run_ids_json quiesced_json stop_failures
+  local protected_run_id="${1:-}" protected_ticket_ids_json="${2:-[]}" transaction_file status rollback_json transaction_run_ids_json transaction_ticket_ids_json overlap_count quiesced_json stop_failures
 
   transaction_file="$(_clean_ticket_prep_transaction_file)"
   [[ -f "$transaction_file" ]] || return 0
@@ -633,6 +684,13 @@ _clean_recover_incomplete_ticket_prep() {
       ;;
     preparing|partial_failure)
       transaction_run_ids_json="$(jq -c '.run_ids // []' "$transaction_file" 2>/dev/null || printf '[]\n')"
+      transaction_ticket_ids_json="$(jq -c '.ticket_ids // [] | map(tostring)' "$transaction_file" 2>/dev/null || printf '[]\n')"
+      if [[ -n "$protected_run_id" ]]; then
+        overlap_count="$(jq -nc --arg run_id "$protected_run_id" --argjson runs "$transaction_run_ids_json" --argjson protected "$protected_ticket_ids_json" --argjson tickets "$transaction_ticket_ids_json" \
+          'if (($runs | index($run_id)) != null) or (($protected - ($protected - $tickets)) | length > 0) then 1 else 0 end')"
+        [[ "$overlap_count" -eq 0 ]] \
+          || _error "Interrupted ticket preparation overlaps kept run $protected_run_id. Resume or retry that run before cleaning other run state."
+      fi
       if ! quiesced_json="$(_clean_quiesce_run_processes_json "$transaction_run_ids_json")"; then
         stop_failures="$(printf '%s\n' "$quiesced_json" | jq -r '
           [.[]? | select(.action == "stop_failed")
@@ -804,12 +862,16 @@ _clean_log_cleanup_summary() {
 
 # ── Startup And Process Cleanup ───────────────────────────────────────────────
 _clean_safe_startup_cleanup() {
-  local stale_process_records_count="${1:-0}" stale_command_locks_count="${2:-0}"
+  local stale_process_records_count="${1:-0}" stale_command_locks_count="${2:-0}" protected_run_id="${3:-}"
   local runtime_cleanup_count
 
   git -C "$PROJECT_ROOT" worktree prune > /dev/null 2>&1 || true
-  _cleanup_finalized_git_state
-  runtime_cleanup_count="$(_cleanup_stale_project_runtime_servers)"
+  if [[ -n "$protected_run_id" ]]; then
+    runtime_cleanup_count=0
+  else
+    _cleanup_finalized_git_state
+    runtime_cleanup_count="$(_cleanup_stale_project_runtime_servers)"
+  fi
 
   _run_logf \
     'Startup cleanup checked: %s stale process record(s) removed, %s stale command lock(s) cleared, %s stale project runtime server process(es) stopped.' \
@@ -836,7 +898,7 @@ _clean_remove_run_tmp_json() {
 }
 
 _clean_cleanup_run_git_state() {
-  local run_id="$1" run_worktrees_dir worktree role branch cleaned_json='[]'
+  local run_id="$1" delete_abandoned_integration="${2:-false}" run_worktrees_dir worktree role branch branch_deleted cleaned_json='[]'
   local integration_branch
 
   run_worktrees_dir="$(_orchestrator_worktrees_root)/$run_id"
@@ -851,13 +913,19 @@ _clean_cleanup_run_git_state() {
       branch="$(_worktree_branch_from_path "$worktree" 2>/dev/null || true)"
       _delete_worktree_directory "$worktree"
       _delete_branch_if_allowed "$branch"
-      cleaned_json="$(printf '%s\n' "$cleaned_json" | jq -c --arg path "$worktree" --arg role "$role" --arg branch "$branch" '. + [{path:$path, role:$role, branch:(if $branch == "" then null else $branch end)}]')"
+      branch_deleted='false'
+      [[ -z "$branch" ]] || { _branch_exists "$branch" || branch_deleted='true'; }
+      cleaned_json="$(printf '%s\n' "$cleaned_json" | jq -c --arg path "$worktree" --arg role "$role" --arg branch "$branch" --argjson branch_deleted "$branch_deleted" '. + [{path:$path, role:$role, branch:(if $branch == "" then null else $branch end), branch_deleted:$branch_deleted}]')"
     done < <(find "$run_worktrees_dir" -mindepth 1 -maxdepth 1 -type d | sort)
     rmdir "$run_worktrees_dir" 2>/dev/null || true
   fi
 
   integration_branch="$(_integration_branch_name "$run_id")"
-  _delete_branch_if_allowed "$integration_branch"
+  if [[ "$delete_abandoned_integration" == 'true' ]]; then
+    _delete_abandoned_run_integration_branch "$run_id" || true
+  else
+    _delete_branch_if_allowed "$integration_branch"
+  fi
   git -C "$PROJECT_ROOT" worktree prune > /dev/null 2>&1 || true
   printf '%s\n' "$cleaned_json"
 }
@@ -1311,41 +1379,142 @@ _clean_archive_path_json() {
 }
 
 # ── Run Archive Assembly ──────────────────────────────────────────────────────
-_clean_archive_run_artifacts() {
-  local run_ids_json="$1" archive_base archive_json='[]' run_id archive_dir run_dir worktrees_dir cleaned_json artifact_json artifacts_json run_ok
+_clean_stage_run_evidence_json() {
+  local run_ids_json="$1" archive_base archive_json='[]' run_id archive_dir run_dir staged_dir artifact_json artifacts_json run_ok finalization_state integration_branch integration_owned copy_error
 
   archive_base="$ORCHESTRATOR_ROOT/failed-runs"
-  mkdir -p "$archive_base"
 
   while IFS= read -r run_id; do
     run_id="${run_id//$'\r'/}"
     [[ -n "$run_id" ]] || continue
     run_dir="$(_orchestrator_runs_root)/$run_id"
-    worktrees_dir="$(_orchestrator_worktrees_root)/$run_id"
-    [[ -d "$run_dir" || -d "$worktrees_dir" ]] || continue
+    [[ -d "$run_dir" || -d "$(_orchestrator_worktrees_root)/$run_id" ]] || continue
 
-    cleaned_json="$(_clean_cleanup_run_git_state "$run_id")"
+    finalization_state="$(_run_finalization_state "$run_id")"
+    if ! integration_branch="$(_run_integration_branch_for_id "$run_id")"; then
+      [[ -z "$integration_branch" ]] || printf '%s\n' "$integration_branch"
+      return 1
+    fi
+    integration_owned='false'
+    if [[ -n "$integration_branch" ]] && _run_integration_branch_ownership_is_valid "$run_id" "$integration_branch"; then
+      integration_owned='true'
+    fi
+    mkdir -p "$archive_base"
     archive_dir="$archive_base/${run_id}-$(date -u +%Y%m%d-%H%M%S)"
     while [[ -e "$archive_dir" ]]; do
       archive_dir="${archive_dir}x"
     done
-    mkdir -p "$archive_dir"
     artifacts_json='[]'
     run_ok='true'
     if [[ -d "$run_dir" ]]; then
-      artifact_json="$(_clean_archive_path_json "$run_dir" "$archive_dir/run" "run")"
+      staged_dir="${archive_dir}.staging.$$"
+      mkdir -p "$staged_dir/run"
+      copy_error="$(_g8ldfish_temp_file clean-stage-run)"
+      if _clean_stage_archive_copy "$run_dir" "$staged_dir/run" run 2>"$copy_error" && mv "$staged_dir" "$archive_dir"; then
+        artifact_json="$(jq -n --arg source "$run_dir" --arg dest "$archive_dir/run" '{ok:true,artifact:"run",source:$source,dest:$dest,action:"staged_copy"}')"
+      else
+        rm -rf "$staged_dir" 2>/dev/null || true
+        artifact_json="$(jq -n --arg source "$run_dir" --arg dest "$archive_dir/run" --arg error "$(tr '\r\n' ' ' < "$copy_error")" '{ok:false,artifact:"run",source:$source,dest:$dest,action:"stage_copy_failed",error:$error}')"
+        run_ok='false'
+      fi
+      rm -f "$copy_error"
       artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"
-      [[ "$(jq -r '.ok' <<< "$artifact_json")" == 'true' ]] || run_ok='false'
-    fi
-    if [[ -d "$worktrees_dir" ]]; then
-      artifact_json="$(_clean_archive_path_json "$worktrees_dir" "$archive_dir/worktrees" "worktrees")"
+    else
+      artifact_json="$(jq -n --arg source "$run_dir" '{ok:false,artifact:"run",source:$source,error:"Active worktrees exist without active run evidence."}')"
       artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"
-      [[ "$(jq -r '.ok' <<< "$artifact_json")" == 'true' ]] || run_ok='false'
+      run_ok='false'
     fi
-    archive_json="$(printf '%s\n' "$archive_json" | jq -c --arg run_id "$run_id" --arg archive_dir "$archive_dir" --argjson cleaned "$cleaned_json" --argjson artifacts "$artifacts_json" --argjson ok "$run_ok" '. + [{ok:$ok, run_id:$run_id, archive_dir:$archive_dir, artifacts:$artifacts, cleaned_worktrees:$cleaned}]')"
+    archive_json="$(printf '%s\n' "$archive_json" | jq -c --arg run_id "$run_id" --arg run_dir "$run_dir" --arg archive_dir "$archive_dir" --arg finalization_state "$finalization_state" --arg integration_branch "$integration_branch" --argjson integration_owned "$integration_owned" --argjson artifacts "$artifacts_json" --argjson ok "$run_ok" '. + [{ok:$ok, run_id:$run_id, run_dir:$run_dir, archive_dir:$archive_dir, artifacts:$artifacts, cleaned_worktrees:[], finalization_state:$finalization_state, finalized_success:($finalization_state == "finalized"), integration_branch:(if $integration_branch == "" then null else $integration_branch end), integration_branch_owned:$integration_owned, integration_branch_deleted:false}]')"
   done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
 
   printf '%s\n' "$archive_json"
+}
+
+_clean_finalize_staged_run_artifacts_json() {
+  local staged_json="$1" archive_json='[]' entry_json run_id run_dir archive_dir finalization_state integration_branch integration_owned integration_deleted cleaned_json artifact_json artifacts_json run_ok remove_error tmp_dir
+
+  while IFS= read -r entry_json; do
+    [[ -n "$entry_json" ]] || continue
+    run_id="$(printf '%s\n' "$entry_json" | _jq_text '.run_id')"
+    run_dir="$(printf '%s\n' "$entry_json" | _jq_text '.run_dir')"
+    archive_dir="$(printf '%s\n' "$entry_json" | _jq_text '.archive_dir')"
+    finalization_state="$(printf '%s\n' "$entry_json" | _jq_text '.finalization_state')"
+    integration_branch="$(printf '%s\n' "$entry_json" | _jq_text '.integration_branch // empty')"
+    integration_owned="$(printf '%s\n' "$entry_json" | _jq_text '.integration_branch_owned')"
+    artifacts_json="$(printf '%s\n' "$entry_json" | jq -c '.artifacts')"
+    run_ok="$(printf '%s\n' "$entry_json" | _jq_text '.ok')"
+    cleaned_json='[]'
+    integration_deleted='false'
+    if [[ "$run_ok" == 'true' ]]; then
+      remove_error="$(_g8ldfish_temp_file clean-finalize-run)"
+      if ! _clean_remove_archive_source_except_tmp "$run_dir" "$remove_error"; then
+        artifact_json="$(jq -n --arg source "$run_dir" --arg dest "$archive_dir/run" --arg error "$(tr '\r\n' ' ' < "$remove_error")" '{ok:false,artifact:"run_cleanup",source:$source,dest:$dest,action:"source_cleanup_failed",error:$error}')"
+        artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"
+        run_ok='false'
+      fi
+      tmp_dir="$run_dir/tmp"
+      if [[ "$run_ok" == 'true' && -d "$tmp_dir" ]]; then
+        _clean_remove_archive_source "$tmp_dir" "$remove_error" || true
+      fi
+      rmdir "$run_dir" 2>/dev/null || true
+      rm -f "$remove_error"
+    fi
+    if [[ "$run_ok" == 'true' ]]; then
+      cleaned_json="$(_clean_cleanup_run_git_state "$run_id" false)"
+    fi
+    if [[ "$run_ok" == 'true' && "$finalization_state" == 'unfinished' && "$integration_owned" == 'true' ]] && _branch_exists "$integration_branch"; then
+      _delete_abandoned_run_integration_branch "$run_id" "$integration_branch" "$integration_owned" || true
+      if _branch_exists "$integration_branch"; then
+        artifact_json="$(jq -n --arg source "$integration_branch" '{ok:false,artifact:"integration_branch",source:$source,error:"Archived run integration branch could not be deleted safely."}')"
+        artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"
+        run_ok='false'
+      else
+        integration_deleted='true'
+      fi
+    fi
+    archive_json="$(printf '%s\n' "$archive_json" | jq -c --arg run_id "$run_id" --arg archive_dir "$archive_dir" --arg finalization_state "$finalization_state" --arg integration_branch "$integration_branch" --argjson integration_owned "$integration_owned" --argjson integration_deleted "$integration_deleted" --argjson cleaned "$cleaned_json" --argjson artifacts "$artifacts_json" --argjson ok "$run_ok" '. + [{ok:$ok, run_id:$run_id, archive_dir:$archive_dir, artifacts:$artifacts, cleaned_worktrees:$cleaned, finalization_state:$finalization_state, finalized_success:($finalization_state == "finalized"), integration_branch:(if $integration_branch == "" then null else $integration_branch end), integration_branch_owned:$integration_owned, integration_branch_deleted:$integration_deleted}]')"
+  done < <(printf '%s\n' "$staged_json" | jq -c '.[]?')
+
+  printf '%s\n' "$archive_json"
+}
+
+_clean_refresh_staged_run_evidence_json() {
+  local staged_json="$1" refreshed_json='[]' entry_json run_dir archive_dir dest_dir refresh_dir previous_dir error_file artifact_json ok
+
+  while IFS= read -r entry_json; do
+    [[ -n "$entry_json" ]] || continue
+    ok="$(printf '%s\n' "$entry_json" | _jq_text '.ok')"
+    if [[ "$ok" == 'true' ]]; then
+      run_dir="$(printf '%s\n' "$entry_json" | _jq_text '.run_dir')"
+      archive_dir="$(printf '%s\n' "$entry_json" | _jq_text '.archive_dir')"
+      dest_dir="$archive_dir/run"
+      refresh_dir="$archive_dir/run.refresh.$$"
+      previous_dir="$archive_dir/run.previous.$$"
+      error_file="$(_g8ldfish_temp_file clean-refresh-run)"
+      mkdir -p "$refresh_dir"
+      if _clean_stage_archive_copy "$run_dir" "$refresh_dir" run 2>"$error_file" \
+        && mv "$dest_dir" "$previous_dir" \
+        && mv "$refresh_dir" "$dest_dir"; then
+        rm -rf "$previous_dir" 2>/dev/null || true
+        artifact_json="$(jq -n --arg source "$run_dir" --arg dest "$dest_dir" '{ok:true,artifact:"run",source:$source,dest:$dest,action:"refreshed_copy"}')"
+        entry_json="$(printf '%s\n' "$entry_json" | jq -c --argjson artifact "$artifact_json" '.artifacts=[$artifact]')"
+      else
+        [[ -d "$dest_dir" ]] || { [[ -d "$previous_dir" ]] && mv "$previous_dir" "$dest_dir" 2>/dev/null || true; }
+        rm -rf "$refresh_dir" "$previous_dir" 2>/dev/null || true
+        artifact_json="$(jq -n --arg source "$run_dir" --arg dest "$dest_dir" --arg error "$(tr '\r\n' ' ' < "$error_file")" '{ok:false,artifact:"run",source:$source,dest:$dest,action:"refresh_copy_failed",error:$error}')"
+        entry_json="$(printf '%s\n' "$entry_json" | jq -c --argjson artifact "$artifact_json" '.ok=false | .artifacts += [$artifact]')"
+      fi
+      rm -f "$error_file"
+    fi
+    refreshed_json="$(jq -nc --argjson existing "$refreshed_json" --argjson entry "$entry_json" '$existing + [$entry]')"
+  done < <(printf '%s\n' "$staged_json" | jq -c '.[]?')
+  printf '%s\n' "$refreshed_json"
+}
+
+_clean_archive_run_artifacts() {
+  local run_ids_json="$1" staged_json
+  staged_json="$(_clean_stage_run_evidence_json "$run_ids_json")" || return 1
+  _clean_finalize_staged_run_artifacts_json "$staged_json"
 }
 
 _clean_archive_failure_message() {
@@ -1386,7 +1555,7 @@ _clean_delete_disposable_branches_json() {
 
 _clean_ticket_plan_json() {
   local run_ids_json="$1" selected_ticket_ids_json="$2" backlog_mode="$3" scale_enabled="$4"
-  local include_scale_ids="$5" include_run_candidates="$6" recovered_ticket_ids_json="${7:-[]}"
+  local include_scale_ids="$5" include_run_candidates="$6" recovered_ticket_ids_json="${7:-[]}" protected_ticket_ids_json="${8:-[]}"
   local ticket_ids_json="$selected_ticket_ids_json" scale_ids_json candidates_json backlog_ids_json clean_run_id
 
   if [[ "$include_run_candidates" == 'true' ]]; then
@@ -1423,24 +1592,68 @@ _clean_ticket_plan_json() {
   fi
   ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
   scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
+  ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson protected "$protected_ticket_ids_json" '$selected | map(. as $id | select(($protected | index($id)) == null))')"
+  scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson protected "$protected_ticket_ids_json" '$selected | map(. as $id | select(($protected | index($id)) == null))')"
   _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled" || return 1
 
   jq -nc --argjson ticket_ids "$ticket_ids_json" --argjson scale_ids "$scale_ids_json" '{ticket_ids:$ticket_ids,scale_ids:$scale_ids}'
 }
 
 # ── Prep Orchestration ────────────────────────────────────────────────────────
+_clean_apply_ticket_plan_json() {
+  local run_ids_json="$1" ticket_ids_json="$2" label="$3" scale_enabled="$4" scale_ids_json="$5"
+  local ticket_json='[]' ticket_id prepared_ticket_json ticket_prep_error
+  local ticket_prep_transaction_file ticket_prep_transaction_json
+
+  ticket_prep_transaction_file="$(_clean_ticket_prep_transaction_file)"
+  if [[ "$(printf '%s\n' "$ticket_ids_json" | jq 'length')" -gt 0 ]]; then
+    ticket_prep_transaction_json="$(_clean_begin_ticket_prep_transaction_json "$run_ids_json" "$ticket_ids_json" "$label")"
+  fi
+  while IFS= read -r ticket_id; do
+    ticket_id="${ticket_id//$'\r'/}"
+    [[ -n "$ticket_id" ]] || continue
+    _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.in_flight_ticket_id=$id' "$ticket_id" \
+      || _error "Could not record ticket #$ticket_id as in-flight before preparation."
+    if ! prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"; then
+      ticket_prep_error="$(printf '%s\n' "$prepared_ticket_json" | tr '\r\n' '  ' | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" \
+        "Ticket #$ticket_id preparation failed.${ticket_prep_error:+ Original error: $ticket_prep_error}"
+    fi
+    ticket_json="$(jq -nc --argjson existing "$ticket_json" --argjson ticket "$prepared_ticket_json" '$existing + [$ticket]')"
+    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" \
+      '.applied_ticket_ids = ((.applied_ticket_ids // []) + [$id] | reduce .[] as $item ([]; if index($item) == null then . + [$item] else . end))
+       | .applied_tickets = ((.applied_tickets // []) + [$value])
+       | .in_flight_ticket_id=null' "$ticket_id" "$prepared_ticket_json"; then
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" "Could not record ticket #$ticket_id preparation."
+    fi
+  done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
+  if [[ -f "$ticket_prep_transaction_file" ]]; then
+    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.status="committed" | .in_flight_ticket_id=null'; then
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Could not commit ticket-preparation transaction.'
+    fi
+    rm -f "$ticket_prep_transaction_file"
+  fi
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    if ! ( _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun." ) >/dev/null 2>&1; then
+      _run_verbose_logf 'Ticket #%s was prepared, but its approval-clear comment could not be posted.' "$ticket_id"
+    fi
+  done < <(printf '%s\n' "$ticket_json" | jq -r '.[]? | select(.actions.approval_pending == "cleared") | .id')
+  _clean_log_ticket_prep_summary "$label" "$ticket_json"
+  printf '%s\n' "$ticket_json"
+}
+
 _clean_prepare_runs_json() {
   local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}" archive_runs="${9:-true}"
-  local recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
+  local protected_ticket_ids_json="${10:-[]}" recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
-  local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
-  local archived_worktrees_json archived_worktrees_count prepared_ticket_json runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
-  local ticket_prep_transaction_file ticket_prep_transaction_json ticket_prep_error
+  local staged_runs_json='[]' archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' clean_run_id
+  local archived_worktrees_json archived_worktrees_count runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
   local preflight_plan_json final_plan_json
 
   # Reject invalid ticket selection/backlog/scale requests before stopping live
   # work. The plan is recomputed after stale recovery under quiescence.
-  if ! preflight_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" '[]')"; then
+  if ! preflight_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" '[]' "$protected_ticket_ids_json")"; then
     [[ -z "$preflight_plan_json" ]] || printf '%s\n' "$preflight_plan_json"
     return 1
   fi
@@ -1461,7 +1674,18 @@ _clean_prepare_runs_json() {
   [[ "$runtime_stop_failed_count" -eq 0 ]] \
     || _error "Cleanup could not stop $runtime_stop_failed_count g8ldfish runtime process(es); ticket state was not changed."
 
-  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
+  if [[ "$archive_runs" == 'true' ]]; then
+    if ! staged_runs_json="$(_clean_stage_run_evidence_json "$run_ids_json")"; then
+      [[ -z "$staged_runs_json" ]] || printf '%s\n' "$staged_runs_json"
+      return 1
+    fi
+    archive_failure_count="$(printf '%s\n' "$staged_runs_json" | jq '[.[]? | select(.ok == false)] | length')"
+    if [[ "$archive_failure_count" -gt 0 ]]; then
+      _error "$(_clean_archive_failure_message "$staged_runs_json")"
+    fi
+  fi
+
+  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json" "$protected_ticket_ids_json")"; then
     [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
     return 1
   fi
@@ -1484,51 +1708,20 @@ _clean_prepare_runs_json() {
     _run_logf 'Repaired %s missing worker result file(s) before prep.' "$repaired_results_count"
   fi
 
-  final_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" "$recovered_ticket_ids_json")" || return 1
+  if [[ "$archive_runs" == 'true' ]]; then
+    staged_runs_json="$(_clean_refresh_staged_run_evidence_json "$staged_runs_json")"
+    archive_failure_count="$(printf '%s\n' "$staged_runs_json" | jq '[.[]? | select(.ok == false)] | length')"
+    if [[ "$archive_failure_count" -gt 0 ]]; then
+      _error "$(_clean_archive_failure_message "$staged_runs_json")"
+    fi
+  fi
+
+  final_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" "$recovered_ticket_ids_json" "$protected_ticket_ids_json")" || return 1
   ticket_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.ticket_ids')"
   scale_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.scale_ids')"
 
-  ticket_prep_transaction_file="$(_clean_ticket_prep_transaction_file)"
-  if [[ "$(printf '%s\n' "$ticket_ids_json" | jq 'length')" -gt 0 ]]; then
-    ticket_prep_transaction_json="$(_clean_begin_ticket_prep_transaction_json "$run_ids_json" "$ticket_ids_json" "$label")"
-  fi
-  while IFS= read -r ticket_id; do
-    ticket_id="${ticket_id//$'\r'/}"
-    [[ -n "$ticket_id" ]] || continue
-    _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.in_flight_ticket_id=$id' "$ticket_id" \
-      || _error "Could not record ticket #$ticket_id as in-flight before preparation."
-    if ! prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"; then
-      ticket_prep_error="$(printf '%s\n' "$prepared_ticket_json" | tr '\r\n' '  ' | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
-      _clean_abort_ticket_prep "$ticket_prep_transaction_file" \
-        "Ticket #$ticket_id preparation failed.${ticket_prep_error:+ Original error: $ticket_prep_error}"
-    fi
-    ticket_json="$(jq -nc \
-      --argjson existing "$ticket_json" \
-      --argjson ticket "$prepared_ticket_json" \
-      '$existing + [$ticket]')"
-    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" \
-      '.applied_ticket_ids = ((.applied_ticket_ids // []) + [$id] | reduce .[] as $item ([]; if index($item) == null then . + [$item] else . end))
-       | .applied_tickets = ((.applied_tickets // []) + [$value])
-       | .in_flight_ticket_id=null' "$ticket_id" "$prepared_ticket_json"; then
-      _clean_abort_ticket_prep "$ticket_prep_transaction_file" "Could not record ticket #$ticket_id preparation."
-    fi
-  done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
-  if [[ -f "$ticket_prep_transaction_file" ]]; then
-    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.status="committed" | .in_flight_ticket_id=null'; then
-      _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Could not commit ticket-preparation transaction.'
-    fi
-    rm -f "$ticket_prep_transaction_file"
-  fi
-  while IFS= read -r ticket_id; do
-    [[ -n "$ticket_id" ]] || continue
-    if ! ( _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun." ) >/dev/null 2>&1; then
-      _run_verbose_logf 'Ticket #%s was prepared, but its approval-clear comment could not be posted.' "$ticket_id"
-    fi
-  done < <(printf '%s\n' "$ticket_json" | jq -r '.[]? | select(.actions.approval_pending == "cleared") | .id')
-  _clean_log_ticket_prep_summary "$label" "$ticket_json"
-
   if [[ "$archive_runs" == 'true' ]]; then
-    archived_runs_json="$(_clean_archive_run_artifacts "$run_ids_json")"
+    archived_runs_json="$(_clean_finalize_staged_run_artifacts_json "$staged_runs_json")"
     archive_failure_count="$(printf '%s\n' "$archived_runs_json" | jq '[.[]? | select(.ok == false)] | length')"
     if [[ "$archive_failure_count" -gt 0 ]]; then
       _error "$(_clean_archive_failure_message "$archived_runs_json")"
@@ -1542,8 +1735,15 @@ _clean_prepare_runs_json() {
   fi
   _run_verbose_logf 'Archived %s run artifact set(s).' "$archived_run_count"
 
+  # Ticket state changes happen only after the selected run evidence is durable.
+  # Retry uses this helper with archiving disabled and retains its existing order.
+  if ! ticket_json="$(_clean_apply_ticket_plan_json "$run_ids_json" "$ticket_ids_json" "$label" "$scale_enabled" "$scale_ids_json")"; then
+    [[ -z "$ticket_json" ]] || printf '%s\n' "$ticket_json"
+    return 1
+  fi
+
   if [[ "$delete_branches" == 'true' ]]; then
-    deleted_branches_json="$(_clean_delete_disposable_branches_json)"
+    deleted_branches_json="$(jq -nc --argjson archived "$archived_runs_json" '[($archived[]? | select(.integration_branch_deleted == true) | .integration_branch), ($archived[]?.cleaned_worktrees[]? | select(.branch_deleted == true) | .branch)] | map(select(. != null and . != "")) | unique')"
     deleted_branches_count="$(printf '%s\n' "$deleted_branches_json" | jq 'length')"
     branch_summary_label='deleted'
     _run_verbose_logf 'Deleted %s disposable branch(es).' "$deleted_branches_count"
@@ -1595,8 +1795,8 @@ _clean_prepare_runs_json() {
 }
 
 _clean_prepare_all_runs_json() {
-  local backlog_mode="${1:-failed}" scale_enabled="${2:-false}"
-  _clean_prepare_runs_json "$(_clean_all_run_ids_json)" '[]' "$backlog_mode" "$scale_enabled" true clean true true
+  local backlog_mode="${1:-failed}" scale_enabled="${2:-false}" run_ids_json="${3:-$(_clean_all_run_ids_json)}" protected_ticket_ids_json="${4:-[]}"
+  _clean_prepare_runs_json "$run_ids_json" '[]' "$backlog_mode" "$scale_enabled" true clean true true true "$protected_ticket_ids_json"
 }
 
 _clean_prepare_retry_runs_json() {

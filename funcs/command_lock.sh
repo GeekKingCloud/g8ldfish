@@ -94,7 +94,7 @@ _live_registered_project_processes_json() {
 }
 
 _cleanup_stale_registered_project_processes_json() {
-  local registry_root record_file pid process_status process_identity identity_status action record_json cleaned_json='[]'
+  local protected_run_id="${1:-}" registry_root record_file pid run_id process_status process_identity identity_status action record_json cleaned_json='[]'
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -104,6 +104,8 @@ _cleanup_stale_registered_project_processes_json() {
 
   for record_file in "$registry_root"/*.json; do
     [[ -f "$record_file" ]] || continue
+    run_id="$(jq -r '.run_id // empty' "$record_file" 2>/dev/null || true)"
+    [[ -n "$protected_run_id" && "$run_id" == "$protected_run_id" ]] && continue
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
     process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
     if [[ "$process_status" == 'agent_exited' ]]; then
