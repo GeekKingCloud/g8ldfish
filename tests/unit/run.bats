@@ -218,12 +218,31 @@ JSON
       local_verification_status: $local_verification_status
     }' > "$RUN_DIR/results/verify-failed.json"
 
+  jq -n '{
+    status:"blocked",
+    reason:"proof_inconclusive",
+    proof_status:"failed",
+    implementation_status:"complete",
+    local_verification_status:"passed",
+    recommended_next_step:"retry_continue",
+    unmet_acceptance:[],
+    unmet_proof:["Capture reset while an item is actively thrown."]
+  }' > "$RUN_DIR/results/proof-retry.json"
+
   [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/pending-verify.json" 2)" = "continue" ]
   [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/pending-verify.json" "continue")" = "verify" ]
   [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/verify-timeout.json" 3)" = "continue" ]
   [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-timeout.json" "continue")" = "verify" ]
   [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/verify-failed.json" 3)" = "fresh" ]
   [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-failed.json" "fresh")" = "implement" ]
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/proof-retry.json" 2)" = "continue" ]
+  [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/proof-retry.json" "continue")" = "verify" ]
+  [ "$(_result_allows_auto_proof_repair "$RUN_DIR/results/proof-retry.json" 1 0)" = "true" ]
+  [ "$(_result_allows_auto_proof_repair "$RUN_DIR/results/proof-retry.json" 1 1)" = "false" ]
+  [ "$(_pending_prioritize_scheduled_proof_repairs '["1","2","3","4"]' '["4","2","9"]')" = '["4","2","1","3"]' ]
+
+  jq '.reason = "product_behavior_failed" | .unmet_acceptance = ["Behavior is still wrong."]' "$RUN_DIR/results/proof-retry.json" > "$RUN_DIR/results/product-retry.json"
+  [ "$(_result_allows_auto_proof_repair "$RUN_DIR/results/product-retry.json" 2 0)" = "false" ]
 }
 
 @test "verification level policy supports low medium and heavy levels" {
@@ -1255,6 +1274,9 @@ if [[ "$ORCHESTRATOR_ATTEMPT" == "1" ]]; then
 JSON
 else
   grep -q '1' attempts.log
+  test "$ORCHESTRATOR_EXECUTION_PHASE" = "verify"
+  grep -q '## Required Retry Focus' "$ORCHESTRATOR_PROMPT_FILE"
+  grep -q 'Unmet proof:' "$ORCHESTRATOR_PROMPT_FILE"
   printf 'core attempt 2\n' >> app.txt
   cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
 {
@@ -1283,6 +1305,8 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.tickets["1"].attempt >= 2' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r '.tickets["1"].proof_auto_repair_count' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "1" ]
+  [ "$(jq -r '.tickets["1"].proof_auto_repair_scheduled' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "false" ]
   [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
   [ "$(jq -r '.proof_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
   [ "$(adapter_ticket_field 1 status)" != "error" ]

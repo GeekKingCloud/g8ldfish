@@ -17,6 +17,10 @@
 #   --quiet|-q          Suppress human-readable output
 #   --help|-h           Show run usage help and exit
 
+# Parse the complete long-lived command before executing it. This keeps an
+# active run stable if the installed script is updated while workers are busy.
+{
+
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -358,3 +362,5 @@ else
   _print_check_issues "$CHECK_REPORT_JSON"
   _print_check_next_steps "$CHECK_REPORT_JSON"
 fi
+
+}

@@ -156,6 +156,13 @@ _write_worker_prompt() {
     if [[ -f "$previous_result_file" ]]; then
       printf -- '- Previous result summary: %s\n' "$(jq -r '.summary // .reason // "n/a"' "$previous_result_file")"
       printf -- '- Previous recommended next step: `%s`\n' "$(jq -r '.recommended_next_step // "n/a"' "$previous_result_file")"
+      if jq -e '((.unmet_proof // []) | length) > 0 or ((.unmet_acceptance // []) | length) > 0' "$previous_result_file" > /dev/null 2>&1; then
+        printf '\n## Required Retry Focus\n\n'
+        printf 'Preserve completed implementation and passing evidence. Address only the unresolved items below before rerunning the focused verification path.\n\n'
+        printf -- '- Reason code: `%s`\n' "$(jq -r '.reason // "unknown"' "$previous_result_file")"
+        jq -r '(.unmet_proof // [])[] | "- Unmet proof: " + .' "$previous_result_file"
+        jq -r '(.unmet_acceptance // [])[] | "- Unmet acceptance: " + .' "$previous_result_file"
+      fi
     fi
     printf '\n## Project Context\n\n'
     cat "$context_file"

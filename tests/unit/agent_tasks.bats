@@ -166,6 +166,7 @@ JSON
   run_agent_task_helper '_agent_task_validate_ticket_contract_assessment "$TEST_ROOT/ticket-contract.json"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
   [[ "$output" == *"Deterministic ticket parsing will be used."* ]]
 
   cat > "$TEST_ROOT/ticket-contract.json" <<'JSON'
@@ -370,7 +371,8 @@ SCRIPT
 {
   "ok": true,
   "status": "blocked",
-  "reason": "proof_inconclusive",
+  "reason_code": "proof_inconclusive",
+  "reason": "Target runtime proof was inconclusive.",
   "recommended_next_step": "retry_continue",
   "proof_status": "blocked",
   "unmet_acceptance": [],
@@ -383,13 +385,38 @@ JSON
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
 
+  jq '.reason_code = "The proof looked wrong."' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
+  jq '.status = "success" | .reason_code = "" | .reason = "" | .recommended_next_step = "manual_review" | .proof_status = "passed" | .unmet_proof = []' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
+  jq '.reason_code = "product_behavior_failed" | .status = "blocked" | .recommended_next_step = "manual_review"' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
+  jq 'del(.reason_code)' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
+  jq '.unmet_acceptance = ["Implementation behavior is still wrong."]' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+
   printf '{"ok":true,"status":"invented","recommended_next_step":"run random command"}\n' > "$TEST_ROOT/completion-assessment.json"
   run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
   [[ "$output" == *"Deterministic completion gate will be used."* ]]
 
-  printf '{"ok":true,"status":"failed","recommended_next_step":"manual_review","proof_status":"invented","unmet_acceptance":[],"unmet_proof":[],"summary":"Bad proof status."}\n' > "$TEST_ROOT/completion-assessment.json"
+  printf '{"ok":true,"status":"failed","reason_code":"proof_inconclusive","reason":"Proof is unclear.","recommended_next_step":"manual_review","proof_status":"invented","unmet_acceptance":[],"unmet_proof":[],"summary":"Bad proof status."}\n' > "$TEST_ROOT/completion-assessment.json"
   run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]

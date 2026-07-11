@@ -259,6 +259,7 @@ _agent_task_completion_default_json() {
     ok:false,
     error:"Completion assessment unavailable.",
     status:null,
+    reason_code:null,
     reason:null,
     recommended_next_step:null,
     proof_status:null,
@@ -281,8 +282,22 @@ _agent_task_validate_completion_assessment() {
       (.ok == false and ((.error // "") | type == "string"))
       or
       (.ok == true
-       and ((.status // "") as $status | ($status == "success" or $status == "blocked" or $status == "failed"))
+       and ((.status // "") as $status
+         | (.reason_code // "") as $reason_code
+         | ($status == "success" or $status == "blocked" or $status == "failed")
+         and (
+           ($status == "success" and $reason_code == "") or
+           (($status == "blocked" or $status == "failed") and (
+             $reason_code == "acceptance_incomplete" or
+             $reason_code == "proof_harness_failure" or
+             $reason_code == "proof_inconclusive" or
+             $reason_code == "product_behavior_failed" or
+             $reason_code == "external_blocker"
+           ))
+         )
+       )
        and ((.reason // "") | type == "string")
+       and (if .status == "success" then (.reason // "") == "" else ((.reason // "") | length) > 0 end)
        and ((.recommended_next_step // "") as $next | (
           $next == "integrate" or $next == "retry_continue" or $next == "retry_fresh" or
           $next == "await_target_runtime" or $next == "await_approval" or $next == "await_bootstrap" or
@@ -296,7 +311,26 @@ _agent_task_validate_completion_assessment() {
        and all(.unmet_acceptance[]?; type == "string")
        and ((.unmet_proof // []) | type == "array")
        and all(.unmet_proof[]?; type == "string")
-       and ((.summary // "") | type == "string"))
+       and ((.summary // "") | type == "string")
+       and (if .status == "success" then
+          .recommended_next_step == "integrate"
+          and (.proof_status == "not_required" or .proof_status == "passed")
+          and ((.unmet_acceptance // []) | length) == 0
+          and ((.unmet_proof // []) | length) == 0
+        elif (.reason_code == "proof_harness_failure" or .reason_code == "proof_inconclusive") then
+          .status == "blocked"
+          and .recommended_next_step == "retry_continue"
+          and (.proof_status == "failed" or .proof_status == "blocked")
+          and ((.unmet_acceptance // []) | length) == 0
+          and ((.unmet_proof // []) | length) > 0
+        elif (.reason_code == "acceptance_incomplete" or .reason_code == "product_behavior_failed") then
+          .status == "failed"
+          and .recommended_next_step == "manual_review"
+        elif .reason_code == "external_blocker" then
+          .status == "blocked"
+          and .recommended_next_step == "manual_review"
+          and .proof_status == "blocked"
+        else true end))
     )
   ' "$output_file" > /dev/null 2>&1; then
     _agent_task_completion_default_json

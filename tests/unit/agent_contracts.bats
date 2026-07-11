@@ -311,7 +311,8 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "completion_assessment" ]]; then
 {
   "ok": true,
   "status": "failed",
-  "reason": "acceptance_incomplete",
+  "reason_code": "acceptance_incomplete",
+  "reason": "Feature works lacks concrete evidence.",
   "recommended_next_step": "manual_review",
   "proof_status": "failed",
   "unmet_acceptance": ["Feature works lacks concrete evidence."],
@@ -362,7 +363,8 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "completion_assessment" ]]; then
 {
   "ok": true,
   "status": "blocked",
-  "reason": "external_blocker",
+  "reason_code": "external_blocker",
+  "reason": "Advisory context says proof is blocked.",
   "recommended_next_step": "manual_review",
   "proof_status": "blocked",
   "unmet_acceptance": [],

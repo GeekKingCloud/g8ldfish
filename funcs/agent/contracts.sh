@@ -1020,10 +1020,11 @@ _completion_contract_gate_json() {
     completion_assessment_json="$(_agent_task_completion_default_json)"
   fi
   if [[ "$(printf '%s\n' "$completion_assessment_json" | jq -r '.ok // false')" == 'true' ]]; then
-    local assessed_status assessed_reason assessed_summary assessed_next_step assessed_proof_status
+    local assessed_status assessed_reason_code assessed_reason assessed_summary assessed_next_step assessed_proof_status
     local assessed_acceptance_unmet assessed_proof_unmet
 
     assessed_status="$(printf '%s\n' "$completion_assessment_json" | jq -r '.status')"
+    assessed_reason_code="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason_code // empty')"
     assessed_reason="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason // empty')"
     assessed_summary="$(printf '%s\n' "$completion_assessment_json" | jq -r '.summary // empty')"
     assessed_next_step="$(printf '%s\n' "$completion_assessment_json" | jq -r '.recommended_next_step // empty')"
@@ -1035,8 +1036,8 @@ _completion_contract_gate_json() {
     proof_unmet="$(jq -nc --argjson current "$proof_unmet" --argjson assessed "$assessed_proof_unmet" '($current + $assessed) | unique')"
     if [[ "$status" == 'success' && ( "$assessed_status" == 'blocked' || "$assessed_status" == 'failed' ) ]]; then
       status="$assessed_status"
-      reason="${assessed_reason:-acceptance_incomplete}"
-      summary="${assessed_summary:-Completion assessment found unresolved acceptance or proof risk.}"
+      reason="$assessed_reason_code"
+      summary="${assessed_summary:-${assessed_reason:-Completion assessment found unresolved acceptance or proof risk.}}"
       recommended_next_step="${assessed_next_step:-manual_review}"
       if [[ -n "$assessed_proof_status" ]]; then
         proof_status="$assessed_proof_status"

@@ -270,6 +270,29 @@ JSON
   [[ "$output" == *"Timeout lesson from attempt 2."* ]]
 }
 
+@test "_write_worker_prompt gives proof retries only the unresolved proof target" {
+  cat > "$TEST_ROOT/proof-result.json" <<'JSON'
+{
+  "reason": "proof_harness_failure",
+  "summary": "Implementation passed, but reset was tested after the throw resolved.",
+  "recommended_next_step": "retry_continue",
+  "proof_status": "failed",
+  "unmet_acceptance": [],
+  "unmet_proof": ["Reset while an item is actively thrown and prove the active item is cleared."]
+}
+JSON
+
+  run_prompt_helper '
+    _write_worker_prompt "$TEST_ROOT/worker-ticket.json" "$TEST_ROOT/worker.prompt.md" "$TEST_ROOT/agent-changelog.md" "$TEST_ROOT/agent-lessons.md" "$TEST_ROOT/completion-report.json" 2 continue "$TEST_ROOT/proof-result.json" verify
+    cat "$TEST_ROOT/worker.prompt.md"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"## Required Retry Focus"* ]]
+  [[ "$output" == *"Reason code: \`proof_harness_failure\`"* ]]
+  [[ "$output" == *"Unmet proof: Reset while an item is actively thrown and prove the active item is cleared."* ]]
+  [[ "$output" == *"Address only the unresolved items below"* ]]
+}
+
 @test "_write_verify_prompt pins the independent verification invariants" {
   run_prompt_helper '
     _write_verify_prompt "$TEST_ROOT/result.json" "$TEST_ROOT/verify.prompt.md" "$TEST_ROOT/verify-report.md"

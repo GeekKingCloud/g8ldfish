@@ -113,7 +113,7 @@ run_state_helper() {
   run_state_helper '
     _state_init
     _state_register_ticket "$TEST_ROOT/fixtures/ticket.json" "implement" "dispatch_worker" 2
-    _state_record_ticket_attempt "12" "3" "verify" "await_review"
+    _state_record_ticket_attempt "12" "3" "verify" "running"
     cat "$RUN_DIR/state.json"
   '
   [ "$status" -eq 0 ]
@@ -121,18 +121,38 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase')" = "verify" ]
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history | length')" = "2" ]
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history[0].phase')" = "implement" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history[1].next_action')" = "await_review" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history[1].next_action')" = "running" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].execution_started_at == .tickets["12"].phase_history[1].timestamp')" = "true" ]
 }
 
-@test "_state_ticket_elapsed_text formats elapsed time from phase history" {
+@test "proof auto-repair count is independent from the overall worker attempt" {
+  run_state_helper '
+    _state_init
+    _state_register_ticket "$TEST_ROOT/fixtures/ticket.json" "implement" "dispatch_worker" 3
+    _state_schedule_ticket_proof_auto_repair "12"
+    printf "%s\n" "$(_state_scheduled_ticket_proof_auto_repair_ids)"
+    _state_record_ticket_attempt "12" "4" "verify" "running"
+    printf "%s\n" "$(_state_scheduled_ticket_proof_auto_repair_ids)"
+    _state_mark_ticket_proof_auto_repair_started "12"
+    jq -r ".tickets[\"12\"] | [.attempt, .proof_auto_repair_count, .proof_auto_repair_scheduled, .phase, .next_action] | @tsv" "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p')" = '["12"]' ]
+  [ "$(printf '%s\n' "$output" | sed -n '2p')" = '["12"]' ]
+  [ "$(printf '%s\n' "$output" | sed -n '3p')" = $'4\t1\tfalse\tverify\trunning' ]
+}
+
+@test "_state_ticket_elapsed_text excludes queued dependency wait" {
   run_state_helper '
     _state_init
     jq ".tickets[\"12\"] = {
       id:\"12\",
       title:\"State ticket\",
+      execution_started_at:\"2026-04-30T11:00:00Z\",
       phase_history:[
-        {phase:\"implement\", timestamp:\"2026-04-30T10:00:00Z\"},
-        {phase:\"verify\", timestamp:\"2026-04-30T10:01:15Z\"},
+        {phase:\"queued\", next_action:\"await_ready\", timestamp:\"2026-04-30T10:00:00Z\"},
+        {phase:\"blocked\", next_action:\"await_dependencies\", timestamp:\"2026-04-30T10:01:15Z\"},
+        {phase:\"implement\", next_action:\"running\", timestamp:\"2026-04-30T11:00:00Z\"},
         {phase:\"completed\", timestamp:\"2026-04-30T11:02:03Z\"}
       ]
     }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
@@ -140,7 +160,40 @@ run_state_helper() {
     _state_ticket_elapsed_text "12"
   '
   [ "$status" -eq 0 ]
-  [ "$output" = "1h 2m 3s" ]
+  [ "$output" = "2m 3s" ]
+}
+
+@test "_state_record_ticket_attempt preserves the first execution start across retries" {
+  run_state_helper '
+    _state_init
+    _timestamp() { printf "2026-04-30T11:00:00Z\n"; }
+    _state_record_ticket_attempt "12" "1" "implement" "running"
+    _timestamp() { printf "2026-04-30T11:05:00Z\n"; }
+    _state_record_ticket_attempt "12" "2" "implement" "running"
+    cat "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].execution_started_at')" = "2026-04-30T11:00:00Z" ]
+}
+
+@test "_state_ticket_elapsed_text recovers the running boundary from old or malformed state" {
+  run_state_helper '
+    _state_init
+    jq ".tickets[\"12\"] = {
+      id:\"12\",
+      title:\"State ticket\",
+      execution_started_at:\"not-a-timestamp\",
+      phase_history:[
+        {phase:\"queued\", next_action:\"await_ready\", timestamp:\"2026-04-30T10:00:00Z\"},
+        {phase:\"implement\", next_action:\"running\", timestamp:\"2026-04-30T11:00:00Z\"},
+        {phase:\"completed\", timestamp:\"2026-04-30T11:02:03Z\"}
+      ]
+    }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
+    mv "$RUN_DIR/state.json.tmp" "$RUN_DIR/state.json"
+    _state_ticket_elapsed_text "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "2m 3s" ]
 }
 
 @test "_state_ticket_elapsed_text parses configured timezone offsets" {

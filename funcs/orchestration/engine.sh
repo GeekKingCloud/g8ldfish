@@ -6,6 +6,14 @@
 # classify results, integrate completed branches, and leave enough state for
 # retry/cancel/check commands to explain what happened.
 
+_pending_prioritize_scheduled_proof_repairs() {
+  local pending_json="$1" scheduled_json="$2"
+  jq -nc --argjson pending "$pending_json" --argjson scheduled "$scheduled_json" '
+    ($scheduled | map(select(. as $id | $pending | index($id) != null))) as $selected
+    | $selected + ($pending - $selected)
+  '
+}
+
 # ── Retry Phase Policy ────────────────────────────────────────────────────────
 _worker_retry_mode_for_reason() {
   local reason="$1" attempt="$2"
@@ -66,7 +74,7 @@ _worker_retry_mode_for_result() {
 
 _worker_execution_phase_for_result() {
   local result_file="${1:-}" retry_mode="${2:-fresh}"
-  local reason implementation_status local_verification_status
+  local reason proof_status unmet_proof_count implementation_status local_verification_status
 
   if [[ "$retry_mode" != 'continue' || -z "$result_file" || ! -f "$result_file" ]]; then
     printf 'implement\n'
@@ -74,6 +82,8 @@ _worker_execution_phase_for_result() {
   fi
 
   reason="$(jq -r '.reason // empty' "$result_file")"
+  proof_status="$(jq -r '.proof_status // empty' "$result_file")"
+  unmet_proof_count="$(jq -r '(.unmet_proof // []) | length' "$result_file")"
   implementation_status="$(jq -r '.implementation_status // "incomplete"' "$result_file")"
   local_verification_status="$(jq -r '.local_verification_status // "not_run"' "$result_file")"
 
@@ -84,6 +94,13 @@ _worker_execution_phase_for_result() {
       ;;
   esac
 
+  if [[ "$implementation_status" == 'complete' && "$local_verification_status" == 'passed' \
+    && ( "$proof_status" == 'failed' || "$proof_status" == 'blocked' ) \
+    && "$unmet_proof_count" -gt 0 ]]; then
+    printf 'verify\n'
+    return 0
+  fi
+
   if [[ "$implementation_status" == 'complete' && "$local_verification_status" != 'passed' ]]; then
     printf 'verify\n'
   else
@@ -92,15 +109,23 @@ _worker_execution_phase_for_result() {
 }
 
 _result_allows_auto_proof_repair() {
-  local result_file="$1" auto_repair_attempts="$2"
-  local attempt="" reason="" implementation_status="" local_verification_status=""
+  local result_file="$1" auto_repair_attempts="$2" repair_count="${3:-0}"
+  local status="" reason="" proof_status="" unmet_proof_count="" recommended_next_step=""
+  local implementation_status="" local_verification_status=""
 
-  attempt="$(jq -r '.attempt // 1' "$result_file")"
+  status="$(jq -r '.status // empty' "$result_file")"
   reason="$(jq -r '.reason // empty' "$result_file")"
+  proof_status="$(jq -r '.proof_status // empty' "$result_file")"
+  unmet_proof_count="$(jq -r '(.unmet_proof // []) | length' "$result_file")"
+  recommended_next_step="$(jq -r '.recommended_next_step // empty' "$result_file")"
   implementation_status="$(jq -r '.implementation_status // "incomplete"' "$result_file")"
   local_verification_status="$(jq -r '.local_verification_status // "not_run"' "$result_file")"
 
-  if [[ "$reason" != 'proof_harness_failure' && "$reason" != 'proof_inconclusive' ]]; then
+  if [[ "$status" != 'blocked' \
+    || ( "$reason" != 'proof_harness_failure' && "$reason" != 'proof_inconclusive' ) \
+    || ( "$proof_status" != 'failed' && "$proof_status" != 'blocked' ) \
+    || "$unmet_proof_count" -eq 0 \
+    || "$recommended_next_step" != 'retry_continue' ]]; then
     printf 'false\n'
     return 0
   fi
@@ -110,7 +135,7 @@ _result_allows_auto_proof_repair() {
     return 0
   fi
 
-  if (( attempt <= auto_repair_attempts )); then
+  if (( repair_count < auto_repair_attempts )); then
     printf 'true\n'
   else
     printf 'false\n'
@@ -1464,6 +1489,7 @@ _worker_batch_activity_stop() {
 _run_orchestration() {
   local tickets_csv="$1" max_parallel="$2"
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
+  local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase
@@ -1497,12 +1523,21 @@ _run_orchestration() {
     return 1
   fi
   _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
+  scheduled_proof_repair_ids="$(_state_scheduled_ticket_proof_auto_repair_ids)"
+  if [[ "$(printf '%s\n' "$scheduled_proof_repair_ids" | jq 'length')" -gt 0 ]]; then
+    while IFS= read -r scheduled_proof_repair_id; do
+      scheduled_proof_repair_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$scheduled_proof_repair_id")"
+      _adapter_operation_set_ticket_status "$scheduled_proof_repair_id" "$ready_status" "$scheduled_proof_repair_actor"
+      _run_logf 'Restored scheduled proof retry for ticket #%s.' "$scheduled_proof_repair_id"
+    done < <(printf '%s\n' "$scheduled_proof_repair_ids" | jq -r '.[]')
+  fi
   _run_log 'Loading current ticket queue...'
   if ! tickets_json="$(_adapter_operation_load_all_tickets)"; then
     [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
     return 1
   fi
   pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
+  pending_json="$(_pending_prioritize_scheduled_proof_repairs "$pending_json" "$scheduled_proof_repair_ids")"
   pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
   _write_run_ticket_cohort "$tickets_json" "$pending_json"
   _run_logf 'Found %s ready ticket(s) to schedule.' "$pending_count"
@@ -1708,6 +1743,7 @@ _run_orchestration() {
         exit "$worker_rc"
       ) &
       pids+=("$!")
+      _state_mark_ticket_proof_auto_repair_started "$ticket_id"
       result_files+=("$result_file")
       worker_ticket_ids+=("$ticket_id")
       worker_done_files+=("$worker_done_file")
@@ -2139,7 +2175,7 @@ _run_orchestration() {
         # Blocked tickets can still carry useful implementation commits. Only
         # policy-approved proof/runtime blockers are allowed through as
         # provisional or pending-proof integration.
-        local execution_policy_json auto_repair_attempts provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file
+        local execution_policy_json auto_repair_attempts proof_auto_repair_count provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
           _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
@@ -2151,12 +2187,15 @@ _run_orchestration() {
         fi
         execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
         auto_repair_attempts="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
-        if [[ "$(_result_allows_auto_proof_repair "$result_file" "$auto_repair_attempts")" == 'true' ]]; then
+        proof_auto_repair_count="$(_state_get_ticket_proof_auto_repair_count "$ticket_id")"
+        if [[ "$(_result_allows_auto_proof_repair "$result_file" "$auto_repair_attempts" "$proof_auto_repair_count")" == 'true' ]]; then
           _collect_worker_reports "$result_file" false
+          _state_schedule_ticket_proof_auto_repair "$ticket_id"
           _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
-          _adapter_operation_post_ticket_comment "$ticket_id" "Worker hit a proof-only blocker during run $RUN_ID. Retrying the same ticket in phased continue mode before starting unrelated tickets." "$worker_actor"
+          if ! _adapter_operation_post_ticket_comment "$ticket_id" "Worker hit a proof-only blocker during run $RUN_ID. Retrying the same ticket in phased continue mode before starting unrelated tickets." "$worker_actor"; then
+            _run_logf 'Ticket #%s proof retry was scheduled, but its progress comment could not be posted.' "$ticket_id"
+          fi
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
-          _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
           _run_logf 'Ticket #%s proof blocker is repairable; retrying before starting unrelated tickets.' "$ticket_id"
         elif [[ "$(_result_allows_pending_proof_success "$result_file")" == 'true' || "$(_result_allows_provisional_integration "$result_file")" == 'true' ]]; then
           local integration_rc integration_reason integration_stage pending_proof_success provisional_integrated_commit_sha

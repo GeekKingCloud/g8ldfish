@@ -113,24 +113,90 @@ _state_ticket_elapsed_seconds() {
   [[ -f "$(_run_state_file)" ]] || return 0
   jq -r --arg id "$ticket_id" '
     def parse_ts:
-      if test("Z$") then
+      if type != "string" then
+        null
+      elif test("Z$") then
         try fromdateiso8601 catch null
-      else
+      elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$") then
         try (
           capture("^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<sign>[+-])(?<hours>[0-9]{2}):(?<minutes>[0-9]{2})$")
           | ((if .sign == "+" then 1 else -1 end) * ((.hours | tonumber) * 3600 + (.minutes | tonumber) * 60)) as $offset
           | (.date + "Z" | fromdateiso8601) - $offset
         ) catch null
+      else
+        null
       end;
-    ((.tickets[$id].phase_history // [])
-      | map(.timestamp // "" | select(. != "") | parse_ts)
-      | map(select(. != null))) as $timestamps
-    | if ($timestamps | length) < 1 then
+    (.tickets[$id] // {}) as $ticket
+    | (($ticket.phase_history // [])
+      | if type == "array" then . else [] end
+      | map(select(type == "object") | {
+          next_action: (.next_action // ""),
+          timestamp: (.timestamp | parse_ts)
+        })
+      | map(select(.timestamp != null))) as $events
+    | ($ticket.execution_started_at | parse_ts) as $recorded_start
+    | ($events | map(select(.next_action == "running")) | .[0].timestamp) as $history_start
+    | ($recorded_start // $history_start // $events[0].timestamp) as $start
+    | ($events[-1].timestamp) as $end
+    | if $start == null or $end == null then
         empty
       else
-        (($timestamps[-1] - $timestamps[0]) | floor | if . < 0 then 0 else . end)
+        (($end - $start) | floor | if . < 0 then 0 else . end)
       end
   ' "$(_run_state_file)"
+}
+
+_state_get_ticket_proof_auto_repair_count() {
+  local ticket_id="$1"
+  if [[ ! -f "$(_run_state_file)" ]]; then
+    printf '0\n'
+    return 0
+  fi
+  jq -r --arg id "$ticket_id" '.tickets[$id].proof_auto_repair_count // 0' "$(_run_state_file)"
+}
+
+_state_scheduled_ticket_proof_auto_repair_ids() {
+  if [[ ! -f "$(_run_state_file)" ]]; then
+    printf '[]\n'
+    return 0
+  fi
+  jq -c '[
+    .tickets // {} | to_entries[]
+    | select(.value.proof_auto_repair_scheduled == true)
+    | .key
+  ]' "$(_run_state_file)"
+}
+
+_state_schedule_ticket_proof_auto_repair() {
+  local ticket_id="$1" timestamp
+  [[ -f "$(_run_state_file)" ]] || _state_init
+  timestamp="$(_timestamp)"
+  jq --arg id "$ticket_id" --arg timestamp "$timestamp" '
+    .tickets[$id].proof_auto_repair_count = ((.tickets[$id].proof_auto_repair_count // 0) + 1)
+    | .tickets[$id].phase = "retrying"
+    | .tickets[$id].next_action = "retry_continue"
+    | .tickets[$id].proof_auto_repair_scheduled = true
+    | .tickets[$id].updated_at = $timestamp
+    | .tickets[$id].phase_history += [{
+        phase:"retrying",
+        next_action:"retry_continue",
+        timestamp:$timestamp
+      }]
+  ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_mark_ticket_proof_auto_repair_started() {
+  local ticket_id="$1" timestamp
+  [[ -f "$(_run_state_file)" ]] || return 0
+  timestamp="$(_timestamp)"
+  jq --arg id "$ticket_id" --arg timestamp "$timestamp" '
+    if .tickets[$id].proof_auto_repair_scheduled == true then
+      .tickets[$id].proof_auto_repair_scheduled = false
+      | .tickets[$id].proof_auto_repair_started_at = $timestamp
+    else . end
+  ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
 }
 
 _state_ticket_elapsed_text() {
@@ -187,6 +253,9 @@ _state_record_ticket_attempt() {
     --arg timestamp "$(_timestamp)" \
     --argjson attempt "$attempt" \
     '
+      def valid_execution_timestamp:
+        type == "string"
+        and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$");
       .tickets[$id] = (
         (.tickets[$id] // {
           id: $id,
@@ -199,6 +268,9 @@ _state_record_ticket_attempt() {
         | .attempt = $attempt
         | .next_action = $next_action
         | .updated_at = $timestamp
+        | if $next_action == "running" and ((.execution_started_at | valid_execution_timestamp) | not) then
+            .execution_started_at = $timestamp
+          else . end
         | .phase_history += [{
             phase: $phase,
             next_action: $next_action,
