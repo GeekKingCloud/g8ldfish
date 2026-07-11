@@ -9,7 +9,7 @@ _stale_attempt_record_for_file_json() {
 }
 
 _stale_attempt_records_for_runs_json() {
-  local run_ids_json="$1" registry_root record_file record_json run_id pid records_json='[]'
+  local run_ids_json="$1" registry_root record_file record_json run_id pid process_status records_json='[]'
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -27,7 +27,10 @@ _stale_attempt_records_for_runs_json() {
       continue
     fi
     pid="$(printf '%s\n' "$record_json" | _jq_text '.pid // empty')"
-    _pid_is_live "$pid" && continue
+    process_status="$(printf '%s\n' "$record_json" | _jq_text '.process_status // empty')"
+    [[ "$process_status" == 'agent_exited' ]] || {
+      _pid_is_live "$pid" && continue
+    }
     records_json="$(jq -nc --argjson existing "$records_json" --argjson record "$record_json" '$existing + [$record]')"
   done < <(find "$registry_root" -type f -name '*.json' | sort)
 
@@ -82,63 +85,17 @@ _stale_attempt_attempt_from_record() {
 }
 
 _stale_attempt_completion_report_file() {
-  local run_dir="$1" ticket_id="$2" attempt="${3:-}" report_file
+  local run_dir="$1" ticket_id="$2" attempt="$3" report_file
 
-  if [[ -n "$attempt" ]]; then
-    report_file="$run_dir/notes/${ticket_id}.attempt-${attempt}.completion.json"
-    [[ -f "$report_file" ]] && {
-      printf '%s\n' "$report_file"
-      return 0
-    }
-  fi
-
-  find "$run_dir/notes" -maxdepth 1 -type f -name "${ticket_id}.attempt-*.completion.json" 2>/dev/null | sort | tail -n 1
-}
-
-_stale_attempt_worktree_for_ticket() {
-  local run_id="$1" ticket_id="$2" result_file="${3:-}" state_file
-  local worktree
-
-  state_file="$(_orchestrator_runs_root)/$run_id/state.json"
-  if [[ -f "$result_file" ]]; then
-    worktree="$(_jq_text '.worktree // empty' "$result_file" 2>/dev/null || true)"
-    [[ -n "$worktree" && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]] && {
-      printf '%s\n' "$worktree"
-      return 0
-    }
-  fi
-
-  if [[ -f "$state_file" ]]; then
-    worktree="$(_jq_text --arg id "$ticket_id" '.tickets[$id].worker.worktree // empty' "$state_file" 2>/dev/null || true)"
-    [[ -n "$worktree" && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]] && {
-      printf '%s\n' "$worktree"
-      return 0
-    }
-  fi
-
-  find "$(_orchestrator_worktrees_root)/$run_id" -mindepth 1 -maxdepth 1 -type d \( -name "${ticket_id}-*" ! -name '*-verify*' \) 2>/dev/null \
-    | sort \
-    | tail -n 1
+  [[ "$attempt" =~ ^[0-9]+$ && "$attempt" -gt 0 ]] || return 1
+  report_file="$run_dir/notes/${ticket_id}.attempt-${attempt}.completion.json"
+  [[ -f "$report_file" ]] || return 1
+  printf '%s\n' "$report_file"
 }
 
 _stale_attempt_worker_commit_sha() {
   local worktree="$1" ticket_id="$2" ticket_title="$3" base_sha="${4:-}"
-  local allow_empty_commit='false' head_sha
-
-  if [[ -n "$(git -C "$worktree" status --short)" ]]; then
-    if _commit_worker_changes "$worktree" "$ticket_id" "$ticket_title" "$allow_empty_commit"; then
-      git -C "$worktree" rev-parse HEAD
-      return 0
-    fi
-    return 1
-  fi
-
-  head_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
-  [[ -n "$head_sha" ]] || return 1
-  if [[ -n "$base_sha" && "$head_sha" == "$base_sha" ]]; then
-    return 1
-  fi
-  printf '%s\n' "$head_sha"
+  _finalize_worker_commit_sha "$worktree" "$ticket_id" "$ticket_title" "$base_sha" 'false'
 }
 
 _stale_attempt_result_is_success() {
@@ -149,7 +106,7 @@ _stale_attempt_result_is_success() {
     and (.status // "") == "success"
     and ((.id // .ticket_id // "") != "")
     and (((.phase // "") == "completed") or ((.recommended_next_step // "") == "done"))
-    and ((.commit_sha // "") != "")
+    and ((((.already_satisfied // false) == true)) or ((.commit_sha // "") != ""))
     and (((.already_satisfied // false) == true) or ((.integrated_commit_sha // "") != ""))
     and ((.completion_verdict // "complete") == "complete")
     and ((.implementation_status // "complete") == "complete")
@@ -162,6 +119,23 @@ _stale_attempt_result_is_success() {
     and ((.unmet_proof // []) | length == 0)
   ' "$result_file" >/dev/null 2>&1 || return 1
   _stale_attempt_result_commits_are_proven "$result_file"
+}
+
+_stale_attempt_result_has_post_worker_failure() {
+  local result_file="$1" attempt="$2"
+  [[ -s "$result_file" && "$attempt" =~ ^[0-9]+$ ]] || return 1
+  jq -e --argjson attempt "$attempt" '
+    type == "object"
+    and ((.attempt // 1) == $attempt)
+    and ((.status // "") == "failed" or (.status // "") == "blocked")
+    and (
+      ((.quality_review? // null) | type) == "object"
+      or ((.evidence.quality_review? // null) | type) == "object"
+      or ((.evidence.independent_verification? // null) | type) == "object"
+      or ((.integrated_commit_sha? // "") != "")
+      or ((.reason? // "") | test("^(quality_review|independent_verify|integration_verify|stale_integration)"))
+    )
+  ' "$result_file" >/dev/null 2>&1
 }
 
 _stale_attempt_commit_exists() {
@@ -191,10 +165,11 @@ _stale_attempt_result_commits_are_proven() {
     fi
   fi
 
-  _stale_attempt_commit_exists "$commit_sha" || return 1
   if [[ "$already_satisfied" == 'true' && -z "$integrated_commit_sha" ]]; then
-    return 0
+    git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$integration_branch" >/dev/null 2>&1
+    return $?
   fi
+  _stale_attempt_commit_exists "$commit_sha" || return 1
   _stale_attempt_commit_exists "$integrated_commit_sha" || return 1
   git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$integration_branch" >/dev/null 2>&1 || return 1
   git -C "$PROJECT_ROOT" merge-base --is-ancestor "$integrated_commit_sha" "$integration_branch" >/dev/null 2>&1
@@ -311,8 +286,9 @@ _stale_attempt_write_failure_result() {
 _stale_attempt_recover_record_json() {
   local record_json="$1"
   local run_id run_dir previous_run_id previous_run_dir previous_integration_branch previous_integration_dir
-  local ticket_id attempt ticket_file result_file report_file gate_json worktree ticket_title base_sha commit_sha integration_head source_integration_branch source_integration_base
-  local integration_rc integration_data integration_output
+  local ticket_id attempt ticket_file result_file report_file gate_json worktree worker_branch ticket_title base_sha commit_sha integration_head source_integration_branch source_integration_base
+  local integration_rc integration_data integration_output commit_rc transaction_file transaction_status transaction_pre_sha transaction_candidate_sha transaction_worker_sha transaction_assigned_base_sha
+  local transaction_run_id transaction_ticket_id transaction_attempt transaction_worker_branch transaction_worker_worktree result_worker_sha actor
 
   run_id="$(printf '%s\n' "$record_json" | _jq_text '.run_id // empty')"
   [[ -n "$run_id" ]] || return 1
@@ -337,6 +313,13 @@ _stale_attempt_recover_record_json() {
     integrated_commit_sha="$(_jq_text '.integrated_commit_sha // empty' "$result_file")"
     _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'result_file' "$(_jq_text '.completion_report_file // empty' "$result_file")" "$commit_sha" "$integrated_commit_sha" "$record_json"
     jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'result_file' '{status:"recovered",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
+    _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+    return 0
+  fi
+
+  if _stale_attempt_result_has_post_worker_failure "$result_file" "$attempt"; then
+    jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'post_worker_result' \
+      '{status:"preserved",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 0
   fi
@@ -368,46 +351,95 @@ _stale_attempt_recover_record_json() {
   export INTEGRATION_BRANCH INTEGRATION_DIR
   _state_init
   _write_run_metadata
-  base_sha="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+  base_sha="$(printf '%s\n' "$record_json" | jq -r '.assigned_base_sha // empty')"
+  worktree="$(printf '%s\n' "$record_json" | jq -r '.worktree // empty')"
+  worker_branch="$(printf '%s\n' "$record_json" | jq -r '.worker_branch // empty')"
+  transaction_file="$(_worker_integration_transaction_file "$run_dir" "$ticket_id" "$attempt")"
+  if [[ -s "$transaction_file" ]] && jq -e 'type == "object"' "$transaction_file" >/dev/null 2>&1; then
+    transaction_status="$(_jq_text '.status // empty' "$transaction_file")"
+    transaction_pre_sha="$(_jq_text '.pre_integration_sha // empty' "$transaction_file")"
+    transaction_candidate_sha="$(_jq_text '.candidate_sha // empty' "$transaction_file")"
+    transaction_worker_sha="$(_jq_text '.worker_commit_sha // empty' "$transaction_file")"
+    transaction_assigned_base_sha="$(_jq_text '.assigned_base_sha // empty' "$transaction_file")"
+    transaction_run_id="$(_jq_text '.run_id // empty' "$transaction_file")"
+    transaction_ticket_id="$(_jq_text '.ticket_id // empty' "$transaction_file")"
+    transaction_attempt="$(_jq_text '.attempt // empty' "$transaction_file")"
+    transaction_worker_branch="$(_jq_text '.worker_branch // empty' "$transaction_file")"
+    transaction_worker_worktree="$(_jq_text '.worker_worktree // empty' "$transaction_file")"
+    result_worker_sha="$(_jq_text '.commit_sha // empty' "$result_file" 2>/dev/null || true)"
+    integration_head="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+    if [[ -z "$base_sha" \
+      || "$transaction_assigned_base_sha" != "$base_sha" \
+      || "$transaction_run_id" != "$run_id" \
+      || "$transaction_ticket_id" != "$ticket_id" \
+      || "$transaction_attempt" != "$attempt" \
+      || "$transaction_worker_branch" != "$worker_branch" \
+      || "$transaction_worker_worktree" != "$worktree" \
+      || ( -n "$result_worker_sha" && "$transaction_worker_sha" != "$result_worker_sha" ) ]]; then
+      _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_integration_failed' 'Stale integration transaction does not match the exact process-record attempt.' "$record_json"
+      jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_integration_failed"}'
+      _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+      return 0
+    elif [[ ( "$transaction_status" == 'prepared' || "$transaction_status" == 'published' ) \
+      && -n "$transaction_candidate_sha" \
+      && "$integration_head" == "$transaction_candidate_sha" ]]; then
+      if _run_integration_verify "$INTEGRATION_DIR"; then
+        _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'integration_transaction' "$report_file" "$transaction_worker_sha" "$transaction_candidate_sha" "$record_json"
+        rm -f "$transaction_file"
+        jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'integration_transaction' '{status:"recovered",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
+      elif _reset_integration_worktree "$INTEGRATION_DIR" "$transaction_pre_sha" \
+        && [[ "$(git -C "$INTEGRATION_DIR" rev-parse HEAD 2>/dev/null)" == "$transaction_pre_sha" ]]; then
+        rm -f "$transaction_file"
+        _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_integration_failed' 'Published stale integration transaction failed integration verification and was rolled back.' "$record_json"
+        jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_integration_failed"}'
+      else
+        _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_integration_failed' 'Published stale integration transaction failed verification and could not be rolled back; transaction evidence was preserved.' "$record_json"
+        jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_integration_failed"}'
+      fi
+      _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+      return 0
+    elif [[ -n "$transaction_pre_sha" && "$integration_head" == "$transaction_pre_sha" ]]; then
+      rm -f "$transaction_file"
+    else
+      _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_integration_failed' 'Stale integration transaction does not match the recorded pre-integration or published candidate commit.' "$record_json"
+      jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_integration_failed"}'
+      _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+      return 0
+    fi
+  fi
 
-  worktree="$(_stale_attempt_worktree_for_ticket "$run_id" "$ticket_id" "$result_file")"
-  if [[ -z "$worktree" || ! ( -d "$worktree/.git" || -f "$worktree/.git" ) ]]; then
+  if ! _worktree_matches_assignment "$run_id" "$worktree" "$worker_branch"; then
     _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_no_worker_worktree' 'Stale completed attempt could not be recovered because the worker worktree is missing.' "$record_json"
     jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_no_worker_worktree"}'
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 0
   fi
 
+  if [[ -z "$base_sha" ]] \
+    || ! git -C "$worktree" rev-parse --verify "${base_sha}^{commit}" >/dev/null 2>&1 \
+    || ! git -C "$INTEGRATION_DIR" merge-base --is-ancestor "$base_sha" HEAD >/dev/null 2>&1; then
+    _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_invalid_worker_history' 'Stale completed attempt could not be recovered because its recorded worker base is missing or no longer belongs to the run integration history.' "$record_json"
+    jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_invalid_worker_history"}'
+    _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+    return 0
+  fi
+
   ticket_title="$(_jq_text '.title' "$ticket_file")"
-  if ! commit_sha="$(_stale_attempt_worker_commit_sha "$worktree" "$ticket_id" "$ticket_title" "$base_sha")"; then
-    _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_no_worker_commit' 'Stale completed attempt had a valid completion report but no worker commit or dirty worktree to recover.' "$record_json"
-    jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_no_worker_commit"}'
-    _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
-    return 0
-  fi
-
-  integration_head="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
-  integration_rc=0
-  if _integrate_worker_commit "$INTEGRATION_DIR" "$commit_sha"; then
-    if _run_integration_verify "$INTEGRATION_DIR"; then
-      integration_rc=0
-    else
-      integration_rc=$?
-    fi
+  if commit_sha="$(_stale_attempt_worker_commit_sha "$worktree" "$ticket_id" "$ticket_title" "$base_sha")"; then
+    :
   else
-    integration_rc=$?
-  fi
-
-  if [[ "$integration_rc" -ne 0 ]]; then
-    git -C "$INTEGRATION_DIR" cherry-pick --abort >/dev/null 2>&1 || true
-    _reset_integration_worktree "$INTEGRATION_DIR" "$integration_head"
-    _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_integration_failed' 'Stale completed attempt could not be recovered because integration apply or verification failed.' "$record_json"
-    jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_integration_failed"}'
+    commit_rc=$?
+    if [[ "$commit_rc" -eq 3 ]]; then
+      _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_invalid_worker_history' 'Stale completed attempt could not be recovered because the worker branch does not descend safely from its assigned base.' "$record_json"
+      jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_invalid_worker_history"}'
+    else
+      _stale_attempt_write_failure_result "$result_file" "$ticket_file" 'stale_attempt_no_worker_commit' 'Stale completed attempt had a valid completion report but no recoverable worker commit.' "$record_json"
+      jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" '{status:"failed",run_id:$run_id,ticket_id:$ticket_id,reason:"stale_attempt_no_worker_commit"}'
+    fi
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 0
   fi
 
-  integrated_commit_sha="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
   mkdir -p "$(dirname "$result_file")"
   jq -n \
     --arg id "$ticket_id" \
@@ -416,6 +448,7 @@ _stale_attempt_recover_record_json() {
     --arg branch "$(git -C "$worktree" branch --show-current 2>/dev/null || true)" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
+    --arg assigned_base_sha "$base_sha" \
     --arg log_file "$(printf '%s\n' "$record_json" | _jq_text '.output_file // empty')" \
     --arg completion_report_file "$report_file" \
     --argjson attempt "$attempt" \
@@ -429,6 +462,7 @@ _stale_attempt_recover_record_json() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:"",
       agent_lessons_file:"",
@@ -451,12 +485,18 @@ _stale_attempt_recover_record_json() {
       cleanup_status:($gate.cleanup_status // "complete"),
       block_classification:($gate.block_classification // null),
       commit_candidate:($gate.commit_candidate // true),
+      recovered_candidate:true,
+      recovery_source:"completion_report",
       provisional_integration:false,
       verification_contract:($gate.verification_contract // {}),
       completion_report:($gate.completion_report // {})
     }' > "$result_file"
-  _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'completion_report' "$report_file" "$commit_sha" "$integrated_commit_sha" "$record_json"
-  jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'completion_report' '{status:"recovered",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
+  actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
+  _adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_ready_status)" "$actor"
+  _state_record_worker "$ticket_id" 'verify' 'verify' "$result_file"
+  _state_mark_ticket_phase "$ticket_id" 'retrying' 'recovered_candidate'
+  _state_sync_result_metadata "$ticket_id" "$result_file"
+  jq -nc --arg run_id "$run_id" --arg ticket_id "$ticket_id" --arg source 'completion_report' '{status:"candidate_recovered",run_id:$run_id,ticket_id:$ticket_id,recovery_source:$source}'
   _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
 }
 
@@ -500,6 +540,12 @@ _stale_attempt_recover_records_json() {
     recovery_rc=0
     if recovery_json="$(_stale_attempt_recover_record_json "$record_json" 2>"$recovery_stderr")"; then
       recovered_json="$(jq -nc --argjson existing "$recovered_json" --argjson recovery "$recovery_json" '$existing + [$recovery]')"
+      record_file="$(printf '%s\n' "$record_json" | _jq_text '.record_path // .record_file // empty')"
+      case "$(printf '%s\n' "$recovery_json" | _jq_text '.status // empty')" in
+        recovered|candidate_recovered|preserved|failed)
+          [[ -z "$record_file" ]] || rm -f "$record_file"
+          ;;
+      esac
     else
       recovery_rc=$?
       error_text="$(tr '\r\n' '  ' < "$recovery_stderr" | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"

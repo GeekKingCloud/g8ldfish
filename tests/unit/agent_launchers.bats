@@ -49,6 +49,45 @@ teardown() {
   [ "$output" = "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" ]
 }
 
+@test "_register_launched_process preserves the worker assigned base" {
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    source "$ORCHESTRATOR_REPO/funcs/agent/launchers.sh"
+    export ORCHESTRATOR_AGENT_ID="001-1"
+    export ORCHESTRATOR_TICKET_ID="1"
+    export ORCHESTRATOR_ASSIGNED_BASE_SHA="abc123"
+    export ORCHESTRATOR_WORKTREE="$TEST_ROOT/worktree"
+    export ORCHESTRATOR_WORKER_BRANCH="worker/1-test"
+    _register_launched_process "$$" "single" "$TEST_ROOT/worker.log" "test worker"
+    _finish_launched_process_record "$ORCHESTRATOR_ROOT/runtime/processes/$$.json" 0
+    jq -c "{agent_id, assigned_base_sha, worktree, worker_branch}" "$ORCHESTRATOR_ROOT/runtime/processes/$$.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.agent_id')" = "001-1" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.assigned_base_sha')" = "abc123" ]
+  [ "$(normalize_logged_path "$(printf '%s\n' "$output" | jq -r '.worktree')")" = "$(normalize_logged_path "$TEST_ROOT/worktree")" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.worker_branch')" = "worker/1-test" ]
+}
+
+@test "_cleanup_completed_worker_process_records removes durable handoffs after run finalization" {
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    source "$ORCHESTRATOR_REPO/funcs/agent/launchers.sh"
+    export RUN_ID="001"
+    export ORCHESTRATOR_AGENT_ID="001-1"
+    export ORCHESTRATOR_TICKET_ID="1"
+    export ORCHESTRATOR_WORKTREE="$TEST_ROOT/worktree"
+    _register_launched_process "$$" "single" "$TEST_ROOT/worker.log" "test worker"
+    _finish_launched_process_record "$ORCHESTRATOR_ROOT/runtime/processes/$$.json" 0
+    test -f "$ORCHESTRATOR_ROOT/runtime/processes/$$.json"
+    _cleanup_completed_worker_process_records "$RUN_ID"
+    test ! -f "$ORCHESTRATOR_ROOT/runtime/processes/$$.json"
+  '
+  [ "$status" -eq 0 ]
+}
+
 @test "_build_managed_coding_agent_resume_command delegates resume to the adapter runner" {
   setup_mock_coding_agent_cli
   run env \

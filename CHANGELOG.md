@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed clean worker branches with agent-created commits being misclassified as already satisfied, which discarded verified ticket work before integration.
+- Added exact worker-base, worktree, branch, and attempt-result provenance so retries and stale recovery fail closed instead of combining mismatched evidence.
+- Changed multi-commit integration to build the complete candidate in an isolated worktree before atomically advancing the integration branch.
+- Preserved exited-worker handoffs until recovery records a durable outcome, while retaining same-attempt quality, verification, and integration failures without reconstructing them.
 - Added `run --restart [RUN_ID|latest] --dangerous` to restore an authoritative source cohort and rerun it from its captured base, defaulting to the latest run, with independent `--tickets` execution scoping, dependency preflight, verified compensating rollback, and write-ahead recovery for interrupted restoration.
 - Expanded immutable run cohorts with exact base commits and initial Goldfish-owned ticket state so destructive restart fails closed instead of inferring queue history.
 - Added natural-language source hints for `scan --from` and `spec --from`; non-path hints are resolved by a coding-agent task into existing local files or folders before the normal validated aggregation step.

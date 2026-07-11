@@ -214,6 +214,9 @@ _register_launched_process() {
     --arg run_dir "${RUN_DIR:-}" \
     --arg agent_id "${ORCHESTRATOR_AGENT_ID:-}" \
     --arg phase "${ORCHESTRATOR_EXECUTION_PHASE:-}" \
+    --arg assigned_base_sha "${ORCHESTRATOR_ASSIGNED_BASE_SHA:-}" \
+    --arg worktree "${ORCHESTRATOR_WORKTREE:-}" \
+    --arg worker_branch "${ORCHESTRATOR_WORKER_BRANCH:-}" \
     --arg output_file "$output_file" \
     --arg command "$command_str" \
     --arg started_at "$(_timestamp)" \
@@ -227,6 +230,9 @@ _register_launched_process() {
       run_dir: $run_dir,
       agent_id: $agent_id,
       phase: $phase,
+      assigned_base_sha: $assigned_base_sha,
+      worktree: $worktree,
+      worker_branch: $worker_branch,
       output_file: $output_file,
       command: $command,
       started_at: $started_at
@@ -239,6 +245,36 @@ _unregister_launched_process() {
   local record_file="${1:-${ORCHESTRATOR_LAUNCHED_PROCESS_FILE:-}}"
   [[ -n "$record_file" ]] || return 0
   rm -f "$record_file" 2>/dev/null || true
+}
+
+_finish_launched_process_record() {
+  local record_file="$1" exit_code="$2" tmp_file
+
+  [[ -n "$record_file" && -f "$record_file" ]] || return 0
+  if [[ -n "${ORCHESTRATOR_TICKET_ID:-}" && -n "${ORCHESTRATOR_WORKTREE:-}" ]]; then
+    tmp_file="$record_file.tmp.$$"
+    jq --arg status 'agent_exited' --arg exited_at "$(_timestamp)" --argjson exit_code "$exit_code" \
+      '.process_status = $status | .exited_at = $exited_at | .exit_code = $exit_code' \
+      "$record_file" > "$tmp_file"
+    mv "$tmp_file" "$record_file"
+  else
+    _unregister_launched_process "$record_file"
+  fi
+}
+
+_cleanup_completed_worker_process_records() {
+  local run_id="$1" registry_root record_file
+
+  registry_root="$(_process_registry_root)"
+  [[ -d "$registry_root" ]] || return 0
+  while IFS= read -r record_file; do
+    [[ -f "$record_file" ]] || continue
+    if jq -e --arg run_id "$run_id" \
+      '(.run_id // "") == $run_id and (.process_status // "") == "agent_exited"' \
+      "$record_file" >/dev/null 2>&1; then
+      rm -f "$record_file"
+    fi
+  done < <(find "$registry_root" -maxdepth 1 -type f -name '*.json' | sort)
 }
 
 # ── Process Tree Signalling ───────────────────────────────────────────────────
@@ -795,7 +831,7 @@ _run_managed_coding_agent_stream() {
   if _wait_for_background_command "$command_pid" "$deadline"; then
     wait "$command_pid"
     rc=$?
-    _unregister_launched_process "$command_record_file"
+    _finish_launched_process_record "$command_record_file" "$rc"
     _wait_for_managed_coding_agent_parser "$parser_pid"
     rm -rf "$stream_dir"
     return "$rc"
@@ -806,7 +842,7 @@ _run_managed_coding_agent_stream() {
   _wait_for_background_command "$command_pid" $(( $(date +%s) + 5 )) || _signal_background_command "$command_pid" "$command_mode" TERM
   _wait_for_background_command "$command_pid" $(( $(date +%s) + 5 )) || _signal_background_command "$command_pid" "$command_mode" KILL
   wait "$command_pid" 2>/dev/null || true
-  _unregister_launched_process "$command_record_file"
+  _finish_launched_process_record "$command_record_file" 124
   wait "$parser_pid" 2>/dev/null || true
   rm -rf "$stream_dir"
   return 124
@@ -920,7 +956,7 @@ _run_generic_agent_command() {
   if _wait_for_background_command "$command_pid" "$deadline"; then
     wait "$command_pid"
     rc=$?
-    _unregister_launched_process "$command_record_file"
+    _finish_launched_process_record "$command_record_file" "$rc"
     _activity_restore_traps
     _stop_progress_log_stream "$progress_stream_pid" "$progress_stream_stop_file"
     _write_timeout_meta_file "$meta_file" false false false false '' '' 'none' '' '' '' ''
@@ -937,7 +973,7 @@ _run_generic_agent_command() {
     _signal_background_command "$command_pid" "$command_mode" KILL
     wait "$command_pid" 2>/dev/null || true
   fi
-  _unregister_launched_process "$command_record_file"
+  _finish_launched_process_record "$command_record_file" 124
 
   harvest_json="$(_harvest_timeout_context "$phase" "$log_file" "$primary_report_file" "$secondary_report_file")"
   harvest_source="$(printf '%s\n' "$harvest_json" | jq -r '.timeout_harvest_source')"
@@ -1022,6 +1058,8 @@ _run_worker_agent() {
     export ORCHESTRATOR_TICKET_SCRATCHPAD_DIR="$ticket_scratchpad_dir"
     export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
     export ORCHESTRATOR_WORKTREE="$worktree"
+    export ORCHESTRATOR_WORKER_BRANCH
+    ORCHESTRATOR_WORKER_BRANCH="$(git -C "$worktree" branch --show-current)"
     export ORCHESTRATOR_TICKET_JSON="$ticket_file"
     export ORCHESTRATOR_TICKET_ID="$ticket_id"
     export ORCHESTRATOR_TICKET_TITLE="$ticket_title"

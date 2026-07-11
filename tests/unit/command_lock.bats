@@ -112,3 +112,30 @@ SCRIPT
   [[ "$output" == *"run 001"* ]]
   [[ "$output" == *"agent 001-1"* ]]
 }
+
+@test "agent-exited handoff never blocks or signals a reused live pid" {
+  sleep 30 &
+  LOCK_TEST_PID="$!"
+  write_spec_source
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  jq -n \
+    --arg pid "$LOCK_TEST_PID" \
+    --arg project_root "$PROJECT_ROOT" \
+    --arg config_root "$CONFIG_ROOT" \
+    '{
+      pid: ($pid | tonumber),
+      owner_pid: ($pid | tonumber),
+      process_status: "agent_exited",
+      project_root: $project_root,
+      config_root: $config_root,
+      run_id: "001",
+      agent_id: "001-1",
+      phase: "implement"
+    }' > "$ORCHESTRATOR_ROOT/runtime/processes/$LOCK_TEST_PID.json"
+
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+
+  [ "$status" -eq 0 ]
+  kill -0 "$LOCK_TEST_PID"
+  [ -f "$ORCHESTRATOR_ROOT/runtime/processes/$LOCK_TEST_PID.json" ]
+}

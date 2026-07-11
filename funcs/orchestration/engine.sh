@@ -29,7 +29,7 @@ _worker_retry_mode_for_reason() {
         printf 'fresh'
       fi
       ;;
-    independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|stale_integration_conflict|no_changes)
+    independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|stale_integration_conflict|worker_commit_failed|worker_history_invalid|no_changes)
       printf 'fresh'
       ;;
     *)
@@ -78,7 +78,7 @@ _worker_execution_phase_for_result() {
   local_verification_status="$(jq -r '.local_verification_status // "not_run"' "$result_file")"
 
   case "$reason" in
-    worker_verify_failed|independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|no_changes)
+    worker_verify_failed|independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|worker_commit_failed|worker_history_invalid|no_changes)
       printf 'implement\n'
       return 0
       ;;
@@ -338,6 +338,77 @@ _ensure_worker_result_file() {
   fi
 }
 
+_write_worker_setup_failure_result() {
+  local result_file="$1" ticket_file="$2" attempt="$3" branch="$4" assigned_base_sha="$5"
+  local ticket_id ticket_title summary result_tmp
+
+  ticket_id="$(_jq_text '.id' "$ticket_file")"
+  ticket_title="$(_jq_text '.title' "$ticket_file")"
+  summary="$(_result_summary_for_reason 'worker_history_invalid' 'implement')"
+  result_tmp="$(_g8ldfish_temp_file worker-setup-failure)"
+  jq -n \
+    --arg id "$ticket_id" \
+    --arg title "$ticket_title" \
+    --arg branch "$branch" \
+    --arg assigned_base_sha "$assigned_base_sha" \
+    --arg summary "$summary" \
+    --argjson attempt "$attempt" \
+    '{
+      id:$id,
+      title:$title,
+      status:"failed",
+      reason:"worker_history_invalid",
+      agent_id:null,
+      branch:$branch,
+      worktree:"",
+      commit_sha:"",
+      assigned_base_sha:$assigned_base_sha,
+      log_file:"",
+      agent_changelog_file:"",
+      agent_lessons_file:"",
+      completion_report_file:"",
+      phase:"implement",
+      attempt:$attempt,
+      summary:$summary,
+      evidence:{setup_validation_failed:true},
+      recommended_next_step:"retry_fresh",
+      retry_mode:"fresh",
+      completion_verdict:"incomplete",
+      unmet_acceptance:[],
+      unmet_proof:[],
+      proof_status:"not_required",
+      implementation_status:"incomplete",
+      local_verification_status:"not_run",
+      cleanup_status:"not_run",
+      block_classification:null,
+      commit_candidate:false,
+      provisional_integration:false,
+      verification_contract:{},
+      completion_report:{}
+    }' > "$result_tmp"
+  mv "$result_tmp" "$result_file"
+  _run_logf 'Worker ticket #%s rejected unsafe continue state before launch.' "$ticket_id"
+}
+
+_latest_worker_result_snapshot() {
+  local ticket_id="$1" candidate base candidate_attempt
+  local latest_file='' latest_attempt=0
+
+  for candidate in "$RUN_DIR/results/${ticket_id}.attempt-"*.json; do
+    [[ -f "$candidate" ]] || continue
+    base="$(basename "$candidate")"
+    candidate_attempt="${base#${ticket_id}.attempt-}"
+    candidate_attempt="${candidate_attempt%.json}"
+    [[ "$candidate_attempt" =~ ^[0-9]+$ ]] || continue
+    if ((candidate_attempt > latest_attempt)); then
+      latest_attempt="$candidate_attempt"
+      latest_file="$candidate"
+    fi
+  done
+  [[ -n "$latest_file" ]] || return 1
+  printf '%s\n' "$latest_file"
+}
+
 # ── Worker Job Execution ──────────────────────────────────────────────────────
 # This owns one ticket attempt: launch, local verification, completion gate,
 # independent verification, and the result JSON consumed by orchestration.
@@ -352,6 +423,7 @@ _execute_worker_job() {
   local completion_report_file verification_contract_json completion_report_json completion_verdict proof_status unmet_acceptance_json unmet_proof_json
   local completion_mode target_runtime host_runtime available_proof_runtimes contract_gate_json
   local implementation_status local_verification_status cleanup_status block_classification commit_candidate result_phase
+  local worker_commit_rc worker_commit_failure_reason
   local previous_completion_report_json previous_implementation_status previous_local_verification_status previous_cleanup_status previous_block_classification
   local phase_meta_json bootstrap_context_json request_json decision_json request_inbox_dir result_tmp
   local explicit_implementation_status explicit_local_verification_status explicit_cleanup_status
@@ -377,6 +449,7 @@ _execute_worker_job() {
   cleanup_status='not_run'
   block_classification=''
   commit_candidate='false'
+  worker_commit_failure_reason=''
   result_phase="$execution_phase"
   previous_completion_report_json='{}'
   previous_implementation_status='incomplete'
@@ -402,6 +475,13 @@ _execute_worker_job() {
     branch=$(jq -r '.branch // empty' "$previous_result_file")
     worktree=$(jq -r '.worktree // empty' "$previous_result_file")
     agent_id=$(jq -r '.agent_id // empty' "$previous_result_file")
+    if [[ -n "$worktree" ]]; then
+      base_sha="$(jq -r '.assigned_base_sha // empty' "$previous_result_file")"
+      if [[ -z "$base_sha" ]] || ! _worktree_matches_assignment "$RUN_ID" "$worktree" "$branch"; then
+        _write_worker_setup_failure_result "$result_file" "$ticket_file" "$attempt" "$branch" "$base_sha"
+        return 0
+      fi
+    fi
   else
     branch=''
     worktree=''
@@ -450,7 +530,7 @@ _execute_worker_job() {
     _write_capability_request_result \
       "$result_file" "$ticket_id" "$ticket_title" "$attempt" "$branch" "$worktree" "$agent_id" "$log_file" \
       '' '' "$completion_report_file" "$retry_mode" "$verification_contract_json" "$completion_report_json" \
-      "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" ''
+      "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" '' '' "$base_sha"
     _run_logf 'Worker ticket #%s paused for capability decision.' "$ticket_id"
     return 0
   fi
@@ -481,11 +561,13 @@ _execute_worker_job() {
   status='failed'
   reason='agent_failed'
 
+  export ORCHESTRATOR_ASSIGNED_BASE_SHA="$base_sha"
   if _run_worker_agent "$worktree" "$ticket_file" "$prompt_file" "$log_file" "$agent_id" "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$attempt" "$retry_mode" "$execution_phase" "$previous_result_file"; then
     worker_rc=0
   else
     worker_rc=$?
   fi
+  unset ORCHESTRATOR_ASSIGNED_BASE_SHA
   if [[ "$worker_rc" -eq 0 ]]; then
     _run_verbose_logf 'Worker ticket #%s agent finished with exit code %s.' "$ticket_id" "$worker_rc"
   else
@@ -531,15 +613,22 @@ _execute_worker_job() {
       if _ticket_allows_empty_commit "$ticket_file"; then
         allow_empty_commit='true'
       fi
-      if _commit_worker_changes "$worktree" "$ticket_id" "$ticket_title" "$allow_empty_commit"; then
-        capability_commit_sha=$(git -C "$worktree" rev-parse HEAD)
+      worker_commit_failure_reason=''
+      if capability_commit_sha="$(_finalize_worker_commit_sha "$worktree" "$ticket_id" "$ticket_title" "$base_sha" "$allow_empty_commit")"; then
         _run_logf 'Worker ticket #%s committed runtime-pending worker changes (%s).' "$ticket_id" "$capability_commit_sha"
+      else
+        worker_commit_rc=$?
+        case "$worker_commit_rc" in
+          2) capability_commit_sha='' ;;
+          3) worker_commit_failure_reason='worker_history_invalid' ;;
+          *) worker_commit_failure_reason='worker_commit_failed' ;;
+        esac
       fi
     fi
     _write_capability_request_result \
       "$result_file" "$ticket_id" "$ticket_title" "$attempt" "$branch" "$worktree" "$agent_id" "$log_file" \
       "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$retry_mode" "$verification_contract_json" "$completion_report_json" \
-      "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" "$capability_commit_sha"
+      "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" "$capability_commit_sha" "$worker_commit_failure_reason" "$base_sha"
     _run_logf 'Worker ticket #%s paused after capability request.' "$ticket_id"
     return 0
   fi
@@ -582,25 +671,41 @@ _execute_worker_job() {
         if _ticket_allows_empty_commit "$ticket_file"; then
           allow_empty_commit='true'
         fi
-        if _commit_worker_changes "$worktree" "$ticket_id" "$ticket_title" "$allow_empty_commit"; then
-          commit_sha=$(git -C "$worktree" rev-parse HEAD)
+        if commit_sha="$(_finalize_worker_commit_sha "$worktree" "$ticket_id" "$ticket_title" "$base_sha" "$allow_empty_commit")"; then
           _run_verbose_logf 'Worker ticket #%s committed worker changes (%s).' "$ticket_id" "$commit_sha"
         else
-          if [[ "$status" == 'success' \
-            && "$completion_verdict" == 'complete' \
-            && "$implementation_status" == 'complete' \
-            && "$local_verification_status" == 'passed' \
-            && ( "$proof_status" == 'passed' || "$proof_status" == 'not_required' ) ]]; then
-            reason='already_satisfied'
-            summary="$(_result_summary_for_reason 'already_satisfied' 'implement')"
-            recommended_next_step="$(_recommended_next_step_for_reason 'already_satisfied')"
-            _run_verbose_logf 'Worker ticket #%s produced no commit because the integration branch already satisfies the verified ticket contract.' "$ticket_id"
-          elif [[ "$status" == 'success' ]]; then
-            status='failed'
-            reason='no_changes'
-            summary="$(_result_summary_for_reason 'no_changes' 'implement')"
-            recommended_next_step="$(_recommended_next_step_for_reason 'no_changes')"
-          fi
+          worker_commit_rc=$?
+          case "$worker_commit_rc" in
+            2)
+              if [[ "$status" == 'success' \
+                && "$completion_verdict" == 'complete' \
+                && "$implementation_status" == 'complete' \
+                && "$local_verification_status" == 'passed' \
+                && ( "$proof_status" == 'passed' || "$proof_status" == 'not_required' ) ]]; then
+                reason='already_satisfied'
+                summary="$(_result_summary_for_reason 'already_satisfied' 'implement')"
+                recommended_next_step="$(_recommended_next_step_for_reason 'already_satisfied')"
+                _run_verbose_logf 'Worker ticket #%s produced no commit because the integration branch already satisfies the verified ticket contract.' "$ticket_id"
+              elif [[ "$status" == 'success' ]]; then
+                status='failed'
+                reason='no_changes'
+                summary="$(_result_summary_for_reason 'no_changes' 'implement')"
+                recommended_next_step="$(_recommended_next_step_for_reason 'no_changes')"
+              fi
+              ;;
+            3)
+              status='failed'
+              reason='worker_history_invalid'
+              summary="$(_result_summary_for_reason "$reason" 'implement')"
+              recommended_next_step="$(_recommended_next_step_for_reason "$reason")"
+              ;;
+            *)
+              status='failed'
+              reason='worker_commit_failed'
+              summary="$(_result_summary_for_reason "$reason" 'implement')"
+              recommended_next_step="$(_recommended_next_step_for_reason "$reason")"
+              ;;
+          esac
         fi
       else
         commit_sha=''
@@ -756,6 +861,7 @@ _execute_worker_job() {
     --arg branch "$branch" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
+    --arg assigned_base_sha "$base_sha" \
     --arg log_file "$log_file" \
     --arg agent_changelog_file "$agent_changelog_file" \
     --arg agent_lessons_file "$agent_lessons_file" \
@@ -790,6 +896,7 @@ _execute_worker_job() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:$agent_changelog_file,
       agent_lessons_file:$agent_lessons_file,
@@ -1359,7 +1466,7 @@ _run_orchestration() {
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
-  local ticket_id ticket_file result_file worker_done_file attempt retry_mode previous_result_file execution_phase
+  local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
@@ -1553,14 +1660,37 @@ _run_orchestration() {
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
       result_file="$RUN_DIR/results/${ticket_id}.json"
+      if [[ -f "$result_file" && "$(jq -r '.recovered_candidate // false' "$result_file")" == 'true' ]]; then
+        attempt="$(jq -r '.attempt // 1' "$result_file")"
+        worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
+        _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
+        worker_done_file="$RUN_DIR/tmp/worker-status/${ticket_id}.attempt-${attempt}.done"
+        rm -f "$worker_done_file"
+        (
+          printf '0\n' > "$worker_done_file"
+        ) &
+        pids+=("$!")
+        result_files+=("$result_file")
+        worker_ticket_ids+=("$ticket_id")
+        worker_done_files+=("$worker_done_file")
+        _run_logf 'Ticket #%s recovered candidate is ready for normal review and integration gates.' "$ticket_id"
+        continue
+      fi
+      state_attempt="$(_state_get_ticket_attempt "$ticket_id")"
+      attempt=$((state_attempt + 1))
       previous_result_file=''
       if [[ -f "$result_file" ]]; then
-        previous_result_file="$result_file"
+        previous_result_file="$RUN_DIR/results/${ticket_id}.attempt-$((attempt - 1)).json"
+        mv "$result_file" "$previous_result_file"
+      elif previous_result_file="$(_latest_worker_result_snapshot "$ticket_id" 2>/dev/null)"; then
+        previous_attempt="$(jq -r '.attempt // 0' "$previous_result_file")"
+        if [[ "$previous_attempt" =~ ^[0-9]+$ ]] && ((state_attempt > previous_attempt)); then
+          attempt="$state_attempt"
+        fi
       fi
-      attempt=$(( $(_state_get_ticket_attempt "$ticket_id") + 1 ))
-      if [[ -f "$result_file" ]]; then
-        retry_mode="$(_worker_retry_mode_for_result "$result_file" "$attempt")"
-        execution_phase="$(_worker_execution_phase_for_result "$result_file" "$retry_mode")"
+      if [[ -n "$previous_result_file" ]]; then
+        retry_mode="$(_worker_retry_mode_for_result "$previous_result_file" "$attempt")"
+        execution_phase="$(_worker_execution_phase_for_result "$previous_result_file" "$retry_mode")"
       else
         retry_mode='fresh'
         execution_phase='implement'
@@ -1649,7 +1779,7 @@ _run_orchestration() {
     # Result fold-in is deliberately serialized: verification records, adapter
     # status mutations, and integration branch changes must happen in order.
     for result_file in "${result_files[@]}"; do
-      local good_sha commit_sha failure_action failure_reason verify_json verify_status verify_report_file verify_rc worker_result_status
+      local good_sha commit_sha failure_action failure_reason verify_json verify_status verify_report_file verify_rc worker_result_status result_attempt result_branch result_worktree
       ticket_id="$(basename "$result_file" .json)"
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       _ensure_worker_result_file "$result_file" "$ticket_file"
@@ -1657,6 +1787,12 @@ _run_orchestration() {
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       worker_actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
       worker_result_status="$(jq -r '.status' "$result_file")"
+      result_attempt="$(jq -r '.attempt // 1' "$result_file")"
+      result_branch="$(jq -r '.branch // empty' "$result_file")"
+      result_worktree="$(jq -r '.worktree // empty' "$result_file")"
+      if [[ "$(jq -r '.recovered_candidate // false' "$result_file")" == 'true' ]]; then
+        _result_update "$result_file" '.recovered_candidate = false'
+      fi
       if [[ "$worker_result_status" == 'success' ]]; then
         _run_verbose_logf 'Processing ticket #%s worker result: %s.' "$ticket_id" "$worker_result_status"
       else
@@ -1835,9 +1971,11 @@ _run_orchestration() {
         # Integration is the safety boundary: apply one worker commit, verify
         # the integrated branch, then either publish success or reset exactly
         # back to the known-good integration SHA.
-        local integration_rc integration_reason integration_stage synthesis_rc synthesis_reason
+        local integration_rc integration_reason integration_stage synthesis_rc synthesis_reason assigned_base_sha integration_transaction_file integrated_commit_sha
         good_sha=$(git -C "$INTEGRATION_DIR" rev-parse HEAD)
         commit_sha=$(jq -r '.commit_sha' "$result_file")
+        assigned_base_sha=$(jq -r '.assigned_base_sha // empty' "$result_file")
+        integration_transaction_file="$(_worker_integration_transaction_file "$RUN_DIR" "$ticket_id" "$result_attempt")"
         if [[ -z "$commit_sha" && "$(jq -r '.reason // empty' "$result_file")" == 'already_satisfied' ]]; then
           _run_verbose_logf 'Ticket #%s already satisfied by %s; skipping worker commit integration.' "$ticket_id" "$INTEGRATION_BRANCH"
           _handle_worker_success "$ticket_id"
@@ -1852,9 +1990,11 @@ _run_orchestration() {
             --arg phase 'completed' \
             --arg summary "$(_result_summary_for_reason 'already_satisfied' 'completed')" \
             --arg recommended_next_step 'done' \
+            --arg integration_branch "$INTEGRATION_BRANCH" \
             '.phase = $phase
              | .summary = $summary
              | .recommended_next_step = $recommended_next_step
+             | .integration_branch = $integration_branch
              | .already_satisfied = true'
           _state_sync_result_metadata "$ticket_id" "$result_file"
           _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
@@ -1863,7 +2003,9 @@ _run_orchestration() {
         fi
         _run_verbose_logf 'Ticket #%s integrating worker commit %s.' "$ticket_id" "$commit_sha"
         integration_stage='apply'
-        if _integrate_worker_commit "$INTEGRATION_DIR" "$commit_sha"; then
+        if [[ -n "$assigned_base_sha" ]] && _integrate_worker_commit \
+          "$INTEGRATION_DIR" "$commit_sha" "$assigned_base_sha" "$integration_transaction_file" \
+          "$RUN_ID" "$ticket_id" "$result_attempt" "$result_branch" "$result_worktree"; then
           _run_verbose_logf 'Ticket #%s integration cherry-pick applied; running integration verification.' "$ticket_id"
           integration_stage='verify'
           if _run_integration_verify "$INTEGRATION_DIR"; then
@@ -1875,6 +2017,11 @@ _run_orchestration() {
           integration_rc=$?
         fi
         if [[ "$integration_rc" -eq 0 ]]; then
+          integrated_commit_sha="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+          _result_update "$result_file" \
+            --arg integrated_commit_sha "$integrated_commit_sha" \
+            --arg integration_branch "$INTEGRATION_BRANCH" \
+            '.integrated_commit_sha = $integrated_commit_sha | .integration_branch = $integration_branch'
           _run_verbose_logf 'Ticket #%s integration verification passed.' "$ticket_id"
           _handle_worker_success "$ticket_id"
           _collect_worker_reports "$result_file" true
@@ -1934,7 +2081,10 @@ _run_orchestration() {
             _run_logf 'Ticket #%s integration verification failed with exit code %s.' "$ticket_id" "$integration_rc"
           fi
           _collect_worker_reports "$result_file" false
-          _reset_integration_worktree "$INTEGRATION_DIR" "$good_sha"
+          if _reset_integration_worktree "$INTEGRATION_DIR" "$good_sha" \
+            && [[ "$(git -C "$INTEGRATION_DIR" rev-parse HEAD 2>/dev/null)" == "$good_sha" ]]; then
+            rm -f "$integration_transaction_file"
+          fi
           integration_reason='integration_verify_failed'
           if [[ "$integration_stage" == 'apply' ]]; then
             integration_reason='stale_integration_conflict'
@@ -1989,7 +2139,7 @@ _run_orchestration() {
         # Blocked tickets can still carry useful implementation commits. Only
         # policy-approved proof/runtime blockers are allowed through as
         # provisional or pending-proof integration.
-        local execution_policy_json auto_repair_attempts provisional_commit_sha provisional_summary
+        local execution_policy_json auto_repair_attempts provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
           _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
@@ -2009,12 +2159,17 @@ _run_orchestration() {
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
           _run_logf 'Ticket #%s proof blocker is repairable; retrying before starting unrelated tickets.' "$ticket_id"
         elif [[ "$(_result_allows_pending_proof_success "$result_file")" == 'true' || "$(_result_allows_provisional_integration "$result_file")" == 'true' ]]; then
-          local integration_rc integration_reason integration_stage pending_proof_success
+          local integration_rc integration_reason integration_stage pending_proof_success provisional_integrated_commit_sha
           pending_proof_success="$(_result_allows_pending_proof_success "$result_file")"
           good_sha=$(git -C "$INTEGRATION_DIR" rev-parse HEAD)
           provisional_commit_sha="$(jq -r '.commit_sha // empty' "$result_file")"
+          provisional_assigned_base_sha="$(jq -r '.assigned_base_sha // empty' "$result_file")"
+          provisional_transaction_file="$(_worker_integration_transaction_file "$RUN_DIR" "$ticket_id" "$result_attempt")"
           integration_stage='apply'
-          if [[ -n "$provisional_commit_sha" ]] && _integrate_worker_commit "$INTEGRATION_DIR" "$provisional_commit_sha"; then
+          if [[ -n "$provisional_commit_sha" && -n "$provisional_assigned_base_sha" ]] \
+            && _integrate_worker_commit \
+              "$INTEGRATION_DIR" "$provisional_commit_sha" "$provisional_assigned_base_sha" "$provisional_transaction_file" \
+              "$RUN_ID" "$ticket_id" "$result_attempt" "$result_branch" "$result_worktree"; then
             _run_verbose_logf 'Ticket #%s provisional integration cherry-pick applied; running integration verification.' "$ticket_id"
             integration_stage='verify'
             if _run_integration_verify "$INTEGRATION_DIR"; then
@@ -2026,6 +2181,11 @@ _run_orchestration() {
             integration_rc=$?
           fi
           if [[ "$integration_rc" -eq 0 ]]; then
+            provisional_integrated_commit_sha="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+            _result_update "$result_file" \
+              --arg integrated_commit_sha "$provisional_integrated_commit_sha" \
+              --arg integration_branch "$INTEGRATION_BRANCH" \
+              '.integrated_commit_sha = $integrated_commit_sha | .integration_branch = $integration_branch'
             _collect_worker_reports "$result_file" true
             implementation_ready_json=$(printf '%s\n' "$implementation_ready_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
             if [[ "$pending_proof_success" == 'true' ]]; then
@@ -2076,7 +2236,10 @@ _run_orchestration() {
               _run_logf 'Ticket #%s provisional integration verification failed with exit code %s.' "$ticket_id" "$integration_rc"
             fi
             _collect_worker_reports "$result_file" false
-            _reset_integration_worktree "$INTEGRATION_DIR" "$good_sha"
+            if _reset_integration_worktree "$INTEGRATION_DIR" "$good_sha" \
+              && [[ "$(git -C "$INTEGRATION_DIR" rev-parse HEAD 2>/dev/null)" == "$good_sha" ]]; then
+              rm -f "$provisional_transaction_file"
+            fi
             integration_reason='integration_verify_failed'
             if [[ "$integration_stage" == 'apply' ]]; then
               integration_reason='stale_integration_conflict'
@@ -2197,5 +2360,7 @@ _run_orchestration() {
     "$(printf '%s\n' "$summary_processed_json" | jq -r 'join(",")')" \
     "$(printf '%s\n' "$summary_failed_json" | jq -r 'join(",")')" \
     "$(printf '%s\n' "$summary_blocked_json" | jq -r 'join(",")')"
+  _cleanup_completed_worker_process_records "$RUN_ID"
+  rm -rf "$RUN_DIR/tmp/integration-transactions"
   _cleanup_finalized_git_state
 }

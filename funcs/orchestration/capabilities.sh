@@ -285,6 +285,8 @@ _write_capability_request_result() {
   local unmet_proof_json='[]'
   local decision_value=""
   local commit_sha="${20:-}"
+  local commit_failure_reason="${21:-}"
+  local assigned_base_sha="${22:-}"
   local commit_candidate='false'
 
   request_type="$(printf '%s\n' "$request_json" | jq -r '.type')"
@@ -325,7 +327,15 @@ _write_capability_request_result() {
       ;;
   esac
 
+  if [[ -n "$commit_failure_reason" ]]; then
+    result_status='failed'
+    reason="$commit_failure_reason"
+    summary="$(_result_summary_for_reason "$commit_failure_reason" 'implement')"
+    recommended_next_step="$(_recommended_next_step_for_reason "$commit_failure_reason")"
+  fi
+
   if [[ "$request_type" == 'runtime' \
+    && -z "$commit_failure_reason" \
     && "$decision_value" == 'pending' \
     && "$proof_status" == 'pending_target_runtime' \
     && "$implementation_status" == 'complete' \
@@ -348,6 +358,7 @@ _write_capability_request_result() {
     --arg branch "$branch" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
+    --arg assigned_base_sha "$assigned_base_sha" \
     --arg log_file "$log_file" \
     --arg agent_changelog_file "$agent_changelog_file" \
     --arg agent_lessons_file "$agent_lessons_file" \
@@ -380,6 +391,7 @@ _write_capability_request_result() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:$agent_changelog_file,
       agent_lessons_file:$agent_lessons_file,

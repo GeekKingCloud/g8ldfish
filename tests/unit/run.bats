@@ -2061,6 +2061,50 @@ SCRIPT
   adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish_001 during run 001"
 }
 
+@test "run integrates a clean worker branch when the agent committed its own changes" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"agent committed candidate","description":"## Ticket Context\nCommit the completed implementation before returning.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'agent committed work\n' > agent-committed.txt
+git add agent-committed.txt
+git commit -m 'agent: committed ticket work' >/dev/null
+git rev-parse HEAD > "$ORCHESTRATOR_PROJECT_ROOT/agent-committed-head.txt"
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Agent-created commit contains the implementation", "status": "passed", "evidence": "agent-committed.txt was committed before the worker returned."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "already_satisfied" ]
+  [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "$(cat "$PROJECT_ROOT/agent-committed-head.txt")" ]
+  [ -n "$(jq -r '.integrated_commit_sha // empty' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
+  [ "$(jq -r '.integration_branch' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "g8ldfish_001" ]
+  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$(jq -r '.assigned_base_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")"
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:agent-committed.txt)" = "agent committed work" ]
+  [ -z "$(find "$ORCHESTRATOR_ROOT/runtime/processes" -maxdepth 1 -type f -name '*.json' -print -quit)" ]
+}
+
 @test "run summary stays pending-proof while downstream tickets can build on integrated work" {
   local target_runtime
   target_runtime="$(non_host_runtime)"
@@ -2658,6 +2702,8 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-1.json")" -eq 1 ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" -eq 2 ]
   [ "$(jq -r '.tickets["1"].phase_history | any(.phase == "retrying")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
   first_path="$(normalize_logged_path "$(grep '^1|' "$PROJECT_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
   second_path="$(normalize_logged_path "$(grep '^2|' "$PROJECT_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
@@ -2752,6 +2798,8 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
   [ "$(jq -r '.tickets["1"].phase_history | any(.phase == "verify")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-1.json")" -eq 1 ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" -eq 2 ]
   first_phase="$(grep '^1|implement|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f2)"
   second_phase="$(grep '^2|verify|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f2)"
   first_path="$(normalize_logged_path "$(grep '^1|implement|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f3)")"
@@ -3391,6 +3439,9 @@ JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 printf 'runtime request work\n' > runtime-request.txt
+git add runtime-request.txt
+git commit -m 'agent: committed runtime-pending work' >/dev/null
+git rev-parse HEAD > "$ORCHESTRATOR_PROJECT_ROOT/runtime-request-head.txt"
 mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
 cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/runtime.json"
 {
@@ -3432,6 +3483,8 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_run" ]
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "target_runtime_verification_missing" ]
   [ "$(jq -r '.commit_candidate' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "$(cat "$PROJECT_ROOT/runtime-request-head.txt")" ]
+  [ -n "$(jq -r '.assigned_base_sha // empty' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
   [ "$(jq -r '.pending_proof' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
   [ "$(jq -r '.tickets["1"].pending_proof' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]

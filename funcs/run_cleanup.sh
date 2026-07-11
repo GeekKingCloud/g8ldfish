@@ -580,18 +580,19 @@ _clean_stop_process_term_seconds() {
 }
 
 _clean_stop_registered_process_file_json() {
-  local record_file="$1" pid run_id agent_id phase output_file command action live term_deadline
+  local record_file="$1" pid run_id agent_id phase process_status output_file command action live term_deadline
 
   pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
   run_id="$(jq -r '.run_id // empty' "$record_file" 2>/dev/null || true)"
   agent_id="$(jq -r '.agent_id // empty' "$record_file" 2>/dev/null || true)"
   phase="$(jq -r '.phase // empty' "$record_file" 2>/dev/null || true)"
+  process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
   output_file="$(jq -r '.output_file // empty' "$record_file" 2>/dev/null || true)"
   command="$(jq -r '.command // empty' "$record_file" 2>/dev/null || true)"
   action='stale_record_removed'
   live='false'
 
-  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" >/dev/null 2>&1; then
+  if [[ "$process_status" != 'agent_exited' && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" >/dev/null 2>&1; then
     live='true'
     action='terminated'
     _signal_pid_tree "$pid" TERM

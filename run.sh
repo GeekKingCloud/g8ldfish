@@ -138,7 +138,7 @@ if [[ -n "$restart_requested" ]]; then
 else
   stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
 fi
-stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
+stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq '[.[]? | select(.action == "stale_record_removed")] | length')"
 stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
 _load_config

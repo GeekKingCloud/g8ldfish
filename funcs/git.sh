@@ -244,6 +244,17 @@ _linked_worktree_branch_from_path() {
   printf '%s\n' "${head_line#ref: refs/heads/}"
 }
 
+_worktree_matches_assignment() {
+  local run_id="$1" worktree="$2" expected_branch="$3"
+  local actual_branch
+
+  [[ -n "$run_id" && -n "$worktree" && -n "$expected_branch" ]] || return 1
+  [[ -d "$worktree" ]] || return 1
+  _path_within_dir "$worktree" "$(_orchestrator_worktrees_root)/$run_id" || return 1
+  actual_branch="$(_linked_worktree_branch_from_path "$worktree")" || return 1
+  [[ "$actual_branch" == "$expected_branch" ]]
+}
+
 _archived_worktree_branch_from_path() {
   local worktree="$1" metadata_file
 
@@ -625,8 +636,12 @@ _prepare_verifier_worktree() {
 # ── Commit And Integration ────────────────────────────────────────────────────
 _commit_worker_changes() {
   local worktree="$1" ticket_id="$2" title="$3" allow_empty="${4:-false}"
-  local add_output
-  if [[ -z "$(git -C "$worktree" status --short)" ]]; then
+  local add_output status_output
+  if ! status_output="$(git -C "$worktree" status --short)"; then
+    printf 'Could not inspect worker worktree status.\n' >&2
+    return 1
+  fi
+  if [[ -z "$status_output" ]]; then
     if [[ "$allow_empty" == 'true' ]]; then
       git -C "$worktree" commit --allow-empty -m "worker: #${ticket_id} ${title}" > /dev/null 2>&1
       return $?
@@ -639,6 +654,69 @@ _commit_worker_changes() {
   fi
   [[ -n "$add_output" ]] && _run_verbose_log "$add_output"
   git -C "$worktree" commit -m "worker: #${ticket_id} ${title}" > /dev/null 2>&1
+}
+
+# A worker may commit its own changes before returning. Finalization therefore
+# validates branch lineage and returns the existing descendant HEAD instead of
+# treating a clean worktree as proof that the integration base already suffices.
+# Return 2 only for an unchanged exact base and 3 for unsafe worker history.
+_finalize_worker_commit_sha() {
+  local worktree="$1" ticket_id="$2" title="$3" base_sha="$4" allow_empty="${5:-false}"
+  local head_sha base_tree head_tree merge_commits status_output
+
+  base_sha="$(git -C "$worktree" rev-parse --verify "${base_sha}^{commit}" 2>/dev/null)" || {
+    printf 'Worker ticket #%s has an unavailable assigned base commit.\n' "$ticket_id" >&2
+    return 3
+  }
+  head_sha="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || {
+    printf 'Worker ticket #%s has no readable HEAD commit.\n' "$ticket_id" >&2
+    return 3
+  }
+  git -C "$worktree" merge-base --is-ancestor "$base_sha" "$head_sha" >/dev/null 2>&1 || {
+    printf 'Worker ticket #%s HEAD does not descend from its assigned base.\n' "$ticket_id" >&2
+    return 3
+  }
+  merge_commits="$(git -C "$worktree" rev-list --min-parents=2 "${base_sha}..${head_sha}" 2>/dev/null)" || return 1
+  if [[ -n "$merge_commits" ]]; then
+    printf 'Worker ticket #%s created merge history that cannot be replayed safely.\n' "$ticket_id" >&2
+    return 3
+  fi
+
+  if ! status_output="$(git -C "$worktree" status --short)"; then
+    printf 'Could not inspect worker worktree status.\n' >&2
+    return 1
+  fi
+  if [[ -n "$status_output" ]]; then
+    _commit_worker_changes "$worktree" "$ticket_id" "$title" 'false' || return 1
+  elif [[ "$head_sha" == "$base_sha" ]]; then
+    if [[ "$allow_empty" != 'true' ]]; then
+      return 2
+    fi
+    _commit_worker_changes "$worktree" "$ticket_id" "$title" 'true' || return 1
+  fi
+
+  head_sha="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || return 1
+  git -C "$worktree" merge-base --is-ancestor "$base_sha" "$head_sha" >/dev/null 2>&1 || {
+    printf 'Worker ticket #%s finalized HEAD does not descend from its assigned base.\n' "$ticket_id" >&2
+    return 3
+  }
+  merge_commits="$(git -C "$worktree" rev-list --min-parents=2 "${base_sha}..${head_sha}" 2>/dev/null)" || return 1
+  if [[ -n "$merge_commits" ]]; then
+    printf 'Worker ticket #%s finalized merge history cannot be replayed safely.\n' "$ticket_id" >&2
+    return 3
+  fi
+  [[ "$head_sha" != "$base_sha" ]] || return 2
+
+  if [[ "$allow_empty" != 'true' ]]; then
+    base_tree="$(git -C "$worktree" rev-parse "${base_sha}^{tree}" 2>/dev/null)" || return 1
+    head_tree="$(git -C "$worktree" rev-parse "${head_sha}^{tree}" 2>/dev/null)" || return 1
+    if [[ "$head_tree" == "$base_tree" ]]; then
+      printf 'Worker ticket #%s created commits with no net tree change from its assigned base.\n' "$ticket_id" >&2
+      return 3
+    fi
+  fi
+
+  printf '%s\n' "$head_sha"
 }
 
 _commit_is_empty() {
@@ -659,9 +737,25 @@ _abort_in_progress_git_operation() {
   git -C "$worktree" rebase --abort > /dev/null 2>&1 || true
 }
 
+_remove_integration_candidate_worktree() {
+  local repo="$1" candidate_worktree="$2"
+  [[ -n "$candidate_worktree" ]] || return 0
+  _abort_in_progress_git_operation "$candidate_worktree"
+  git -C "$repo" worktree remove --force "$candidate_worktree" > /dev/null 2>&1 || true
+  rm -rf "$candidate_worktree"
+  git -C "$repo" worktree prune > /dev/null 2>&1 || true
+}
+
+_worker_integration_transaction_file() {
+  local run_dir="$1" ticket_id="$2" attempt="$3"
+  printf '%s/tmp/integration-transactions/%s.attempt-%s.json\n' "$run_dir" "$ticket_id" "$attempt"
+}
+
 _integrate_worker_commit() {
-  local worktree="$1" commit_sha="$2"
-  local base_sha replay_commit
+  local worktree="$1" commit_sha="$2" expected_base_sha="$3" transaction_file="${4:-}"
+  local transaction_run_id="${5:-}" transaction_ticket_id="${6:-}" transaction_attempt="${7:-}" transaction_worker_branch="${8:-}" transaction_worker_worktree="${9:-}"
+  local candidate_worktree candidate_head merge_commits replay_output replay_commit pre_integration_sha transaction_tmp
+  local replay_commits=()
 
   # The integration worktree is g8ldfish-owned. Advisory agents and verification
   # helpers must not leave it dirty or mid-operation, but reset here as the
@@ -669,23 +763,75 @@ _integrate_worker_commit() {
   _abort_in_progress_git_operation "$worktree"
   git -C "$worktree" reset --hard HEAD > /dev/null 2>&1 || return $?
   git -C "$worktree" clean -fd > /dev/null 2>&1 || return $?
+  pre_integration_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || return 1
 
-  base_sha="$(git -C "$worktree" merge-base HEAD "$commit_sha" 2>/dev/null || true)"
-  [[ -n "$base_sha" ]] || base_sha="$(git -C "$worktree" rev-parse "${commit_sha}^" 2>/dev/null || true)"
+  expected_base_sha="$(git -C "$worktree" rev-parse --verify "${expected_base_sha}^{commit}" 2>/dev/null)" || return 1
+  commit_sha="$(git -C "$worktree" rev-parse --verify "${commit_sha}^{commit}" 2>/dev/null)" || return 1
+  git -C "$worktree" merge-base --is-ancestor "$expected_base_sha" HEAD >/dev/null 2>&1 || return 1
+  git -C "$worktree" merge-base --is-ancestor "$expected_base_sha" "$commit_sha" >/dev/null 2>&1 || return 1
+  merge_commits="$(git -C "$worktree" rev-list --min-parents=2 "${expected_base_sha}..${commit_sha}" 2>/dev/null)" || return 1
+  [[ -z "$merge_commits" ]] || return 1
+  replay_output="$(git -C "$worktree" rev-list --reverse "${expected_base_sha}..${commit_sha}" 2>/dev/null)" || return 1
+  [[ -n "$replay_output" ]] || return 1
+  mapfile -t replay_commits <<< "$replay_output"
 
-  if [[ -n "$base_sha" ]]; then
-    while IFS= read -r replay_commit; do
-      [[ -n "$replay_commit" ]] || continue
-      if _commit_is_empty "$worktree" "$replay_commit"; then
-        git -C "$worktree" cherry-pick --allow-empty -x "$replay_commit" > /dev/null 2>&1 || return $?
-      else
-        git -C "$worktree" cherry-pick -x "$replay_commit" > /dev/null 2>&1 || return $?
+  candidate_worktree="${worktree}.candidate.$$.$RANDOM"
+  rm -rf "$candidate_worktree"
+  git -C "$worktree" worktree add --detach "$candidate_worktree" HEAD > /dev/null 2>&1 || return 1
+  for replay_commit in "${replay_commits[@]}"; do
+    if _commit_is_empty "$candidate_worktree" "$replay_commit"; then
+      if ! git -C "$candidate_worktree" cherry-pick --allow-empty -x "$replay_commit" > /dev/null 2>&1; then
+        _remove_integration_candidate_worktree "$worktree" "$candidate_worktree"
+        return 1
       fi
-    done < <(git -C "$worktree" rev-list --reverse "${base_sha}..${commit_sha}")
-    return 0
-  fi
+    elif ! git -C "$candidate_worktree" cherry-pick -x "$replay_commit" > /dev/null 2>&1; then
+      _remove_integration_candidate_worktree "$worktree" "$candidate_worktree"
+      return 1
+    fi
+  done
 
-  git -C "$worktree" cherry-pick -x "$commit_sha" > /dev/null 2>&1
+  candidate_head="$(git -C "$candidate_worktree" rev-parse HEAD 2>/dev/null)" || {
+    _remove_integration_candidate_worktree "$worktree" "$candidate_worktree"
+    return 1
+  }
+  if [[ -n "$transaction_file" ]]; then
+    mkdir -p "$(dirname "$transaction_file")"
+    transaction_tmp="$transaction_file.tmp.$$"
+    jq -n \
+      --arg status 'prepared' \
+      --arg pre_integration_sha "$pre_integration_sha" \
+      --arg candidate_sha "$candidate_head" \
+      --arg worker_commit_sha "$commit_sha" \
+      --arg assigned_base_sha "$expected_base_sha" \
+      --arg run_id "$transaction_run_id" \
+      --arg ticket_id "$transaction_ticket_id" \
+      --arg attempt "$transaction_attempt" \
+      --arg worker_branch "$transaction_worker_branch" \
+      --arg worker_worktree "$transaction_worker_worktree" \
+      '{
+        status:$status,
+        run_id:$run_id,
+        ticket_id:$ticket_id,
+        attempt:(if ($attempt | test("^[0-9]+$")) then ($attempt | tonumber) else null end),
+        worker_branch:$worker_branch,
+        worker_worktree:$worker_worktree,
+        pre_integration_sha:$pre_integration_sha,
+        candidate_sha:$candidate_sha,
+        worker_commit_sha:$worker_commit_sha,
+        assigned_base_sha:$assigned_base_sha
+      }' > "$transaction_tmp"
+    mv "$transaction_tmp" "$transaction_file"
+  fi
+  if ! git -C "$worktree" reset --hard "$candidate_head" > /dev/null 2>&1; then
+    _remove_integration_candidate_worktree "$worktree" "$candidate_worktree"
+    return 1
+  fi
+  if [[ -n "$transaction_file" ]]; then
+    transaction_tmp="$transaction_file.tmp.$$"
+    jq '.status = "published"' "$transaction_file" > "$transaction_tmp"
+    mv "$transaction_tmp" "$transaction_file"
+  fi
+  _remove_integration_candidate_worktree "$worktree" "$candidate_worktree"
 }
 
 _reset_integration_worktree() {

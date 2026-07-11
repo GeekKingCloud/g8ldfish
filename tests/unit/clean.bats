@@ -248,6 +248,31 @@ SCRIPT
   [ "$(printf '%s\n' "$prep_json" | jq -r '.actions.stopped_processes[0].match_reason')" = "runs_path:node_runtime" ]
 }
 
+@test "clean never signals a reused pid from an agent-exited handoff" {
+  local record_file stopped_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/$$.json"
+  jq -n --arg pid "$$" '{
+    pid:($pid | tonumber),
+    run_id:"001",
+    agent_id:"001-1",
+    phase:"implement",
+    process_status:"agent_exited"
+  }' > "$record_file"
+  _signal_pid_tree() {
+    printf 'signalled\n' > "$TEST_ROOT/unexpected-signal"
+  }
+
+  stopped_json="$(_clean_stop_registered_process_file_json "$record_file")"
+
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.action')" = "stale_record_removed" ]
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.live')" = "false" ]
+  [ ! -f "$TEST_ROOT/unexpected-signal" ]
+  [ ! -f "$record_file" ]
+}
+
 @test "clean reports unregistered runtime stop failures without counting them as stopped" {
   local prep_json
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"

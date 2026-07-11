@@ -27,6 +27,8 @@ _result_summary_for_reason() {
     coding_agent_unavailable) printf 'The configured coding agent rejected the request before ticket work could start.' ;;
     agent_failed) printf 'Agent execution failed before the ticket could be verified.' ;;
     agent_timed_out) printf 'Agent execution timed out before the ticket could be verified.' ;;
+    worker_commit_failed) printf 'Worker verification passed, but g8ldfish could not create or read the integration candidate commit.' ;;
+    worker_history_invalid) printf 'g8ldfish rejected worker state that no longer matches its assigned base, branch, or run-owned worktree.' ;;
     already_satisfied) printf 'Worker verified the ticket was already satisfied by the current integration branch.' ;;
     no_changes) printf 'Agent finished without producing committable changes.' ;;
     synthesis_failed) printf 'Research integrated, but synthesis did not refresh the implementation brief.' ;;
@@ -49,6 +51,7 @@ _recommended_next_step_for_reason() {
     quality_review_blocked) printf 'manual_review' ;;
     coding_agent_unavailable) printf 'fix_coding_agent_access' ;;
     agent_failed|agent_timed_out) printf 'retry_continue' ;;
+    worker_commit_failed|worker_history_invalid) printf 'retry_fresh' ;;
     already_satisfied) printf 'done' ;;
     independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|no_changes) printf 'retry_fresh' ;;
     synthesis_failed|synthesis_timed_out) printf 'review_research' ;;

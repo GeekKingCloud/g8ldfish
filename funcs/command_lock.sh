@@ -53,7 +53,7 @@ _describe_command_lock_holder() {
 # Command locks and registered worker processes interact: stale process records
 # are cleaned before g8ldfish decides whether another command is genuinely active.
 _live_registered_project_processes_json() {
-  local registry_root record_file pid live_json='[]'
+  local registry_root record_file pid process_status live_json='[]'
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
     printf '[]\n'
@@ -62,6 +62,10 @@ _live_registered_project_processes_json() {
 
   for record_file in "$registry_root"/*.json; do
     [[ -f "$record_file" ]] || continue
+    process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
+    if [[ "$process_status" == 'agent_exited' ]]; then
+      continue
+    fi
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
     if _pid_is_live "$pid"; then
       live_json="$(jq -nc \
@@ -79,7 +83,7 @@ _live_registered_project_processes_json() {
 }
 
 _cleanup_stale_registered_project_processes_json() {
-  local registry_root record_file pid record_json cleaned_json='[]'
+  local registry_root record_file pid process_status record_json cleaned_json='[]'
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -90,6 +94,12 @@ _cleanup_stale_registered_project_processes_json() {
   for record_file in "$registry_root"/*.json; do
     [[ -f "$record_file" ]] || continue
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
+    process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
+    if [[ "$process_status" == 'agent_exited' ]]; then
+      record_json="$(jq -c --arg record_path "$record_file" '. + {record_path:$record_path, action:"handoff_preserved"}' "$record_file" 2>/dev/null || true)"
+      [[ -n "$record_json" ]] && cleaned_json="$(jq -nc --argjson existing "$cleaned_json" --argjson record "$record_json" '$existing + [$record]')"
+      continue
+    fi
     if _pid_is_live "$pid"; then
       continue
     fi

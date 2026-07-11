@@ -33,21 +33,43 @@ write_recovery_state() {
 }
 
 write_stale_process_record() {
+  local assigned_base_sha="${1:-$(git -C "$PROJECT_ROOT" rev-parse HEAD)}"
   jq -n \
     --arg pid '999999' \
     --arg run_id '001' \
     --arg run_dir "$ORCHESTRATOR_ROOT/runs/001" \
     --arg agent_id '001-1' \
+    --arg assigned_base_sha "$assigned_base_sha" \
     --arg output_file "$ORCHESTRATOR_ROOT/runs/001/logs/1.attempt-1.log" \
     '{
       pid: ($pid | tonumber),
       run_id: $run_id,
       run_dir: $run_dir,
       agent_id: $agent_id,
+      assigned_base_sha: $assigned_base_sha,
+      process_status: "agent_exited",
       phase: "implement",
       output_file: $output_file,
       command: "test worker"
-    }' > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+  }' > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+}
+
+bind_stale_process_worktree() {
+  local worktree="$1" branch
+  branch="$(git -C "$worktree" branch --show-current)"
+  jq --arg worktree "$worktree" --arg branch "$branch" \
+    '.worktree = $worktree | .worker_branch = $branch' \
+    "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp" "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+}
+
+set_stale_process_attempt() {
+  local attempt="$1"
+  jq --arg agent_id "001-1-r${attempt}" \
+    --arg output_file "$ORCHESTRATOR_ROOT/runs/001/logs/1.attempt-${attempt}.log" \
+    '.agent_id = $agent_id | .output_file = $output_file' \
+    "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp" "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
 }
 
 write_complete_report() {
@@ -148,6 +170,27 @@ write_already_integrated_success_result() {
   [ "$(jq -r '.tickets["1"].history[-1].reason' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "stale_process_completed_attempt" ]
 }
 
+@test "stale recovery accepts a proven already-satisfied result without a worker worktree" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_already_integrated_success_result
+  jq '
+    .commit_sha = ""
+    | .integrated_commit_sha = null
+    | .already_satisfied = true
+    | .phase = "completed"
+    | .recommended_next_step = "done"
+  ' "$ORCHESTRATOR_ROOT/runs/001/results/1.json" > "$ORCHESTRATOR_ROOT/runs/001/results/1.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/results/1.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "recovered" ]
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].recovery_source')" = "result_file" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+}
+
 @test "stale recovery rejects already integrated success with bogus commit proof" {
   write_recovery_ticket "In Progress"
   write_recovery_state
@@ -216,24 +259,117 @@ JSON
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "implement" ]
 }
 
-@test "stale recovery integrates a complete report with dirty worker worktree" {
+@test "stale recovery preserves dirty completed work as a candidate for normal gates" {
   write_recovery_ticket "In Progress"
   write_recovery_state
   write_stale_process_record
   write_complete_report
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
   printf 'recovered\n' > "${worker_data[1]}/recovered.txt"
 
   recovered="$(_stale_attempt_recover_runs_json '["001"]')"
 
-  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "recovered" ]
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "candidate_recovered" ]
   [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
   [ "$(jq -r '.recovery_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "completion_report" ]
+  [ "$(jq -r '.recovered_candidate' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
   [ -n "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
-  [ -n "$(jq -r '.integrated_commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
-  [ -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/recovered.txt" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/recovered.txt" ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+}
+
+@test "stale recovery uses the exact process-record worktree when attempts share a base" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t older_worker < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  mapfile -t current_worker < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 2)
+  printf 'older attempt\n' > "${older_worker[1]}/older-attempt.txt"
+  printf 'current attempt\n' > "${current_worker[1]}/current-attempt.txt"
+  bind_stale_process_worktree "${current_worker[1]}"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "candidate_recovered" ]
+  candidate_sha="$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")"
+  [ "$(git -C "$PROJECT_ROOT" show "$candidate_sha:current-attempt.txt")" = "current attempt" ]
+  [ -z "$(git -C "$PROJECT_ROOT" show "$candidate_sha:older-attempt.txt" 2>/dev/null || true)" ]
+}
+
+@test "stale recovery does not reuse another attempt's completion report" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  set_stale_process_attempt 2
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t current_worker < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 2)
+  printf 'attempt two\n' > "${current_worker[1]}/attempt-two.txt"
+  bind_stale_process_worktree "${current_worker[1]}"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq 'length')" -eq 0 ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runs/001/results/1.json" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+}
+
+@test "stale recovery finalizes a published integration transaction" {
+  VERIFY_CMD="printf verified > \"$PROJECT_ROOT/transaction-verified.txt\""
+  export VERIFY_CMD
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  printf 'published\n' > "${worker_data[1]}/published.txt"
+  git -C "${worker_data[1]}" add published.txt
+  git -C "${worker_data[1]}" commit -m "worker: published transaction" >/dev/null
+  worker_commit="$(git -C "${worker_data[1]}" rev-parse HEAD)"
+  bind_stale_process_worktree "${worker_data[1]}"
+  mapfile -t integration_data < <(_prepare_integration_worktree 001)
+  transaction_file="$(_worker_integration_transaction_file "$ORCHESTRATOR_ROOT/runs/001" 1 1)"
+  _integrate_worker_commit \
+    "${integration_data[1]}" "$worker_commit" "$base_sha" "$transaction_file" \
+    001 1 1 "${worker_data[0]}" "${worker_data[1]}"
+  [ "$(jq -r '.run_id' "$transaction_file")" = "001" ]
+  [ "$(jq -r '.ticket_id' "$transaction_file")" = "1" ]
+  [ "$(jq -r '.attempt' "$transaction_file")" = "1" ]
+  [ "$(jq -r '.worker_branch' "$transaction_file")" = "${worker_data[0]}" ]
+  [ "$(_path_normalize_abs "$(jq -r '.worker_worktree' "$transaction_file")")" = "$(_path_normalize_abs "${worker_data[1]}")" ]
+  jq -n --arg commit_sha "$worker_commit" --arg base_sha "$base_sha" '{
+    id:"1",
+    title:"stale complete",
+    status:"success",
+    reason:"",
+    phase:"verify",
+    attempt:1,
+    commit_sha:$commit_sha,
+    assigned_base_sha:$base_sha,
+    recommended_next_step:"integrate",
+    completion_verdict:"complete",
+    implementation_status:"complete",
+    local_verification_status:"passed",
+    cleanup_status:"complete",
+    proof_status:"not_required",
+    unmet_acceptance:[],
+    unmet_proof:[]
+  }' > "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+  git -C "$PROJECT_ROOT" worktree remove --force "${worker_data[1]}" >/dev/null
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].recovery_source')" = "integration_transaction" ]
+  [ "$(jq -r '.phase' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(cat "$PROJECT_ROOT/transaction-verified.txt")" = "verified" ]
+  [ -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/published.txt" ]
+  [ ! -f "$transaction_file" ]
 }
 
 @test "stale recovery honors the run metadata branch after the configured prefix changes" {
@@ -248,6 +384,8 @@ JSON
   git -C "$source_worktree" commit -m 'inherited stale recovery baseline' > /dev/null
   base_sha="$(git -C "$source_worktree" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
+  jq --arg base_sha "$base_sha" '.assigned_base_sha = $base_sha' "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp" "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
   cat > "$ORCHESTRATOR_ROOT/runs/001/run.json" <<JSON
 {
   "run_id": "001",
@@ -266,13 +404,14 @@ JSON
   G8LDFISH_BRANCH=newfish
   export G8LDFISH_BRANCH
   mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
   printf 'recovered on recorded branch\n' > "${worker_data[1]}/recorded-branch.txt"
 
   recovered="$(_stale_attempt_recover_runs_json '["001"]')"
 
-  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "recovered" ]
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "candidate_recovered" ]
   [ "$(git -C "$PROJECT_ROOT" show legacy_001:inherited-stale.txt)" = "inherited stale baseline" ]
-  [ "$(git -C "$PROJECT_ROOT" show legacy_001:recorded-branch.txt)" = "recovered on recorded branch" ]
+  [ "$(git -C "$(jq -r '.worktree' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" show HEAD:recorded-branch.txt)" = "recovered on recorded branch" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list newfish_001)" ]
   [ "$(jq -r '.integration_branch' "$ORCHESTRATOR_ROOT/runs/001/run.json")" = "legacy_001" ]
 }
@@ -284,6 +423,7 @@ JSON
   write_complete_report
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
   printf 'committed\n' > "${worker_data[1]}/committed.txt"
   git -C "${worker_data[1]}" add committed.txt
   git -C "${worker_data[1]}" commit -m "worker: #1 stale complete" >/dev/null
@@ -292,7 +432,102 @@ JSON
   _stale_attempt_recover_runs_json '["001"]' >/dev/null
 
   [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "$worker_commit" ]
-  [ -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/committed.txt" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/committed.txt" ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+}
+
+@test "stale recovery rejects a completed worker with unrelated history" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
+  git -C "${worker_data[1]}" switch --orphan unrelated-worker >/dev/null
+  bind_stale_process_worktree "${worker_data[1]}"
+  git -C "${worker_data[1]}" rm -rf --ignore-unmatch . >/dev/null
+  printf 'unrelated\n' > "${worker_data[1]}/unrelated.txt"
+  git -C "${worker_data[1]}" add unrelated.txt
+  git -C "${worker_data[1]}" commit -m "worker: unrelated history" >/dev/null
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "failed" ]
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].reason')" = "stale_attempt_invalid_worker_history" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "stale_attempt_invalid_worker_history" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/unrelated.txt" ]
+}
+
+@test "stale recovery rejects shared history that does not descend from the recorded base" {
+  printf 'assigned base\n' > "$PROJECT_ROOT/assigned-base.txt"
+  git -C "$PROJECT_ROOT" add assigned-base.txt
+  git -C "$PROJECT_ROOT" commit -m "test: assigned worker base" >/dev/null
+  assigned_base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  older_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD^)"
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record "$assigned_base_sha"
+  write_complete_report
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$older_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
+  printf 'wrong base\n' > "${worker_data[1]}/wrong-base.txt"
+  git -C "${worker_data[1]}" add wrong-base.txt
+  git -C "${worker_data[1]}" commit -m "worker: wrong shared base" >/dev/null
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].reason')" = "stale_attempt_invalid_worker_history" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/wrong-base.txt" ]
+}
+
+@test "stale recovery fails closed when assigned base provenance is missing" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  jq 'del(.assigned_base_sha)' "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp" "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
+  printf 'valid work\n' > "${worker_data[1]}/valid.txt"
+  git -C "${worker_data[1]}" add valid.txt
+  git -C "${worker_data[1]}" commit -m "worker: valid work" >/dev/null
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].reason')" = "stale_attempt_invalid_worker_history" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/worktrees/001/integration/valid.txt" ]
+}
+
+@test "stale recovery refuses a worktree outside the run-owned root" {
+  external_repo="$TEST_ROOT/external-repo"
+  git init -q "$external_repo"
+  git -C "$external_repo" config user.email test@example.com
+  git -C "$external_repo" config user.name "Test User"
+  printf 'external\n' > "$external_repo/external.txt"
+  git -C "$external_repo" add external.txt
+  git -C "$external_repo" commit -m "external base" >/dev/null
+  external_head="$(git -C "$external_repo" rev-parse HEAD)"
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  external_branch="$(git -C "$external_repo" branch --show-current)"
+  jq --arg worktree "$external_repo" --arg branch "$external_branch" \
+    '.worktree = $worktree | .worker_branch = $branch' \
+    "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runtime/processes/999999.json.tmp" "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].reason')" = "stale_attempt_no_worker_worktree" ]
+  [ "$(git -C "$external_repo" rev-parse HEAD)" = "$external_head" ]
+  [ -z "$(git -C "$external_repo" status --short)" ]
 }
 
 @test "stale recovery ignores incomplete completion reports" {
@@ -319,28 +554,88 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
 }
 
-@test "stale recovery records integration failure without marking done" {
-  VERIFY_CMD="false"
-  export VERIFY_CMD
+@test "resume sends a recovered candidate through quality and independent verification before integration" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+EOF
+  export ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
   write_recovery_ticket "In Progress"
   write_recovery_state
   write_stale_process_record
   write_complete_report
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
-  printf 'worker\n' > "${worker_data[1]}/app.txt"
-  git -C "${worker_data[1]}" add app.txt
-  git -C "${worker_data[1]}" commit -m "worker: #1 stale complete" >/dev/null
-  git -C "$PROJECT_ROOT" branch 001 "$base_sha"
-  git -C "$PROJECT_ROOT" worktree add "$ORCHESTRATOR_ROOT/worktrees/001/integration" 001 >/dev/null
-  printf 'integration\n' > "$ORCHESTRATOR_ROOT/worktrees/001/integration/app.txt"
-  git -C "$ORCHESTRATOR_ROOT/worktrees/001/integration" add app.txt
-  git -C "$ORCHESTRATOR_ROOT/worktrees/001/integration" commit -m "integration change" >/dev/null
+  bind_stale_process_worktree "${worker_data[1]}"
+  printf 'candidate\n' > "${worker_data[1]}/candidate.txt"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    printf 'quality\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    printf '{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Recovered candidate quality passed.","cap_reason":"","recommended_next_step":"integrate"}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    ;;
+  verify)
+    printf 'independent\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    printf 'Recovered candidate independent verification passed.\n' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    ;;
+  *)
+    printf 'unexpected:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    exit 99
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(cat "$PROJECT_ROOT/recovered-gates.log")" = $'quality\nindependent' ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:candidate.txt)" = "candidate" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+}
+
+@test "stale recovery preserves a same-attempt quality failure and consumes its handoff" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
+  printf 'candidate\n' > "${worker_data[1]}/candidate.txt"
+  git -C "${worker_data[1]}" add candidate.txt
+  git -C "${worker_data[1]}" commit -m 'candidate' >/dev/null
+  result_file="$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+  mkdir -p "$(dirname "$result_file")"
+  jq -n \
+    --arg base_sha "$base_sha" \
+    --arg branch "${worker_data[0]}" \
+    --arg worktree "${worker_data[1]}" \
+    --arg commit_sha "$(git -C "${worker_data[1]}" rev-parse HEAD)" \
+    '{
+      id:"1",
+      title:"stale complete",
+      status:"failed",
+      reason:"quality_review_failed",
+      phase:"verify",
+      attempt:1,
+      branch:$branch,
+      worktree:$worktree,
+      commit_sha:$commit_sha,
+      assigned_base_sha:$base_sha,
+      quality_review:{status:"failed",summary:"Keep this exact gate failure."},
+      evidence:{quality_review:{status:"failed"}},
+      recommended_next_step:"retry_continue"
+    }' > "$result_file"
+  before="$(sha256sum "$result_file" | awk '{print $1}')"
 
   recovered="$(_stale_attempt_recover_runs_json '["001"]')"
 
-  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "failed" ]
-  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "stale_attempt_integration_failed" ]
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "preserved" ]
+  [ "$(sha256sum "$result_file" | awk '{print $1}')" = "$before" ]
+  [ "$(jq -r '.quality_review.summary' "$result_file")" = "Keep this exact gate failure." ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
   [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
 }
 

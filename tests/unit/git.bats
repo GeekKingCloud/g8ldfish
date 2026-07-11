@@ -110,6 +110,162 @@ run_git_helper() {
   [[ "$output" == *"Unsafe ticket id for g8ldfish runtime paths"* ]]
 }
 
+@test "_finalize_worker_commit_sha returns stacked agent-created commits from a clean descendant branch" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Agent committed worker" "'"$base_sha"'")
+    worktree="${values[1]}"
+    printf "first\n" > "$worktree/agent-committed.txt"
+    git -C "$worktree" add agent-committed.txt
+    git -C "$worktree" commit -m "agent: first commit" >/dev/null
+    printf "second\n" >> "$worktree/agent-committed.txt"
+    git -C "$worktree" add agent-committed.txt
+    git -C "$worktree" commit -m "agent: second commit" >/dev/null
+    expected="$(git -C "$worktree" rev-parse HEAD)"
+    actual="$(_finalize_worker_commit_sha "$worktree" "12" "Agent committed worker" "'"$base_sha"'" "false")"
+    printf "expected=%s\nactual=%s\n" "$expected" "$actual"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"expected="* ]]
+  [ "$(printf '%s\n' "$output" | awk -F= '$1 == "expected" {print $2}')" = "$(printf '%s\n' "$output" | awk -F= '$1 == "actual" {print $2}')" ]
+}
+
+@test "_finalize_worker_commit_sha reports no candidate for an unchanged exact base" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Unchanged worker" "'"$base_sha"'")
+    _finalize_worker_commit_sha "${values[1]}" "12" "Unchanged worker" "'"$base_sha"'" "false"
+  '
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+}
+
+@test "_finalize_worker_commit_sha commits dirty work on top of an agent-created commit" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Mixed worker" "'"$base_sha"'")
+    worktree="${values[1]}"
+    printf "committed\n" > "$worktree/mixed-worker.txt"
+    git -C "$worktree" add mixed-worker.txt
+    git -C "$worktree" commit -m "agent: committed work" >/dev/null
+    agent_sha="$(git -C "$worktree" rev-parse HEAD)"
+    printf "dirty\n" >> "$worktree/mixed-worker.txt"
+    actual="$(_finalize_worker_commit_sha "$worktree" "12" "Mixed worker" "'"$base_sha"'" "false")"
+    printf "agent=%s\nactual=%s\ncommits=%s\n" "$agent_sha" "$actual" "$(git -C "$worktree" rev-list --count "'"$base_sha"'..$actual")"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"commits=2"* ]]
+  [ "$(printf '%s\n' "$output" | awk -F= '$1 == "agent" {print $2}')" != "$(printf '%s\n' "$output" | awk -F= '$1 == "actual" {print $2}')" ]
+}
+
+@test "_finalize_worker_commit_sha creates an allowed empty commit only at the exact base" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Empty worker" "'"$base_sha"'")
+    worktree="${values[1]}"
+    first="$(_finalize_worker_commit_sha "$worktree" "12" "Empty worker" "'"$base_sha"'" "true")"
+    second="$(_finalize_worker_commit_sha "$worktree" "12" "Empty worker" "'"$base_sha"'" "true")"
+    printf "first=%s\nsecond=%s\ncommits=%s\n" "$first" "$second" "$(git -C "$worktree" rev-list --count "'"$base_sha"'..$second")"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"commits=1"* ]]
+  [ "$(printf '%s\n' "$output" | awk -F= '$1 == "first" {print $2}')" = "$(printf '%s\n' "$output" | awk -F= '$1 == "second" {print $2}')" ]
+}
+
+@test "_finalize_worker_commit_sha rejects merge commits in worker history" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Merged worker" "'"$base_sha"'")
+    worktree="${values[1]}"
+    git -C "$worktree" switch -c worker-side >/dev/null
+    printf "side\n" > "$worktree/side.txt"
+    git -C "$worktree" add side.txt
+    git -C "$worktree" commit -m "agent: side" >/dev/null
+    git -C "$worktree" switch "${values[0]}" >/dev/null
+    printf "main\n" > "$worktree/main.txt"
+    git -C "$worktree" add main.txt
+    git -C "$worktree" commit -m "agent: main" >/dev/null
+    git -C "$worktree" merge --no-ff worker-side -m "agent: merge" >/dev/null
+    _finalize_worker_commit_sha "$worktree" "12" "Merged worker" "'"$base_sha"'" "false"
+  '
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"merge history"* ]]
+}
+
+@test "_finalize_worker_commit_sha rejects worker history that does not descend from its base" {
+  local base_sha unrelated_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" checkout --orphan unrelated-worker-history >/dev/null
+  git -C "$PROJECT_ROOT" rm -rf . >/dev/null
+  printf 'unrelated\n' > "$PROJECT_ROOT/unrelated.txt"
+  git -C "$PROJECT_ROOT" add unrelated.txt
+  git -C "$PROJECT_ROOT" commit -m 'unrelated worker history' >/dev/null
+  unrelated_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" checkout main >/dev/null
+
+  run_git_helper '
+    worktree="$ORCHESTRATOR_ROOT/worktrees/divergent-worker"
+    git -C "$PROJECT_ROOT" worktree add --detach "$worktree" "'"$unrelated_sha"'" >/dev/null
+    _finalize_worker_commit_sha "$worktree" "12" "Divergent worker" "'"$base_sha"'" "false"
+  '
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"does not descend from its assigned base"* ]]
+}
+
+@test "_finalize_worker_commit_sha fails when Git cannot inspect worktree status" {
+  local base_sha
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Unreadable worker" "'"$base_sha"'")
+    worktree="${values[1]}"
+    printf "not a directory\n" > "$worktree/bad-index-parent"
+    export GIT_INDEX_FILE="$worktree/bad-index-parent/index"
+    _finalize_worker_commit_sha "$worktree" "12" "Unreadable worker" "'"$base_sha"'" "false"
+  '
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"already_satisfied"* ]]
+}
+
+@test "_worktree_matches_assignment rejects external repositories and branch mismatches" {
+  local base_sha external_repo
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  external_repo="$TEST_ROOT/external-repo"
+  git init -q "$external_repo"
+  git -C "$external_repo" config user.email test@example.com
+  git -C "$external_repo" config user.name "Test User"
+  printf 'external\n' > "$external_repo/external.txt"
+  git -C "$external_repo" add external.txt
+  git -C "$external_repo" commit -m "external" >/dev/null
+
+  run_git_helper '
+    mapfile -t values < <(_prepare_worker_worktree "$RUN_ID" "12" "Owned worker" "'"$base_sha"'")
+    if _worktree_matches_assignment "$RUN_ID" "${values[1]}" "${values[0]}"; then
+      printf "owned=yes\n"
+    fi
+    if _worktree_matches_assignment "$RUN_ID" "${values[1]}" "worker/wrong"; then
+      printf "wrong_branch=accepted\n"
+    fi
+    if _worktree_matches_assignment "$RUN_ID" "'"$external_repo"'" "master"; then
+      printf "external=accepted\n"
+    fi
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"owned=yes"* ]]
+  [[ "$output" != *"wrong_branch=accepted"* ]]
+  [[ "$output" != *"external=accepted"* ]]
+}
+
 @test "_prepare_integration_worktree creates a run-scoped branch from BASE_BRANCH" {
   local base_sha
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse main)"
@@ -227,13 +383,33 @@ run_git_helper() {
     git -C "$worker" add stacked.txt
     git -C "$worker" commit -m "worker: second stacked commit" >/dev/null
     commit_sha="$(git -C "$worker" rev-parse HEAD)"
-    _integrate_worker_commit "$integration" "$commit_sha"
+    _integrate_worker_commit "$integration" "$commit_sha" "'"$head_sha"'"
     printf "content=%s\n" "$(tr "\n" "," < "$integration/stacked.txt")"
     printf "commits=%s\n" "$(git -C "$integration" log --oneline --format=%s '"$head_sha"'..HEAD | wc -l | tr -d " ")"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"content=first,second,"* ]]
   [[ "$output" == *"commits=2"* ]]
+}
+
+@test "_integrate_worker_commit rejects a candidate with no shared history" {
+  local head_sha unrelated_sha
+  head_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" checkout --orphan unrelated-integration-history >/dev/null
+  git -C "$PROJECT_ROOT" rm -rf . >/dev/null
+  printf 'unrelated\n' > "$PROJECT_ROOT/unrelated-integration.txt"
+  git -C "$PROJECT_ROOT" add unrelated-integration.txt
+  git -C "$PROJECT_ROOT" commit -m 'unrelated integration history' >/dev/null
+  unrelated_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" checkout main >/dev/null
+
+  run_git_helper '
+    integration="$ORCHESTRATOR_ROOT/worktrees/integration-unrelated"
+    git -C "$PROJECT_ROOT" worktree add "$integration" "'"$head_sha"'" >/dev/null
+    _integrate_worker_commit "$integration" "'"$unrelated_sha"'" "'"$head_sha"'"
+  '
+  [ "$status" -ne 0 ]
+  [ -z "$(git -C "$PROJECT_ROOT" show main:unrelated-integration.txt 2>/dev/null || true)" ]
 }
 
 @test "_integrate_worker_commit recovers from stale cherry-pick state" {
@@ -257,7 +433,7 @@ run_git_helper() {
     git -C "$integration" commit -m "integration: conflicting change" >/dev/null
     integration_good_sha="$(git -C "$integration" rev-parse HEAD)"
 
-    if _integrate_worker_commit "$integration" "$conflict_commit"; then
+    if _integrate_worker_commit "$integration" "$conflict_commit" "'"$head_sha"'"; then
       printf "unexpected=conflict-applied\n"
       exit 1
     fi
@@ -268,7 +444,7 @@ run_git_helper() {
     git -C "$recovered_worker" commit -m "worker: recovered change" >/dev/null
     recovered_commit="$(git -C "$recovered_worker" rev-parse HEAD)"
 
-    _integrate_worker_commit "$integration" "$recovered_commit"
+    _integrate_worker_commit "$integration" "$recovered_commit" "$integration_good_sha"
     if git -C "$integration" rev-parse --verify CHERRY_PICK_HEAD >/dev/null 2>&1; then
       printf "cherry_pick=stale\n"
       exit 1
@@ -277,6 +453,41 @@ run_git_helper() {
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"content=recovered"* ]]
+}
+
+@test "_integrate_worker_commit leaves integration unchanged when a later stacked commit conflicts" {
+  local head_sha
+  head_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run_git_helper '
+    integration="$ORCHESTRATOR_ROOT/worktrees/integration-atomic"
+    worker="$ORCHESTRATOR_ROOT/worktrees/worker-atomic"
+    git -C "$PROJECT_ROOT" worktree add "$integration" "'"$head_sha"'" >/dev/null
+    git -C "$PROJECT_ROOT" worktree add -b worker/atomic "$worker" "'"$head_sha"'" >/dev/null
+
+    printf "safe\n" > "$worker/safe.txt"
+    git -C "$worker" add safe.txt
+    git -C "$worker" commit -m "worker: safe first commit" >/dev/null
+    printf "worker\n" > "$worker/app.txt"
+    git -C "$worker" add app.txt
+    git -C "$worker" commit -m "worker: conflicting second commit" >/dev/null
+    commit_sha="$(git -C "$worker" rev-parse HEAD)"
+
+    printf "integration\n" > "$integration/app.txt"
+    git -C "$integration" add app.txt
+    git -C "$integration" commit -m "integration: conflicting sibling" >/dev/null
+    integration_good_sha="$(git -C "$integration" rev-parse HEAD)"
+
+    if _integrate_worker_commit "$integration" "$commit_sha" "'"$head_sha"'"; then
+      printf "unexpected=stack-applied\n"
+      exit 1
+    fi
+    printf "head=%s\n" "$(git -C "$integration" rev-parse HEAD)"
+    printf "expected=%s\n" "$integration_good_sha"
+    [[ ! -e "$integration/safe.txt" ]]
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | awk -F= '$1 == "head" {print $2}')" = "$(printf '%s\n' "$output" | awk -F= '$1 == "expected" {print $2}')" ]
 }
 
 @test "_delete_worktree_directory retries transient filesystem removal failures" {
