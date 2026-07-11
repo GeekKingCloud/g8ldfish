@@ -2334,6 +2334,22 @@ JSON
   [[ "$output" == *"Unknown option for run: --maxparallel"* ]]
 }
 
+@test "run points reset users to the cohort restart option" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" --reset --dangerous --json
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown option for run: --reset"* ]]
+  [[ "$output" == *"Use --restart to restore and rerun a previous cohort"* ]]
+}
+
+@test "run rejects unknown options as options" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" --unknown --json
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown option for run: --unknown"* ]]
+  [[ "$output" != *"Run ids are resumed"* ]]
+}
+
 @test "run enforces parallel range" {
   write_backlog <<'JSON'
 {"tickets":[

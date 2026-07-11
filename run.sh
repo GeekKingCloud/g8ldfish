@@ -75,6 +75,8 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --maxparallel|--project)
       _error "Unknown option for run: $1" ;;
+    --reset)
+      _error 'Unknown option for run: --reset. Use --restart to restore and rerun a previous cohort.' ;;
     --tickets)
       [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
@@ -105,6 +107,8 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       _show_help "$0"
       exit 0 ;;
+    --*)
+      _error "Unknown option for run: $1" ;;
     *)
       if [[ -n "$run_requested" ]]; then
         _error "Only one run id may be provided. Use: g8ldfish resume [latest|RUN_ID]."
