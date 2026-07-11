@@ -10,13 +10,14 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Config loading lives in `funcs/config.sh`.
 - Adapter selection and folder-name path resolution live in `funcs/config.sh`.
 - Adapter-operation request assembly, optional adapter-owned operation dispatch, coding-agent fallback prompts, and validation live in `funcs/adapter_operations.sh`.
+- Direct adapter-operation runners must use the shared registered-process lifecycle so cancellation and recovery can identity-verify and stop interrupted mutations.
 - Ticket and ordering helpers live in `funcs/tickets.sh`.
 - Worker prompts, contracts, and launch flow live in `funcs/agent/*.sh`.
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.
 - `scan` and `spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, and reference copying; the agent owns aggregation and summaries.
 - Worktree and branch operations live in `funcs/git.sh`.
 - Scheduling and orchestration state live in `funcs/orchestration/*.sh`.
-- Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate queue/reset prep there instead of duplicating it.
+- Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate non-destructive queue/process prep there instead of duplicating it.
 - Recovery flows live in `funcs/recovery.sh`.
 
 ## Source of truth

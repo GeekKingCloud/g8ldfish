@@ -10,7 +10,6 @@
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
 #   --backlog           Move all source-run Backlog tickets back to Ready
 #   --leave             Leave source-run Backlog tickets alone
-#   --reset             Stop live work, archive non-temp evidence, and remove run tmp/worktrees and unused branches
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
 #   --verify <level>   Verification level for the launched run: low, medium, or heavy
@@ -37,7 +36,6 @@ retry_tickets_csv=''
 retry_backlog_mode='failed'
 retry_backlog_all_seen='false'
 retry_leave_seen='false'
-retry_reset='false'
 retry_scale='false'
 max_parallel=''
 verification_level_override=''
@@ -60,9 +58,6 @@ while [[ $# -gt 0 ]]; do
     --leave)
       retry_backlog_mode='leave'
       retry_leave_seen='true'
-      shift ;;
-    --reset)
-      retry_reset='true'
       shift ;;
     --scale)
       retry_scale='true'
@@ -89,6 +84,8 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       _show_help "$0"
       exit 0 ;;
+    --*)
+      _error "Unknown option for retry: $1" ;;
     *)
       if [[ -n "$run_requested" && "$run_requested" != 'latest' ]]; then
         _error "Only one run id may be provided. Use: g8ldfish retry [latest|RUN_ID]."
@@ -124,7 +121,7 @@ fi
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
-_acquire_project_command_lock retry
+_acquire_project_command_lock retry true
 _load_config
 if [[ -n "$verification_level_override" ]]; then
   VERIFICATION_LEVEL="$(_validate_verification_level "$verification_level_override" '--verify')"
@@ -132,6 +129,7 @@ if [[ -n "$verification_level_override" ]]; then
 fi
 _require_git_repo
 _restart_recover_incomplete_transactions
+_clean_recover_incomplete_ticket_prep
 
 if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
   _error 'No previous runs found.'
@@ -142,20 +140,8 @@ fi
 RUN_REQUESTED="$run_requested"
 RETRY_TICKETS_CSV="$retry_tickets_csv"
 RETRY_BACKLOG_MODE="$retry_backlog_mode"
-RETRY_RESET="$retry_reset"
 RETRY_SCALE="$retry_scale"
-export RUN_REQUESTED RETRY_TICKETS_CSV RETRY_BACKLOG_MODE RETRY_RESET RETRY_SCALE
-
-# Reset can stop process trees and remove unused worker branches, so it requires
-# explicit danger acknowledgement when g8ldfish cannot ask interactively.
-
-if [[ "$retry_reset" == 'true' && "$dangerous_mode" != 'true' ]]; then
-  if _clean_prompt_allowed; then
-    _clean_prompt_yes_no "Reset g8ldfish run history for $PROJECT_ROOT and remove unused g8ldfish branches?" 'n' || _error 'Reset cancelled.'
-  else
-    _error 'retry --reset requires --dangerous in non-interactive mode.'
-  fi
-fi
+export RUN_REQUESTED RETRY_TICKETS_CSV RETRY_BACKLOG_MODE RETRY_SCALE
 
 if [[ "$dangerous_mode" == 'true' ]]; then
   ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
@@ -170,20 +156,8 @@ if ! retry_lineage_json="$(_retry_source_lineage_before_prep_json "$retry_source
 fi
 next_run_id="$(_next_fresh_run_id)"
 _retry_validate_fresh_target "$next_run_id"
-retry_recovery_run_ids_json="$(if [[ "$retry_reset" == 'true' ]]; then _clean_all_run_ids_json; else jq -nc --arg id "$retry_source_run_id" '[$id]'; fi)"
-if ! retry_recovered_attempts_json="$(_stale_attempt_recover_runs_json "$retry_recovery_run_ids_json")"; then
-  [[ -z "$retry_recovered_attempts_json" ]] || printf '%s\n' "$retry_recovered_attempts_json"
-  exit 1
-fi
-_retry_require_clean_stale_recovery "$retry_recovered_attempts_json"
-if ! retry_lineage_json="$(_retry_source_lineage_before_prep_json "$retry_source_run_id")"; then
-  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
-  exit 1
-fi
 _retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit_before_prep')"
-CLEAN_PREP_RECOVERED_ATTEMPTS_JSON="$retry_recovered_attempts_json"
 _run_retry_prep
-unset CLEAN_PREP_RECOVERED_ATTEMPTS_JSON
 if ! retry_lineage_json="$(_retry_source_lineage_after_prep_json "$retry_lineage_json")"; then
   [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
   exit 1

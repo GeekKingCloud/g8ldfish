@@ -14,18 +14,21 @@ _pid_is_live() {
 }
 
 _command_lock_record_json() {
-  local command_name="$1"
+  local command_name="$1" process_identity=""
+  process_identity="$(_process_identity_token "$$" 2>/dev/null || true)"
   jq -n \
     --arg pid "$$" \
     --arg command "$command_name" \
     --arg project_root "${PROJECT_ROOT:-}" \
     --arg config_root "${CONFIG_ROOT:-}" \
+    --arg process_identity "$process_identity" \
     --arg started_at "$(_timestamp)" \
     '{
       pid: ($pid | tonumber),
       command: $command,
       project_root: $project_root,
       config_root: $config_root,
+      process_identity: (if $process_identity == "" then null else $process_identity end),
       started_at: $started_at
     }'
 }
@@ -53,7 +56,7 @@ _describe_command_lock_holder() {
 # Command locks and registered worker processes interact: stale process records
 # are cleaned before g8ldfish decides whether another command is genuinely active.
 _live_registered_project_processes_json() {
-  local registry_root record_file pid process_status live_json='[]'
+  local registry_root record_file pid process_status process_identity identity_status live_json='[]'
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
     printf '[]\n'
@@ -64,14 +67,22 @@ _live_registered_project_processes_json() {
     [[ -f "$record_file" ]] || continue
     process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
     if [[ "$process_status" == 'agent_exited' ]]; then
+      pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
+      process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
+      if [[ "$(_process_identity_status "$pid" "$process_identity")" == 'mismatched' && "${G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS:-false}" != 'true' ]]; then
+        rm -f "$record_file" 2>/dev/null || true
+      fi
       continue
     fi
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
-    if _pid_is_live "$pid"; then
+    process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
+    identity_status="$(_process_identity_status "$pid" "$process_identity")"
+    if [[ "$identity_status" == 'matched' || "$identity_status" == 'missing_identity' || "$identity_status" == 'unverified' ]]; then
       live_json="$(jq -nc \
         --argjson existing "$live_json" \
         --slurpfile record "$record_file" \
-        '$existing + [$record[0]]')"
+        --arg identity_status "$identity_status" \
+        '$existing + [($record[0] + {identity_status:$identity_status})]')"
     else
       if [[ "${G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS:-false}" != 'true' ]]; then
         rm -f "$record_file" 2>/dev/null || true
@@ -83,7 +94,7 @@ _live_registered_project_processes_json() {
 }
 
 _cleanup_stale_registered_project_processes_json() {
-  local registry_root record_file pid process_status record_json cleaned_json='[]'
+  local registry_root record_file pid process_status process_identity identity_status action record_json cleaned_json='[]'
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -96,14 +107,26 @@ _cleanup_stale_registered_project_processes_json() {
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
     process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
     if [[ "$process_status" == 'agent_exited' ]]; then
+      process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
+      identity_status="$(_process_identity_status "$pid" "$process_identity")"
+      if [[ "$identity_status" == 'mismatched' ]]; then
+        record_json="$(jq -c --arg record_path "$record_file" '. + {record_path:$record_path, action:"stale_pid_reuse", identity_status:"mismatched"}' "$record_file" 2>/dev/null || true)"
+        rm -f "$record_file" 2>/dev/null || true
+        [[ -n "$record_json" ]] && cleaned_json="$(jq -nc --argjson existing "$cleaned_json" --argjson record "$record_json" '$existing + [$record]')"
+        continue
+      fi
       record_json="$(jq -c --arg record_path "$record_file" '. + {record_path:$record_path, action:"handoff_preserved"}' "$record_file" 2>/dev/null || true)"
       [[ -n "$record_json" ]] && cleaned_json="$(jq -nc --argjson existing "$cleaned_json" --argjson record "$record_json" '$existing + [$record]')"
       continue
     fi
-    if _pid_is_live "$pid"; then
+    process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
+    identity_status="$(_process_identity_status "$pid" "$process_identity")"
+    if [[ "$identity_status" == 'matched' || "$identity_status" == 'missing_identity' || "$identity_status" == 'unverified' ]]; then
       continue
     fi
-    record_json="$(jq -c --arg record_path "$record_file" '. + {record_path:$record_path, action:"stale_record_removed"}' "$record_file" 2>/dev/null || jq -nc --arg pid "$pid" --arg record_path "$record_file" '{pid:(if ($pid | test("^[0-9]+$")) then ($pid | tonumber) else null end),record_path:$record_path,action:"stale_record_removed"}')"
+    action='stale_record_removed'
+    [[ "$identity_status" == 'mismatched' ]] && action='stale_pid_reuse'
+    record_json="$(jq -c --arg record_path "$record_file" --arg action "$action" --arg identity_status "$identity_status" '. + {record_path:$record_path, action:$action, identity_status:$identity_status}' "$record_file" 2>/dev/null || jq -nc --arg pid "$pid" --arg record_path "$record_file" --arg action "$action" --arg identity_status "$identity_status" '{pid:(if ($pid | test("^[0-9]+$")) then ($pid | tonumber) else null end),record_path:$record_path,action:$action,identity_status:$identity_status}')"
     rm -f "$record_file" 2>/dev/null || true
     cleaned_json="$(jq -nc --argjson existing "$cleaned_json" --argjson record "$record_json" '$existing + [$record]')"
   done
@@ -113,7 +136,7 @@ _cleanup_stale_registered_project_processes_json() {
 }
 
 _cleanup_stale_project_command_lock_json() {
-  local lock_root lock_file pid command_name
+  local lock_root lock_file pid command_name process_identity identity_status action
 
   lock_root="$(_command_lock_root)"
   lock_file="$lock_root/info.json"
@@ -123,7 +146,9 @@ _cleanup_stale_project_command_lock_json() {
   }
 
   pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
-  if _pid_is_live "$pid"; then
+  process_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  identity_status="$(_process_identity_status "$pid" "$process_identity")"
+  if [[ "$identity_status" == 'matched' || "$identity_status" == 'missing_identity' || "$identity_status" == 'unverified' ]]; then
     printf '[]\n'
     return 0
   fi
@@ -131,11 +156,15 @@ _cleanup_stale_project_command_lock_json() {
   command_name="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
   rm -f "$lock_file" 2>/dev/null || true
   rmdir "$lock_root" 2>/dev/null || true
+  action='stale_lock_removed'
+  [[ "$identity_status" == 'mismatched' ]] && action='stale_pid_reuse'
   jq -n \
     --arg pid "$pid" \
     --arg command "$command_name" \
     --arg record_path "$lock_file" \
-    '[{pid:(if ($pid | test("^[0-9]+$")) then ($pid | tonumber) else null end), command:(if $command == "" then null else $command end), record_path:$record_path, action:"stale_lock_removed"}]'
+    --arg action "$action" \
+    --arg identity_status "$identity_status" \
+    '[{pid:(if ($pid | test("^[0-9]+$")) then ($pid | tonumber) else null end), command:(if $command == "" then null else $command end), record_path:$record_path, action:$action, identity_status:$identity_status}]'
 }
 
 _assert_no_live_registered_project_processes() {
@@ -152,23 +181,25 @@ _assert_no_live_registered_project_processes() {
 
 # ── Lock Acquisition And Release ──────────────────────────────────────────────
 _release_project_command_lock() {
-  local lock_root="${ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT:-}" lock_file pid
+  local lock_root="${ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT:-}" lock_file pid process_identity
   [[ -n "$lock_root" ]] || return 0
   lock_file="$lock_root/info.json"
   if [[ -f "$lock_file" ]]; then
     pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
     [[ "$pid" == "$$" ]] || return 0
+    process_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+    [[ "$(_process_identity_status "$pid" "$process_identity")" == 'matched' ]] || return 0
   fi
   rm -f "$lock_file" 2>/dev/null || true
   rmdir "$lock_root" 2>/dev/null || true
 }
 
 _acquire_project_command_lock() {
-  local command_name="$1" lock_root lock_file existing_pid
+  local command_name="$1" allow_registered_processes="${2:-false}" lock_root lock_file existing_pid existing_identity identity_status
   lock_root="$(_command_lock_root)"
   lock_file="$lock_root/info.json"
 
-  _assert_no_live_registered_project_processes
+  [[ "$allow_registered_processes" == 'true' ]] || _assert_no_live_registered_project_processes
 
   if mkdir "$lock_root" 2>/dev/null; then
     _command_lock_record_json "$command_name" > "$lock_file"
@@ -179,14 +210,16 @@ _acquire_project_command_lock() {
   fi
 
   existing_pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
-  if [[ "$existing_pid" == "$$" ]]; then
+  existing_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  identity_status="$(_process_identity_status "$existing_pid" "$existing_identity")"
+  if [[ "$existing_pid" == "$$" && "$identity_status" == 'matched' ]]; then
     ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT="$lock_root"
     export ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
     trap _release_project_command_lock EXIT
     return 0
   fi
 
-  if ! _pid_is_live "$existing_pid"; then
+  if [[ "$identity_status" == 'not_live' || "$identity_status" == 'mismatched' ]]; then
     rm -rf "$lock_root" 2>/dev/null || true
     if mkdir "$lock_root" 2>/dev/null; then
       _command_lock_record_json "$command_name" > "$lock_file"

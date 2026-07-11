@@ -645,7 +645,7 @@ SCRIPT
   write_stale_process_record
   write_already_integrated_success_result
 
-  prep_json="$(_clean_prepare_retry_runs_json '["001"]' '["1"]' leave false false retry)"
+  prep_json="$(_clean_prepare_retry_runs_json '["001"]' '["1"]' leave false retry)"
 
   [ "$(printf '%s\n' "$prep_json" | jq '.tickets | length')" -eq 0 ]
   [ "$(printf '%s\n' "$prep_json" | jq '.actions.recovered_attempts_count')" -eq 1 ]

@@ -211,6 +211,147 @@ SCRIPT
   [[ "$output" == *"did not write"* ]]
 }
 
+@test "direct adapter timeout does not signal a reused pid" {
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      record_file="$PROJECT_ROOT/reused-adapter-process.json"
+      jq -n --arg pid "$$" --arg identity "proc:old" \
+        "{pid:(\$pid | tonumber),process_identity:\$identity}" > "$record_file"
+      _launch_background_command() {
+        ORCHESTRATOR_LAUNCHED_PID="$$"
+        ORCHESTRATOR_LAUNCHED_MODE=single
+        ORCHESTRATOR_LAUNCHED_PROCESS_FILE="$record_file"
+      }
+      _wait_for_background_command() { return 1; }
+      _process_identity_status() { printf "mismatched\n"; }
+      _signal_background_command() { printf "signalled\n" > "$PROJECT_ROOT/unexpected-adapter-signal"; }
+      rc=0
+      _adapter_operation_run_registered_runner_command "ignored" "$PROJECT_ROOT/reused-adapter.log" 1 || rc=$?
+      jq -nc \
+        --argjson rc "$rc" \
+        --argjson signalled "$([[ -f "$PROJECT_ROOT/unexpected-adapter-signal" ]] && printf true || printf false)" \
+        --argjson record_removed "$([[ ! -f "$record_file" ]] && printf true || printf false)" \
+        "{rc:\$rc,signalled:\$signalled,record_removed:\$record_removed}"
+    '
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.rc')" -eq 124 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.signalled')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record_removed')" = "true" ]
+}
+
+@test "direct adapter operation runners register run-scoped processes that cleanup can stop" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"interrupted adapter mutation","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$BASHPID" > "$ORCHESTRATOR_PROJECT_ROOT/direct-adapter.pid"
+trap 'exit 0' TERM INT
+while :; do
+  sleep 1
+done
+SCRIPT
+  chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_QUIET=true \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+
+      RUN_ID=042
+      RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+      op_root="$RUN_DIR/runtime/adapter"
+      mkdir -p "$op_root"
+      request_file="$op_root/direct-request.json"
+      output_file="$op_root/direct-output.json"
+      prompt_file="$op_root/direct-prompt.md"
+      log_file="$op_root/direct.log"
+      printf "{}\n" > "$request_file"
+      : > "$prompt_file"
+
+      _adapter_operation_run_adapter_runner \
+        list_tickets \
+        "$request_file" \
+        "$output_file" \
+        "$prompt_file" \
+        "$log_file" \
+        adapter-direct-test \
+        "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" \
+        60 &
+      operation_pid=$!
+
+      registry_file=""
+      for _attempt in {1..100}; do
+        registry_file="$(find "$ORCHESTRATOR_ROOT/runtime/processes" -type f -name "*.json" -print -quit 2>/dev/null || true)"
+        [[ -n "$registry_file" && -s "$PROJECT_ROOT/direct-adapter.pid" ]] && break
+        sleep 0.1
+      done
+      [[ -n "$registry_file" && -f "$registry_file" ]]
+
+      record="$(cat "$registry_file")"
+      registered_pid="$(printf "%s\n" "$record" | jq -r ".pid")"
+      runner_pid="$(cat "$PROJECT_ROOT/direct-adapter.pid")"
+      [[ "$registered_pid" == "$runner_pid" ]]
+
+      printf "%s\n" \
+        "#!/usr/bin/env bash" \
+        "set -euo pipefail" \
+        "source \"\$ORCHESTRATOR_TEST_ADAPTER_BODY_FILE\"" \
+        "run_test_adapter_operation" \
+        > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+      chmod +x "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
+      _clean_begin_ticket_prep_transaction_json "[\"042\"]" "[\"1\"]" retry >/dev/null
+      _adapter_operation_set_ticket_status 1 Ready
+      _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+        ".applied_ticket_ids = [\"1\"]
+         | .applied_tickets = [{id:\"1\",after:{status:\"Ready\",size:\"S\"}}]
+         | .in_flight_ticket_id=null"
+      _clean_recover_incomplete_ticket_prep
+      wait "$operation_pid" 2>/dev/null || true
+      still_live=false
+      if kill -0 "$registered_pid" >/dev/null 2>&1; then
+        still_live=true
+      fi
+      restored_status="$(_adapter_operation_get_ticket 1 | jq -r .status)"
+
+      jq -nc \
+        --argjson record "$record" \
+        --argjson still_live "$still_live" \
+        --arg restored_status "$restored_status" \
+        --argjson record_removed "$([[ ! -f "$registry_file" ]] && printf true || printf false)" \
+        --argjson transaction_removed "$([[ ! -f "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" ]] && printf true || printf false)" \
+        "{record:\$record,still_live:\$still_live,restored_status:\$restored_status,record_removed:\$record_removed,transaction_removed:\$transaction_removed}"
+    '
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.project_root')" = "$(normalize_logged_path "$PROJECT_ROOT")" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.run_id')" = "042" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.run_dir')" = "$(normalize_logged_path "$ORCHESTRATOR_ROOT/runs/042")" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.agent_id')" = "adapter-direct-test" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.phase')" = "adapter" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.output_file')" = "$(normalize_logged_path "$ORCHESTRATOR_ROOT/runs/042/runtime/adapter/direct.log")" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record.command | contains("runs/042/runtime/adapter/direct-output.json")')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.still_live')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.restored_status')" = "Backlog" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.record_removed')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.transaction_removed')" = "true" ]
+}
+
 @test "_adapter_operation_run_operation_raw scopes git safe directories to project run and repo" {
   use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'

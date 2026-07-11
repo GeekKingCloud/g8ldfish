@@ -45,6 +45,13 @@ write_failed_run_summary() {
     > "$ORCHESTRATOR_ROOT/runs/$run_id/summary.json"
 }
 
+@test "retry rejects unknown options" {
+  run bash "$ORCHESTRATOR_REPO/retry.sh" --not-a-real-option
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option for retry: --not-a-real-option"* ]]
+}
+
 @test "retry carries the source run integration commit into the fresh run" {
   local source_sha invocation_log
   invocation_log="$ORCHESTRATOR_ROOT/retry-lineage-workers.log"
@@ -468,7 +475,7 @@ JSON
   [ "$status" -eq 0 ]
   [[ "$output" == *"Preparing retry from run 001."* ]]
   [[ "$output" == *"Retry source run 001 checked 2 ticket(s): 2 moved to Ready, 0 already Ready, 0 failure counter(s) cleared, 0 approval hold(s) cleared, 0 size bump(s)."* ]]
-  [[ "$output" == *"Cleanup checked process/artifact state: 0 registered process record(s), 0 unregistered runtime process(es), run artifact archive: skipped (0), reset branch cleanup: skipped (0)."* ]]
+  [[ "$output" == *"Cleanup checked process/artifact state: 0 registered process record(s), 0 unregistered runtime process(es), run artifact archive: skipped (0), branch cleanup: skipped (0)."* ]]
   [[ "$output" == *"Retry prepared 2 ticket(s) from run 001; launching fresh run 002."* ]]
   [[ "$output" == *"Starting orchestration (parallel=1, verification=medium, ticket_scope=1,2)."* ]]
   [[ "$output" == *"Loading 2 ticket detail(s) for this run."* ]]
@@ -529,45 +536,6 @@ JSON
   [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/summary.json' -type f -print -quit 2>/dev/null)" ]
 }
 
-@test "retry reports source cleanup failure after publishing fallback archive" {
-  local source_path dest_path archive_json
-  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
-  source_path="$ORCHESTRATOR_ROOT/runs/999"
-  dest_path="$ORCHESTRATOR_ROOT/failed-runs/999/run"
-  mkdir -p "$source_path"
-  printf 'summary\n' > "$source_path/summary.json"
-  setup_mock_command_path
-  export RETRY_TEST_REAL_MV
-  RETRY_TEST_REAL_MV="$(command -v mv)"
-  export RETRY_TEST_SOURCE="$source_path"
-  write_mock_command mv <<'SCRIPT'
-#!/usr/bin/env bash
-case "${1:-}" in
-  "$RETRY_TEST_SOURCE")
-    printf 'mv: cannot move %s: Permission denied\n' "$1" >&2
-    exit 1
-    ;;
-esac
-exec "$RETRY_TEST_REAL_MV" "$@"
-SCRIPT
-  write_mock_command pwsh <<'SCRIPT'
-#!/usr/bin/env bash
-printf '0\n'
-SCRIPT
-  _clean_remove_archive_source() {
-    printf 'rm: cannot remove %s: Permission denied\n' "$1" > "$2"
-    return 1
-  }
-
-  archive_json="$(_clean_archive_path_json "$source_path" "$dest_path" "run")"
-
-  [ "$(printf '%s\n' "$archive_json" | jq -r '.ok')" = "false" ]
-  [ "$(printf '%s\n' "$archive_json" | jq -r '.action')" = "source_remove_failed" ]
-  [ -d "$source_path" ]
-  [ -f "$dest_path/summary.json" ]
-  [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs/999" -maxdepth 1 -name 'run.copying.*' -print -quit 2>/dev/null)" ]
-}
-
 @test "retry positional number selects a run id, not a ticket id" {
   write_backlog <<'JSON'
 {"tickets":[
@@ -609,6 +577,81 @@ JSON
   [ "$(adapter_ticket_field 5 status)" = "Done" ]
   [ "$(adapter_ticket_field 7 status)" = "Done" ]
   [ "$(adapter_ticket_field 9 status)" = "Backlog" ]
+}
+
+@test "retry command recovers interrupted ticket preparation before launching new work" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"recover before retry","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry >/dev/null
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" '.in_flight_ticket_id=$id' 1
+  _adapter_operation_set_ticket_status 1 Ready
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"S"}}]
+     | .in_flight_ticket_id=null'
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" ]
+  statuses="$(jq -sr '[.[] | select(.operation == "set_ticket_status") | .payload.status] | join(",")' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")"
+  [[ "$statuses" == *"Backlog,Ready"* ]]
+}
+
+@test "retry command blocks when interrupted ticket preparation cannot roll back exactly" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"unrecoverable prep","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry >/dev/null
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"S"}}]
+     | .in_flight_ticket_id=null'
+  write_backlog <<'JSON'
+{"tickets":[]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be rolled back exactly"* ]]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json")" = "partial_failure" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+}
+
+@test "retry dangerous grants worker policy without deleting source-run diagnostics" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"dangerous retry","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  write_failed_run_summary 001 1
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics"
+  printf 'keep\n' > "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics/keep.txt"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+[[ "$ORCHESTRATOR_ACTIVE_POLICY_MODE" == "dangerous" ]]
+printf 'dangerous\n' > dangerous-retry.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/retry.sh" --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/tmp/diagnostics/keep.txt" ]
+  [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/summary.json' -type f -print -quit 2>/dev/null)" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:dangerous-retry.txt)" = "dangerous" ]
 }
 
 @test "retry tickets rejects ids outside the source run cohort before mutation" {
@@ -678,23 +721,6 @@ JSON
   run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
   [ "$status" -eq 1 ]
   [[ "$output" == *"declares a ticket cohort artifact, but it is missing"* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
-}
-
-@test "retry rejects structured stale recovery errors before mutation" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"stale recovery guard","description":"one","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
-  _load_config
-
-  run _retry_require_clean_stale_recovery '[{"status":"error","run_id":"001","ticket_id":"1","error":"simulated recovery failure"}]'
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Stale attempt recovery failed before retry mutation: simulated recovery failure"* ]]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
   [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
 }
@@ -856,70 +882,4 @@ JSON
   [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
   [ "$(adapter_ticket_field 1 size)" = "XL" ]
-}
-
-@test "retry reset requires dangerous outside an interactive terminal" {
-  local source_worktree="$TEST_ROOT/reset-source" source_sha
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"reset retry","description":"one","status":"In Progress","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-  git -C "$PROJECT_ROOT" worktree add "$source_worktree" g8ldfish_001 > /dev/null
-  printf 'preserved through reset\n' > "$source_worktree/reset-source.txt"
-  git -C "$source_worktree" add reset-source.txt
-  git -C "$source_worktree" commit -m 'integrated before reset retry' > /dev/null
-  source_sha="$(git -C "$source_worktree" rev-parse HEAD)"
-  git -C "$PROJECT_ROOT" worktree remove "$source_worktree" > /dev/null
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"retry --reset requires --dangerous in non-interactive mode."* ]]
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --dangerous --quiet --json
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
-  [ -d "$ORCHESTRATOR_ROOT/failed-runs" ]
-  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1" ]
-  [ "$(adapter_ticket_field 1 status)" = "Done" ]
-  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_002:reset-source.txt)" = "preserved through reset" ]
-  git -C "$PROJECT_ROOT" merge-base --is-ancestor "$source_sha" g8ldfish_002
-}
-
-@test "retry reset prepares only the selected source-run cohort by default" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"old failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"},
-  {"id":2,"title":"latest failed backlog","description":"two","status":"Backlog","priority":"P1","size":"S"},
-  {"id":3,"title":"unrelated backlog","description":"three","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-  write_failed_run_summary 002 2
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --dangerous --quiet --json
-  [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.processed | sort | join(",")')" = "2" ]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-  [ "$(adapter_ticket_field 2 status)" = "Done" ]
-  [ "$(adapter_ticket_field 3 status)" = "Backlog" ]
-}
-
-@test "retry reset leave does not move failed backlog tickets" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"old failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"},
-  {"id":2,"title":"latest failed backlog","description":"two","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-  write_failed_run_summary 002 2
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --reset --dangerous --leave --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"has no unfinished tickets left to retry"* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-  [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
-  [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
 }

@@ -247,30 +247,19 @@ _retry_validate_lineage_head() {
   fi
 }
 
-_retry_require_clean_stale_recovery() {
-  local recovered_json="$1" error_count first_error
-
-  printf '%s\n' "$recovered_json" | jq -e 'type == "array"' > /dev/null 2>&1 \
-    || _error 'Stale attempt recovery returned invalid evidence before retry preparation.'
-  error_count="$(printf '%s\n' "$recovered_json" | jq '[.[]? | select(.status == "error")] | length')"
-  [[ "$error_count" -eq 0 ]] && return 0
-  first_error="$(printf '%s\n' "$recovered_json" | _jq_text '[.[]? | select(.status == "error")][0].error // "unknown stale recovery error"')"
-  _error "Stale attempt recovery failed before retry mutation: $first_error"
-}
-
 # ── Retry Preparation Entrypoint ──────────────────────────────────────────────
 # Retry delegates mutation/archive work to clean helpers so destructive behavior
 # stays in one lifecycle module.
 _run_retry_prep() {
   local run_id summary_file tickets_csv ticket_id tickets_json first_ticket_json
-  local run_ids_to_clean_json retry_backlog_mode clean_prep_json delete_branches
+  local run_ids_to_clean_json retry_backlog_mode clean_prep_json
   local cohort_ids_json all_tickets_json backlog_status cohort_backlog_ids_json
   local unfinished_ids_json out_of_cohort_ids completed_ids
 
   run_id="$(_retry_run_selector "${RUN_REQUESTED:-latest}")"
   _run_logf 'Preparing retry from run %s.' "$run_id"
   summary_file="$(_run_summary_file_for_id "$run_id")"
-  run_ids_to_clean_json="$(if [[ "${RETRY_RESET:-false}" == 'true' ]]; then _clean_all_run_ids_json; else jq -nc --arg id "$run_id" 'if $id == "" then [] else [$id] end'; fi)"
+  run_ids_to_clean_json="$(jq -nc --arg id "$run_id" 'if $id == "" then [] else [$id] end')"
   retry_backlog_mode="${RETRY_BACKLOG_MODE:-failed}"
 
   tickets_csv="${RETRY_TICKETS_CSV:-}"
@@ -332,9 +321,7 @@ _run_retry_prep() {
     fi
   fi
 
-  delete_branches='false'
-  [[ "${RETRY_RESET:-false}" == 'true' ]] && delete_branches='true'
-  if ! clean_prep_json="$(_clean_prepare_retry_runs_json "$run_ids_to_clean_json" "$tickets_json" selected "${RETRY_SCALE:-false}" "$delete_branches" "Retry source run $run_id")"; then
+  if ! clean_prep_json="$(_clean_prepare_retry_runs_json "$run_ids_to_clean_json" "$tickets_json" selected "${RETRY_SCALE:-false}" "Retry source run $run_id")"; then
     [[ -z "$clean_prep_json" ]] || printf '%s\n' "$clean_prep_json"
     exit 1
   fi

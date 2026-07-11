@@ -199,12 +199,12 @@ _restart_plan_json() {
   local source_ids_json missing_ids_json failure_counts_before approval_pending_before approval_file ready_status
 
   source_ids_json="$(printf '%s\n' "$cohort_json" | jq -c '.ticket_ids')"
-  missing_ids_json="$(jq -nc \
-    --argjson source "$source_ids_json" \
-    --argjson current "$current_tickets_json" '
-      ($current | map(.id | tostring)) as $current_ids
-      | $source | map(. as $id | select(($current_ids | index($id)) == null))
-    ')"
+  missing_ids_json="$(printf '%s\n%s\n' "$source_ids_json" "$current_tickets_json" | jq -sc '
+    .[0] as $source
+    | .[1] as $current
+    | ($current | map(.id | tostring)) as $current_ids
+    | $source | map(. as $id | select(($current_ids | index($id)) == null))
+  ')"
   if [[ "$(printf '%s\n' "$missing_ids_json" | jq 'length')" -gt 0 ]]; then
     _error "Restart source tickets are missing from the current adapter queue: $(printf '%s\n' "$missing_ids_json" | _jq_text 'join(", ")')"
   fi
@@ -220,17 +220,23 @@ _restart_plan_json() {
   approval_file="$(_approval_pending_file)"
   [[ -f "$approval_file" ]] && approval_pending_before="$(cat "$approval_file")"
 
-  jq -nc \
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    "$cohort_json" \
+    "$current_tickets_json" \
+    "$selected_ids_json" \
+    "$failure_counts_before" \
+    "$approval_pending_before" \
+  | jq -sc \
     --arg schema_version '1' \
     --arg source_run_id "$source_run_id" \
     --arg target_run_id "$target_run_id" \
-    --arg created_at "$(_timestamp)" \
-    --argjson source "$cohort_json" \
-    --argjson current "$current_tickets_json" \
-    --argjson selected "$selected_ids_json" \
-    --argjson failure_counts_before "$failure_counts_before" \
-    --argjson approval_pending_before "$approval_pending_before" '
-    {
+    --arg created_at "$(_timestamp)" '
+    .[0] as $source
+    | .[1] as $current
+    | .[2] as $selected
+    | .[3] as $failure_counts_before
+    | .[4] as $approval_pending_before
+    | {
       schema_version:$schema_version,
       status:"planned",
       source_run_id:$source_run_id,
@@ -263,10 +269,25 @@ _restart_plan_json() {
 _restart_projected_tickets_json() {
   local current_tickets_json="$1" plan_json="$2"
 
-  jq -nc --argjson current "$current_tickets_json" --argjson plan "$plan_json" '
+  printf '%s\n%s\n' "$current_tickets_json" "$plan_json" | jq -sc '
+    .[0] as $current
+    | .[1] as $plan
+    |
     reduce $plan.tickets[] as $restore ($current;
       map(if (.id | tostring) == $restore.id then .status = $restore.target_status else . end))
   '
+}
+
+_restart_adapter_state_matches_plan() {
+  local current_tickets_json="$1" plan_json="$2"
+
+  printf '%s\n%s\n' "$current_tickets_json" "$plan_json" | jq -se '
+    .[0] as $current
+    | .[1] as $plan
+    | all($plan.tickets[];
+        . as $restore
+        | ($current | map(select((.id | tostring) == $restore.id))[0].status // "") == $restore.target_status)
+  ' > /dev/null
 }
 
 _restart_write_plan() {
@@ -277,9 +298,17 @@ _restart_write_plan() {
 }
 
 # ── Transactional Status Restoration ─────────────────────────────────────────
+_restart_plan_run_ids_json() {
+  printf '%s\n' "$1" | jq -c '[.source_run_id, .target_run_id] | map(select(. != null and . != "") | tostring) | unique'
+}
+
+_restart_quiesce_plan_processes_json() {
+  _clean_quiesce_run_processes_json "$(_restart_plan_run_ids_json "$1")"
+}
+
 _restart_rollback_statuses_json() {
-  local plan_json="$1" applied_ids_json="$2" ticket_id before_status output verification_json current_status
-  local rolled_back_json='[]' unresolved_json='[]'
+  local plan_json="$1" applied_ids_json="$2" ticket_id before_status target_status output verification_json current_ticket_json current_status
+  local rolled_back_json='[]' unresolved_json='[]' process_cleanup_json='[]'
 
   if [[ "$(printf '%s\n' "$applied_ids_json" | jq 'length')" -eq 0 ]]; then
     jq -nc '{rolled_back_ticket_ids:[],unresolved_ticket_ids:[]}'
@@ -289,8 +318,26 @@ _restart_rollback_statuses_json() {
   while IFS= read -r ticket_id; do
     [[ -n "$ticket_id" ]] || continue
     before_status="$(printf '%s\n' "$plan_json" | jq -r --arg id "$ticket_id" '.tickets[] | select(.id == $id) | .before_status')"
+    target_status="$(printf '%s\n' "$plan_json" | jq -r --arg id "$ticket_id" '.tickets[] | select(.id == $id) | .target_status')"
+    if ! current_ticket_json="$(_adapter_operation_get_ticket "$ticket_id" 2>/dev/null)"; then
+      unresolved_json="$(printf '%s\n' "$unresolved_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
+      continue
+    fi
+    current_status="$(printf '%s\n' "$current_ticket_json" | _jq_text '.status // empty')"
+    if [[ "$current_status" == "$before_status" ]]; then
+      continue
+    fi
+    if [[ "$current_status" != "$target_status" ]]; then
+      unresolved_json="$(printf '%s\n' "$unresolved_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
+      continue
+    fi
     if ! output="$( _adapter_operation_set_ticket_status "$ticket_id" "$before_status" 2>&1 )"; then
       _run_verbose_logf 'Restart rollback adapter mutation failed for ticket #%s; verification will determine the final state.' "$ticket_id"
+      if ! process_cleanup_json="$(_restart_quiesce_plan_processes_json "$plan_json")"; then
+        jq -nc --argjson unresolved "$applied_ids_json" --argjson cleanup "$process_cleanup_json" \
+          '{rolled_back_ticket_ids:[],unresolved_ticket_ids:$unresolved,process_cleanup:$cleanup}'
+        return 0
+      fi
     fi
   done < <(printf '%s\n' "$applied_ids_json" | _jq_text 'reverse[]')
 
@@ -307,11 +354,11 @@ _restart_rollback_statuses_json() {
     if [[ "$current_status" == "$before_status" ]]; then
       rolled_back_json="$(printf '%s\n' "$rolled_back_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
     else
-      unresolved_json="$(printf '%s\n' "$unresolved_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
+      unresolved_json="$(printf '%s\n' "$unresolved_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
     fi
   done < <(printf '%s\n' "$applied_ids_json" | _jq_text '.[]')
-  jq -nc --argjson rolled_back "$rolled_back_json" --argjson unresolved "$unresolved_json" \
-    '{rolled_back_ticket_ids:$rolled_back,unresolved_ticket_ids:$unresolved}'
+  jq -nc --argjson rolled_back "$rolled_back_json" --argjson unresolved "$unresolved_json" --argjson cleanup "$process_cleanup_json" \
+    '{rolled_back_ticket_ids:$rolled_back,unresolved_ticket_ids:$unresolved,process_cleanup:$cleanup}'
 }
 
 _restart_rollback_after_ambiguous_mutation_json() {
@@ -332,7 +379,8 @@ _restart_rollback_after_ambiguous_mutation_json() {
   rollback_json="$(_restart_rollback_statuses_json "$plan_json" "$rollback_ids_json")"
   jq -nc --argjson rollback "$rollback_json" --argjson unresolved "$unresolved_json" '{
     rolled_back_ticket_ids:$rollback.rolled_back_ticket_ids,
-    unresolved_ticket_ids:($rollback.unresolved_ticket_ids + $unresolved | unique)
+    unresolved_ticket_ids:($rollback.unresolved_ticket_ids + $unresolved | unique),
+    process_cleanup:($rollback.process_cleanup // [])
   }'
 }
 
@@ -393,11 +441,23 @@ _restart_restore_local_state_before() {
 _restart_recover_incomplete_plan_file() {
   local plan_file="$1" plan_json transaction_status applied_ids_json in_flight_ticket_id
   local before_status target_status rollback_json local_state_rollback_ok='true' process_records_rollback_ok='true' recovered_status
+  local recovery_run_ids_json quiesced_json
 
   [[ -f "$plan_file" ]] || return 0
   plan_json="$(jq -c '.' "$plan_file")" || return 1
   transaction_status="$(printf '%s\n' "$plan_json" | _jq_text '.status // empty')"
   [[ "$transaction_status" == 'planned' || "$transaction_status" == 'restoring' || "$transaction_status" == 'quarantining_process_records' || "$transaction_status" == 'restored_pending_handoff' ]] || return 0
+  recovery_run_ids_json="$(_restart_plan_run_ids_json "$plan_json")"
+  if ! quiesced_json="$(_clean_quiesce_run_processes_json "$recovery_run_ids_json")"; then
+    plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson cleanup "$quiesced_json" '
+      .error="Interrupted restart recovery could not stop all source and target run processes."
+      | .recovery_process_cleanup=$cleanup
+    ')"
+    _restart_write_plan "$plan_file" "$plan_json" || return 1
+    return 1
+  fi
+  plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson cleanup "$quiesced_json" '.recovery_process_cleanup=$cleanup')"
+  _restart_write_plan "$plan_file" "$plan_json" || return 1
   applied_ids_json="$(printf '%s\n' "$plan_json" | jq -c '.applied_ticket_ids // []')"
   in_flight_ticket_id="$(printf '%s\n' "$plan_json" | _jq_text '.in_flight_ticket_id // empty')"
 
@@ -424,11 +484,25 @@ _restart_recover_incomplete_plan_file() {
       | .in_flight_ticket_id=null
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
       | .local_state_rollback_ok=$local_ok
       | .process_records_rollback_ok=$process_ok
     ')"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" || return 1
   [[ "$recovered_status" == 'rolled_back' ]]
+}
+
+_restart_has_nonterminal_transaction() {
+  local plan_file status
+  for plan_file in "$(_orchestrator_runs_root)"/*/restart.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/restart.json; do
+    [[ -f "$plan_file" ]] || continue
+    status="$(_jq_text '.status // empty' "$plan_file" 2>/dev/null || true)"
+    case "$status" in
+      planned|restoring|quarantining_process_records|restored_pending_handoff)
+        return 0 ;;
+    esac
+  done
+  return 1
 }
 
 _restart_recover_incomplete_transactions() {
@@ -444,7 +518,8 @@ _restart_recover_incomplete_transactions() {
           | .status="abandoned_by_clean"
           | .abandoned_at=$abandoned_at
         ' "$plan_file")"
-        _restart_write_plan "$plan_file" "$plan_json"
+        _restart_write_plan "$plan_file" "$plan_json" \
+          || _error "Could not durably record abandoned restart transaction: $plan_file"
         _run_logf 'Clean marked unresolved restart transaction abandoned before archival: %s' "$plan_file"
         continue
       fi
@@ -535,7 +610,8 @@ _restart_finalize_handoff() {
   plan_json="$(printf '%s\n' "$plan_json" | jq -c --arg completed_at "$(_timestamp)" '
     .status="restored" | .handoff_completed_at=$completed_at
   ')"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" \
+    || _error "Could not durably finalize restart transaction: $plan_file"
   unset G8LDFISH_ACTIVE_RESTART_PLAN_FILE
   _restart_restore_signal_traps "${G8LDFISH_RESTART_PREVIOUS_INT_TRAP:-}" "${G8LDFISH_RESTART_PREVIOUS_TERM_TRAP:-}"
   unset G8LDFISH_RESTART_PREVIOUS_INT_TRAP G8LDFISH_RESTART_PREVIOUS_TERM_TRAP
@@ -544,13 +620,14 @@ _restart_finalize_handoff() {
 _restart_apply_plan() {
   local plan_file="$1" plan_json current_ticket_json current_status target_status ticket_id output
   local applied_ids_json='[]' rollback_json verification_json local_state_rollback_ok process_records_rollback_ok
-  local previous_int_trap previous_term_trap quarantined_records_json quarantine_dir
+  local previous_int_trap previous_term_trap quarantined_records_json quarantine_dir failure_process_cleanup_json
   local_state_rollback_ok='true'
   process_records_rollback_ok='true'
 
   plan_json="$(jq -c '.' "$plan_file")"
   plan_json="$(printf '%s\n' "$plan_json" | jq -c '.status="restoring" | .in_flight_ticket_id=null')"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" \
+    || _error "Could not durably start restart transaction: $plan_file"
   previous_int_trap="$(trap -p INT || true)"
   previous_term_trap="$(trap -p TERM || true)"
   G8LDFISH_RESTART_PREVIOUS_INT_TRAP="$previous_int_trap"
@@ -571,8 +648,10 @@ _restart_apply_plan() {
         .status=(if ($rollback.unresolved_ticket_ids | length) == 0 then "rolled_back" else "partial_failure" end)
         | .error="Restart could not re-read a ticket before mutation."
         | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
-        | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids')"
-      _restart_write_plan "$plan_file" "$plan_json"
+        | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+        | .rollback_process_cleanup=($rollback.process_cleanup // [])')"
+      _restart_write_plan "$plan_file" "$plan_json" \
+        || _error "Could not durably record restart rollback: $plan_file"
       _error "Restart could not re-read ticket #$ticket_id before mutation. Restoration was rolled back."
     fi
     [[ "$(printf '%s\n' "$current_ticket_json" | _jq_text '.status')" == "$current_status" ]] || {
@@ -581,14 +660,33 @@ _restart_apply_plan() {
         .status=(if ($rollback.unresolved_ticket_ids | length) == 0 then "rolled_back" else "partial_failure" end)
         | .error=("Ticket " + $id + " changed during restart preparation.")
         | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
-        | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids')"
-      _restart_write_plan "$plan_file" "$plan_json"
+        | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+        | .rollback_process_cleanup=($rollback.process_cleanup // [])')"
+      _restart_write_plan "$plan_file" "$plan_json" \
+        || _error "Could not durably record restart rollback: $plan_file"
       _error "Ticket #$ticket_id changed during restart preparation. Restoration was rolled back."
     }
     [[ "$current_status" == "$target_status" ]] && continue
     plan_json="$(printf '%s\n' "$plan_json" | jq -c --arg id "$ticket_id" '.in_flight_ticket_id=$id')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record in-flight restart mutation: $plan_file"
     if ! output="$( _adapter_operation_set_ticket_status "$ticket_id" "$target_status" 2>&1 )"; then
+      if ! failure_process_cleanup_json="$(_restart_quiesce_plan_processes_json "$plan_json")"; then
+        rollback_json="$(jq -nc --argjson applied "$applied_ids_json" --arg id "$ticket_id" --argjson cleanup "$failure_process_cleanup_json" '
+          {rolled_back_ticket_ids:[],unresolved_ticket_ids:($applied + [$id] | unique),process_cleanup:$cleanup}
+        ')"
+        plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson applied "$applied_ids_json" --argjson rollback "$rollback_json" '
+          .status="partial_failure"
+          | .error="Adapter status restoration failed and its process could not be quiesced; compensation was not attempted."
+          | .applied_ticket_ids=$applied
+          | .rolled_back_ticket_ids=[]
+          | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+          | .failure_process_cleanup=$rollback.process_cleanup
+        ')"
+        _restart_write_plan "$plan_file" "$plan_json" \
+          || _error "Could not durably record restart process failure: $plan_file"
+        _error "Restart failed while restoring ticket #$ticket_id and could not stop the adapter process. See $plan_file."
+      fi
       rollback_json="$(_restart_rollback_after_ambiguous_mutation_json "$plan_json" "$applied_ids_json" "$ticket_id" "$current_status" "$target_status")"
       plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson applied "$applied_ids_json" --argjson rollback "$rollback_json" '
         .status=(if ($rollback.unresolved_ticket_ids | length) == 0 then "rolled_back" else "partial_failure" end)
@@ -597,14 +695,17 @@ _restart_apply_plan() {
         | .in_flight_ticket_id=null
         | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
         | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+        | .rollback_process_cleanup=($rollback.process_cleanup // [])
       ')"
-      _restart_write_plan "$plan_file" "$plan_json"
+      _restart_write_plan "$plan_file" "$plan_json" \
+        || _error "Could not durably record restart rollback: $plan_file"
       _error "Restart failed while restoring ticket #$ticket_id. See $plan_file for rollback evidence."
     fi
     applied_ids_json="$(printf '%s\n' "$applied_ids_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
     plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson applied "$applied_ids_json" \
       '.applied_ticket_ids=$applied | .in_flight_ticket_id=null')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record applied restart mutation: $plan_file"
   done < <(printf '%s\n' "$plan_json" | _jq_text '.restored_ticket_ids[]')
 
   _adapter_operation_clear_all_tickets_cache
@@ -616,16 +717,14 @@ _restart_apply_plan() {
       | .applied_ticket_ids=$applied
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
     ')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record restart rollback: $plan_file"
     [[ -z "$verification_json" ]] || printf '%s\n' "$verification_json"
     _error "Restart could not reload adapter state after restoration. See $plan_file for rollback evidence."
   fi
-  if ! jq -ne --argjson current "$verification_json" --argjson plan "$plan_json" '
-    all($plan.tickets[];
-      . as $restore
-      | ($current | map(select((.id | tostring) == $restore.id))[0].status // "") == $restore.target_status)
-  ' > /dev/null; then
+  if ! _restart_adapter_state_matches_plan "$verification_json" "$plan_json"; then
     rollback_json="$(_restart_rollback_statuses_json "$plan_json" "$applied_ids_json")"
     plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson applied "$applied_ids_json" --argjson rollback "$rollback_json" '
       .status=(if ($rollback.unresolved_ticket_ids | length) == 0 then "rolled_back" else "partial_failure" end)
@@ -633,8 +732,10 @@ _restart_apply_plan() {
       | .applied_ticket_ids=$applied
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
     ')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record restart rollback: $plan_file"
     _error "Restart could not verify restored ticket state. See $plan_file for rollback evidence."
   fi
 
@@ -648,9 +749,11 @@ _restart_apply_plan() {
       | .applied_ticket_ids=$applied
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
       | .local_state_rollback_ok=$local_rollback_ok
     ')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record restart rollback: $plan_file"
     _error "Restart could not restore Goldfish-owned ticket state. See $plan_file for rollback evidence."
   fi
   quarantine_dir="$RUN_DIR/superseded-process-records"
@@ -664,16 +767,19 @@ _restart_apply_plan() {
       | .in_flight_ticket_id=null
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
       | .local_state_rollback_ok=$local_ok
     ')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record restart rollback: $plan_file"
     _error "Restart could not quarantine superseded source-run process records. See $plan_file."
   fi
   plan_json="$(printf '%s\n' "$plan_json" | jq -c --argjson quarantined "$quarantined_records_json" '
     .status="quarantining_process_records"
     | .process_record_quarantine=$quarantined
   ')"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" \
+    || _error "Could not durably record restart process quarantine: $plan_file"
   if ! _restart_remove_staged_source_process_records "$plan_json"; then
     _restart_restore_quarantined_process_records "$plan_json" || process_records_rollback_ok='false'
     _restart_restore_local_state_before "$plan_json" || local_state_rollback_ok='false'
@@ -685,10 +791,12 @@ _restart_apply_plan() {
       | .in_flight_ticket_id=null
       | .rolled_back_ticket_ids=$rollback.rolled_back_ticket_ids
       | .unresolved_ticket_ids=$rollback.unresolved_ticket_ids
+      | .rollback_process_cleanup=($rollback.process_cleanup // [])
       | .local_state_rollback_ok=$local_ok
       | .process_records_rollback_ok=$process_ok
     ')"
-    _restart_write_plan "$plan_file" "$plan_json"
+    _restart_write_plan "$plan_file" "$plan_json" \
+      || _error "Could not durably record restart rollback: $plan_file"
     _error "Restart could not finish superseding source-run process records. See $plan_file."
   fi
   plan_json="$(printf '%s\n' "$plan_json" | jq -c --arg restored_at "$(_timestamp)" --argjson applied "$applied_ids_json" '
@@ -698,7 +806,8 @@ _restart_apply_plan() {
     | .in_flight_ticket_id=null
     | .superseded_process_record_files=[.process_record_quarantine[]?.quarantine]
   ')"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" \
+    || _error "Could not durably record restart handoff: $plan_file"
 }
 
 # ── Public Restart Preparation ────────────────────────────────────────────────
@@ -762,7 +871,8 @@ _run_restart_prepare() {
 
   _create_run "$target_run_id"
   plan_file="$RUN_DIR/restart.json"
-  _restart_write_plan "$plan_file" "$plan_json"
+  _restart_write_plan "$plan_file" "$plan_json" \
+    || _error "Could not create durable restart transaction: $plan_file"
   _restart_apply_plan "$plan_file"
 
   source_base_ref="$(printf '%s\n' "$cohort_json" | _jq_text '.base.ref')"

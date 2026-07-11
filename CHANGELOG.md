@@ -6,6 +6,9 @@
 - Added exact worker-base, worktree, branch, and attempt-result provenance so retries and stale recovery fail closed instead of combining mismatched evidence.
 - Changed multi-commit integration to build the complete candidate in an isolated worktree before atomically advancing the integration branch.
 - Preserved exited-worker handoffs until recovery records a durable outcome, while retaining same-attempt quality, verification, and integration failures without reconstructing them.
+- Streamed restart queue snapshots through `jq` input instead of command arguments so large ticket descriptions cannot exceed Windows process argument limits during planning or verification.
+- Removed `retry --reset`; retry now has one evidence-preserving recovery path, while destructive scratch and branch cleanup remains an explicit `clean --dangerous` operation.
+- Changed retry and clean preparation to validate ticket plans before process shutdown, bind registered workers and direct adapter runners to process identities, verify registered and unregistered process termination before queue mutation, and transactionally restore only safely compensable ticket and ledger state after failure or interruption.
 - Added `run --restart [RUN_ID|latest] --dangerous` to restore an authoritative source cohort and rerun it from its captured base, defaulting to the latest run, with independent `--tickets` execution scoping, dependency preflight, verified compensating rollback, and write-ahead recovery for interrupted restoration.
 - Expanded immutable run cohorts with exact base commits and initial Goldfish-owned ticket state so destructive restart fails closed instead of inferring queue history.
 - Added natural-language source hints for `scan --from` and `spec --from`; non-path hints are resolved by a coding-agent task into existing local files or folders before the normal validated aggregation step.
@@ -15,9 +18,9 @@
 - Changed exhausted final-review infrastructure failures to report `unconfirmed` instead of making the product goal look definitively failed.
 - Improved run/check output for completed ticket lists, empty fields, PR readiness, and final-review recovery guidance.
 - Changed run scratch cleanup so completed runs, fresh runs, and `clean` remove disposable `runs/<id>/tmp/` data and g8ldfish-owned worktrees while preserving small run evidence.
-- Changed normal `retry` to preserve selected failed-run scratch for `check` and diagnosis; `retry --reset --dangerous` and `clean --dangerous` remain the explicit cleanup/reset paths.
+- Changed normal `retry` to preserve selected failed-run scratch for `check` and diagnosis; `clean --dangerous` remains the explicit cleanup path.
 - Fixed fresh retry runs to start from the selected run's exact integrated commit, preserving completed ticket work while rerunning only unfinished tickets and recording retry lineage in run metadata.
-- Added immutable per-run ticket cohorts so retry resets and schedules only unfinished tickets from its source cycle, including when unrelated tickets are added later.
+- Added immutable per-run ticket cohorts so retry prepares and schedules only unfinished tickets from its source cycle, including when unrelated tickets are added later.
 - Added fail-closed retry lineage checks for missing source commits, ambiguous target branches, and older runs superseded by newer integrated work.
 - Added `g8ldfish resume [latest|RUN_ID]` as the explicit same-run continuation command, with `awaken` and `unpause` aliases.
 - Changed `g8ldfish run` to always start a fresh run and point run-id positionals to `resume`; `retry` keeps fresh-run recovery behavior.
@@ -28,7 +31,7 @@
 - Reduced interactive activity-indicator flicker by keeping wait messages stable and repainting only the fish animation frame.
 - Reduced non-verbose retry/run prep chatter while making retry's fresh-run launch explicit in normal output.
 - Fixed ticket-cache writes so adapter `get_ticket` failures cannot leave zero-byte run ticket files behind.
-- Documented the run/check/retry/reset/clean/cancel lifecycle and clarified command-specific `--dangerous` behavior for humans and agents.
+- Documented the run/check/retry/restart/clean/cancel lifecycle and clarified command-specific `--dangerous` behavior for humans and agents.
 
 ## [0.9.0] - 2026-06-22
 
@@ -82,7 +85,7 @@ These notes describe the original standalone execution orchestrator baseline. g8
 - `.g8ldfish/internal/orchestrator/runs/<id>/state.json` is the per-run coordinator ledger.
 - `.g8ldfish/internal/orchestrator/runs/<id>/scratchpad/` is durable cross-worker memory.
 - `.g8ldfish/internal/worker/temp/` stores worker changelog, lessons, event streams, and timeout metadata before g8ldfish merges or archives them; run-scoped disposable proof caches live under `.g8ldfish/internal/orchestrator/runs/<id>/tmp/`.
-- Registered process state lets retry, reset, cancel, and check reason about live or stale work.
+- Registered process state lets retry, restart, clean, cancel, and check reason about live or stale work.
 
 ### Adapter Model
 

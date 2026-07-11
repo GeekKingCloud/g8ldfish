@@ -273,12 +273,16 @@ SCRIPT
   [ ! -f "$record_file" ]
 }
 
-@test "clean reports unregistered runtime stop failures without counting them as stopped" {
-  local prep_json
+@test "clean fails before ticket mutation when a runtime process cannot stop" {
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"blocked cleanup","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
-  jq -n '{status:"partial_failure",run_id:"001",failed:[],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  jq -n '{status:"partial_failure",run_id:"001",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
 
   _runtime_cleanup_unregistered_processes_json() {
     jq -n '[{
@@ -292,15 +296,186 @@ SCRIPT
     }]'
   }
   _clean_archive_run_artifacts() {
-    jq -n '[{ok:true,run_id:"001",archive_dir:"/archive",artifacts:[],cleaned_worktrees:[]}]'
+    printf 'called\n' > "$TEST_ROOT/unexpected-archive"
+    jq -n '[]'
   }
 
-  prep_json="$(_clean_prepare_all_runs_json failed false)"
+  run _clean_prepare_all_runs_json failed false
 
-  [ "$(printf '%s\n' "$prep_json" | jq -r '.actions.stopped_processes_count')" = "0" ]
-  [ "$(printf '%s\n' "$prep_json" | jq -r '.actions.unregistered_processes_count')" = "0" ]
-  [ "$(printf '%s\n' "$prep_json" | jq -r '.actions.runtime_stop_failed_count')" = "1" ]
-  [ "$(printf '%s\n' "$prep_json" | jq -r '.actions.stopped_processes[0].action')" = "stop_failed" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ticket state was not changed"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ ! -f "$TEST_ROOT/unexpected-archive" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" ]
+}
+
+@test "clean does not run stale-attempt mutation when process quiescence fails" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"stale recovery guard","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
+  jq -n '{status:"partial_failure",run_id:"001",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  _runtime_cleanup_unregistered_processes_json() {
+    jq -n '[{kind:"unregistered_runtime",pid:12345,run_id:"001",action:"stop_failed"}]'
+  }
+  _stale_attempt_recover_runs_json() {
+    printf 'called\n' > "$TEST_ROOT/unexpected-stale-recovery"
+    _adapter_operation_set_ticket_status 1 Ready
+    jq -n '[]'
+  }
+
+  run _clean_prepare_all_runs_json failed false
+
+  [ "$status" -ne 0 ]
+  [ ! -f "$TEST_ROOT/unexpected-stale-recovery" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "clean validates an invalid scale request before stopping runtime processes" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"oversized timeout","description":"one","status":"Backlog","priority":"P1","size":"XL"}
+]}
+JSON
+  write_timeout_run 001 1
+  _runtime_cleanup_unregistered_processes_json() {
+    printf 'called\n' > "$TEST_ROOT/unexpected-runtime-stop"
+    jq -n '[]'
+  }
+
+  run _clean_prepare_all_runs_json failed true
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Cannot scale timeout-failed tickets beyond XL: 1"* ]]
+  [ ! -f "$TEST_ROOT/unexpected-runtime-stop" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "clean preserves a registered process record when termination cannot be verified" {
+  local record_file stopped_json process_identity
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  sleep 30 &
+  CLEAN_TEST_PID="$!"
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/$CLEAN_TEST_PID.json"
+  process_identity="$(_process_identity_token "$CLEAN_TEST_PID")"
+  jq -n --arg pid "$CLEAN_TEST_PID" --arg process_identity "$process_identity" '{
+    pid:($pid | tonumber),
+    run_id:"001",
+    agent_id:"001-1",
+    phase:"implement",
+    process_status:"running",
+    process_identity:$process_identity
+  }' > "$record_file"
+  _signal_pid_tree() { return 0; }
+  _wait_for_background_command() { return 1; }
+
+  stopped_json="$(_clean_stop_registered_process_file_json "$record_file")"
+
+  process_was_live='false'
+  kill -0 "$CLEAN_TEST_PID" && process_was_live='true'
+  kill "$CLEAN_TEST_PID" 2>/dev/null || true
+  wait "$CLEAN_TEST_PID" 2>/dev/null || true
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.action')" = "stop_failed" ]
+  [ -f "$record_file" ]
+  [ "$process_was_live" = "true" ]
+}
+
+@test "clean refuses to signal a live PID whose registry identity does not match" {
+  local record_file stopped_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  sleep 30 &
+  CLEAN_TEST_PID="$!"
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/$CLEAN_TEST_PID.json"
+  jq -n --arg pid "$CLEAN_TEST_PID" '{
+    pid:($pid | tonumber),
+    run_id:"001",
+    agent_id:"001-1",
+    phase:"implement",
+    process_status:"running",
+    process_identity:"proc:not-this-process"
+  }' > "$record_file"
+  _signal_pid_tree() {
+    printf 'signalled\n' > "$TEST_ROOT/unexpected-signal"
+  }
+
+  stopped_json="$(_clean_stop_registered_process_file_json "$record_file")"
+
+  process_was_live='false'
+  kill -0 "$CLEAN_TEST_PID" && process_was_live='true'
+  kill "$CLEAN_TEST_PID" 2>/dev/null || true
+  wait "$CLEAN_TEST_PID" 2>/dev/null || true
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.action')" = "reused_record_removed" ]
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.identity_error')" = "process_identity_mismatch" ]
+  [ ! -f "$TEST_ROOT/unexpected-signal" ]
+  [ ! -f "$record_file" ]
+  [ "$process_was_live" = "true" ]
+}
+
+@test "clean fails closed when a live registered process identity cannot be read" {
+  local record_file stopped_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  sleep 30 &
+  CLEAN_TEST_PID="$!"
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/$CLEAN_TEST_PID.json"
+  jq -n --arg pid "$CLEAN_TEST_PID" '{
+    pid:($pid | tonumber),run_id:"001",agent_id:"001-1",phase:"implement",
+    process_status:"running",process_identity:"proc:expected"
+  }' > "$record_file"
+  _process_identity_status() { printf 'unverified\n'; }
+  _signal_pid_tree() { printf 'signalled\n' > "$TEST_ROOT/unexpected-signal"; }
+
+  stopped_json="$(_clean_stop_registered_process_file_json "$record_file")"
+
+  kill "$CLEAN_TEST_PID" 2>/dev/null || true
+  wait "$CLEAN_TEST_PID" 2>/dev/null || true
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.action')" = "stop_failed" ]
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.identity_error')" = "unverified" ]
+  [ ! -f "$TEST_ROOT/unexpected-signal" ]
+  [ -f "$record_file" ]
+}
+
+@test "clean revalidates registered process identity before KILL escalation" {
+  local record_file stopped_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  sleep 30 &
+  CLEAN_TEST_PID="$!"
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes"
+  record_file="$ORCHESTRATOR_ROOT/runtime/processes/$CLEAN_TEST_PID.json"
+  jq -n --arg pid "$CLEAN_TEST_PID" '{
+    pid:($pid | tonumber),run_id:"001",agent_id:"001-1",phase:"implement",
+    process_status:"running",process_identity:"proc:expected"
+  }' > "$record_file"
+  _process_identity_status() {
+    if [[ ! -f "$TEST_ROOT/identity-checked" ]]; then
+      : > "$TEST_ROOT/identity-checked"
+      printf 'matched\n'
+    else
+      printf 'mismatched\n'
+    fi
+  }
+  _signal_pid_tree() { printf '%s\n' "$2" >> "$TEST_ROOT/signals"; }
+  _wait_for_background_command() { return 1; }
+
+  stopped_json="$(_clean_stop_registered_process_file_json "$record_file")"
+
+  kill "$CLEAN_TEST_PID" 2>/dev/null || true
+  wait "$CLEAN_TEST_PID" 2>/dev/null || true
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.action')" = "terminated" ]
+  [ "$(printf '%s\n' "$stopped_json" | jq -r '.identity_error')" = "post_term_pid_reuse" ]
+  [ "$(cat "$TEST_ROOT/signals")" = "TERM" ]
 }
 
 @test "shared clean prep can preserve an explicit retry ticket scope" {
@@ -316,9 +491,235 @@ JSON
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
   jq -n '{status:"partial_failure",run_id:"001",failed:["1","2"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
 
-  prep_json="$(_clean_prepare_retry_runs_json '["001"]' '["1"]' leave false false retry)"
+  prep_json="$(_clean_prepare_retry_runs_json '["001"]' '["1"]' leave false retry)"
 
   [ "$(printf '%s\n' "$prep_json" | jq -r '.tickets | map(.id) | join(",")')" = "1" ]
   [ "$(adapter_ticket_field 1 status)" = "Ready" ]
   [ "$(adapter_ticket_field 2 status)" = "In Progress" ]
+}
+
+@test "retry ticket preparation rolls back every selected ticket and local hold" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first rollback","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"second rollback","description":"two","status":"Backlog","priority":"P1","size":"M"}
+]}
+JSON
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
+  jq -n '{status:"partial_failure",run_id:"001",failed:["1","2"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  printf '{"1":2,"2":3}\n' > "$ORCHESTRATOR_ROOT/failure-counts.json"
+  cat > "$ORCHESTRATOR_ROOT/approval-pending.json" <<'JSON'
+{"tickets":[
+  {"id":"1","run_id":"001","reason":"approval one"},
+  {"id":"2","run_id":"001","reason":"approval two"}
+]}
+JSON
+  failure_before="$(jq -S -c '.' "$ORCHESTRATOR_ROOT/failure-counts.json")"
+  approval_before="$(jq -S -c '.' "$ORCHESTRATOR_ROOT/approval-pending.json")"
+  export ORCHESTRATOR_TEST_ADAPTER_FAIL_OPERATION=set_ticket_status
+  export ORCHESTRATOR_TEST_ADAPTER_FAIL_OCCURRENCES=2
+
+  run _clean_prepare_retry_runs_json '["001"]' '["1","2"]' selected false retry
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"All ticket state was rolled back"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 1 size)" = "S" ]
+  [ "$(adapter_ticket_field 2 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 2 size)" = "M" ]
+  [ "$(jq -S -c '.' "$ORCHESTRATOR_ROOT/failure-counts.json")" = "$failure_before" ]
+  [ "$(jq -S -c '.' "$ORCHESTRATOR_ROOT/approval-pending.json")" = "$approval_before" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" ]
+  [ "$(jq -s '[.[] | select(.operation == "post_ticket_comment")] | length' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")" -eq 0 ]
+}
+
+@test "clean recovers an interrupted ticket preparation before new work" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"interrupted prep","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  printf '{"1":2}\n' > "$ORCHESTRATOR_ROOT/failure-counts.json"
+  printf '{"tickets":[{"id":"1","run_id":"001","reason":"approval"}]}\n' > "$ORCHESTRATOR_ROOT/approval-pending.json"
+  transaction_json="$(_clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry)"
+  [ "$(printf '%s\n' "$transaction_json" | jq -r '.status')" = "preparing" ]
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" '.in_flight_ticket_id=$id' 1
+  _adapter_operation_set_ticket_status 1 Ready
+  _adapter_operation_set_ticket_size 1 M
+  _adapter_operation_clear_ticket_failures 1
+  _approval_pending_remove 1
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"M"}}]
+     | .in_flight_ticket_id=null'
+  _runtime_cleanup_unregistered_processes_json() { printf '[]\n'; }
+
+  _clean_recover_incomplete_ticket_prep
+
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(adapter_ticket_field 1 size)" = "S" ]
+  [ "$(_adapter_operation_get_ticket_failures 1)" -eq 2 ]
+  [ "$(_approval_pending_has_id 1)" = "true" ]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" ]
+}
+
+@test "ticket preparation rollback preserves unrelated concurrent ledger updates" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"selected rollback","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"unrelated update","description":"two","status":"Ready","priority":"P2","size":"M"}
+]}
+JSON
+  printf '{"1":2}\n' > "$ORCHESTRATOR_ROOT/failure-counts.json"
+  printf '{"tickets":[{"id":"1","run_id":"001","reason":"selected"}]}\n' > "$ORCHESTRATOR_ROOT/approval-pending.json"
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry >/dev/null
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" '.in_flight_ticket_id=$id' 1
+  _adapter_operation_set_ticket_status 1 Ready
+  _adapter_operation_clear_ticket_failures 1
+  _approval_pending_remove 1
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"S"}}]
+     | .in_flight_ticket_id=null'
+  _adapter_operation_set_ticket_failures 2 7
+  jq '.tickets += [{"id":"2","run_id":"other","reason":"concurrent"}]' \
+    "$ORCHESTRATOR_ROOT/approval-pending.json" > "$ORCHESTRATOR_ROOT/approval-pending.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/approval-pending.json.tmp" "$ORCHESTRATOR_ROOT/approval-pending.json"
+
+  rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json")"
+
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.status')" = "rolled_back" ]
+  [ "$(_adapter_operation_get_ticket_failures 1)" -eq 2 ]
+  [ "$(_adapter_operation_get_ticket_failures 2)" -eq 7 ]
+  [ "$(_approval_pending_has_id 1)" = "true" ]
+  [ "$(_approval_pending_has_id 2)" = "true" ]
+}
+
+@test "ticket preparation rollback preserves concurrent changes to an applied ticket" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"selected drift","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry >/dev/null
+  _adapter_operation_set_ticket_status 1 Ready
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"S"}}]
+     | .in_flight_ticket_id=null'
+  _adapter_operation_set_ticket_status 1 "In Progress"
+
+  rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json")"
+
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.status')" = "partial_failure" ]
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.unresolved_ticket_ids | join(",")')" = "1" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+}
+
+@test "ticket preparation rollback rechecks an applied ticket immediately before compensation" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"late selected drift","description":"one","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["1"]' retry >/dev/null
+  _adapter_operation_set_ticket_status 1 Ready
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["1"]
+     | .applied_tickets = [{id:"1",after:{status:"Ready",size:"S"}}]
+     | .in_flight_ticket_id=null'
+  : > "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
+  _adapter_operation_get_ticket() {
+    local ticket_id="$1" tmp_file
+    tmp_file="${ORCHESTRATOR_TEST_ADAPTER_STORE_FILE}.tmp"
+    jq -c --arg id "$ticket_id" '
+      .tickets |= map(if (.id | tostring) == $id then .status = "In Progress" else . end)
+    ' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE" > "$tmp_file"
+    mv "$tmp_file" "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
+    jq -c --arg id "$ticket_id" '.tickets[] | select((.id | tostring) == $id)' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
+  }
+
+  rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json")"
+
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.status')" = "partial_failure" ]
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.unresolved_ticket_ids | join(",")')" = "1" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ "$(jq -s '[.[] | select(.operation == "set_ticket_status")] | length' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")" -eq 0 ]
+}
+
+@test "ticket preparation rollback reverses actual application order without lexical sorting" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":2,"title":"first applied","description":"two","status":"Backlog","priority":"P1","size":"S"},
+  {"id":10,"title":"second applied","description":"ten","status":"Backlog","priority":"P1","size":"S"}
+]}
+JSON
+  _clean_begin_ticket_prep_transaction_json '["001"]' '["2","10"]' retry >/dev/null
+  _adapter_operation_set_ticket_status 2 Ready
+  _adapter_operation_set_ticket_status 10 Ready
+  _clean_update_ticket_prep_transaction "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json" \
+    '.applied_ticket_ids = ["2","10"]
+     | .applied_tickets = [
+         {id:"2",after:{status:"Ready",size:"S"}},
+         {id:"10",after:{status:"Ready",size:"S"}}
+       ]
+     | .in_flight_ticket_id=null'
+  : > "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
+
+  rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$ORCHESTRATOR_ROOT/runtime/ticket-prep.json")"
+
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.status')" = "rolled_back" ]
+  restored_order="$(jq -sr '[.[] | select(.operation == "set_ticket_status") | .payload.ticket_id] | join(",")' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")"
+  [ "$restored_order" = "10,2" ]
+}
+
+@test "clean reports source cleanup failure after publishing fallback archive" {
+  local source_path dest_path archive_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  source_path="$ORCHESTRATOR_ROOT/runs/999"
+  dest_path="$ORCHESTRATOR_ROOT/failed-runs/999/run"
+  mkdir -p "$source_path"
+  printf 'summary\n' > "$source_path/summary.json"
+  setup_mock_command_path
+  export CLEAN_TEST_REAL_MV
+  CLEAN_TEST_REAL_MV="$(command -v mv)"
+  export CLEAN_TEST_SOURCE="$source_path"
+  write_mock_command mv <<'SCRIPT'
+#!/usr/bin/env bash
+case "${1:-}" in
+  "$CLEAN_TEST_SOURCE")
+    printf 'mv: cannot move %s: Permission denied\n' "$1" >&2
+    exit 1
+    ;;
+esac
+exec "$CLEAN_TEST_REAL_MV" "$@"
+SCRIPT
+  write_mock_command pwsh <<'SCRIPT'
+#!/usr/bin/env bash
+printf '0\n'
+SCRIPT
+  _clean_remove_archive_source() {
+    printf 'rm: cannot remove %s: Permission denied\n' "$1" > "$2"
+    return 1
+  }
+
+  archive_json="$(_clean_archive_path_json "$source_path" "$dest_path" "run")"
+
+  [ "$(printf '%s\n' "$archive_json" | jq -r '.ok')" = "false" ]
+  [ "$(printf '%s\n' "$archive_json" | jq -r '.action')" = "source_remove_failed" ]
+  [ -d "$source_path" ]
+  [ -f "$dest_path/summary.json" ]
+  [ -z "$(find "$ORCHESTRATOR_ROOT/failed-runs/999" -maxdepth 1 -name 'run.copying.*' -print -quit 2>/dev/null)" ]
 }

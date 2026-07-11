@@ -97,9 +97,9 @@ _cancel_wait_until_not_live() {
 }
 
 _cancel_stop_pid() {
-  local pid="$1"
+  local pid="$1" expected_identity="${2:-}"
   local action='stale_record_removed'
-  local deadline_epoch=0
+  local deadline_epoch=0 identity_status='not_live'
 
   if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
     printf '%s' "$action"
@@ -111,14 +111,50 @@ _cancel_stop_pid() {
     return 0
   fi
 
-  if _pid_is_live "$pid"; then
+  identity_status="$(_process_identity_status "$pid" "$expected_identity")"
+  case "$identity_status" in
+    not_live)
+      printf '%s' "$action"
+      return 0
+      ;;
+    mismatched)
+      printf 'stale_pid_reuse'
+      return 0
+      ;;
+    missing_identity|unverified)
+      printf 'stop_failed'
+      return 0
+      ;;
+  esac
+
+  if [[ "$identity_status" == 'matched' ]]; then
+    if ! _process_identity_matches "$pid" "$expected_identity"; then
+      if _pid_is_live "$pid"; then
+        printf 'stale_pid_reuse'
+      else
+        printf '%s' "$action"
+      fi
+      return 0
+    fi
     CANCEL_HANDLED_PIDS[$pid]=1
     action='terminated'
     _signal_pid_tree "$pid" TERM
     deadline_epoch=$(( $(date +%s) + $(_cancel_grace_seconds) ))
     if ! _cancel_wait_until_not_live "$pid" "$deadline_epoch"; then
-      _signal_pid_tree "$pid" KILL
-      action='killed'
+      identity_status="$(_process_identity_status "$pid" "$expected_identity")"
+      if [[ "$identity_status" == 'matched' ]]; then
+        _signal_pid_tree "$pid" KILL
+        deadline_epoch=$(( $(date +%s) + 2 ))
+        if _cancel_wait_until_not_live "$pid" "$deadline_epoch"; then
+          action='killed'
+        else
+          action='stop_failed'
+        fi
+      elif [[ "$identity_status" == 'not_live' || "$identity_status" == 'mismatched' ]]; then
+        action='terminated'
+      else
+        action='stop_failed'
+      fi
     fi
   fi
 
@@ -127,7 +163,7 @@ _cancel_stop_pid() {
 
 # ── Runtime registry and lock cleanup ─────────────────────────────────────────
 _cancel_registry_records() {
-  local registry_root="" record_file="" pid="" command_name="" stage="" run_id="" log_path="" action=""
+  local registry_root="" record_file="" pid="" process_identity="" command_name="" stage="" run_id="" log_path="" action=""
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || return 0
@@ -135,30 +171,32 @@ _cancel_registry_records() {
   for record_file in "$registry_root"/*.json; do
     [[ -f "$record_file" ]] || continue
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
+    process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
     command_name="$(jq -r '.command // empty' "$record_file" 2>/dev/null || true)"
     stage="$(jq -r '.phase // empty' "$record_file" 2>/dev/null || true)"
     run_id="$(jq -r '.run_id // empty' "$record_file" 2>/dev/null || true)"
     log_path="$(jq -r '.output_file // empty' "$record_file" 2>/dev/null || true)"
-    action="$(_cancel_stop_pid "$pid")"
-    rm -f "$record_file" 2>/dev/null || true
+    action="$(_cancel_stop_pid "$pid" "$process_identity")"
+    [[ "$action" == 'stop_failed' ]] || rm -f "$record_file" 2>/dev/null || true
     _cancel_add_item 'registry' "$pid" "$action" "$command_name" "$stage" "$run_id" "$log_path" "$record_file"
   done
   rmdir "$registry_root" 2>/dev/null || true
 }
 
 _cancel_command_lock() {
-  local lock_root="" lock_file="" pid="" command_name="" action=""
+  local lock_root="" lock_file="" pid="" process_identity="" command_name="" action=""
 
   lock_root="$(_command_lock_root)"
   lock_file="$lock_root/info.json"
   [[ -f "$lock_file" ]] || return 0
 
   pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
+  process_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
   command_name="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
-  action="$(_cancel_stop_pid "$pid")"
+  action="$(_cancel_stop_pid "$pid" "$process_identity")"
 
   case "$action" in
-    terminated|killed|stale_record_removed|not_live)
+    terminated|killed|stale_record_removed|stale_pid_reuse|not_live)
       rm -f "$lock_file" 2>/dev/null || true
       rmdir "$lock_root" 2>/dev/null || true
       ;;
@@ -185,7 +223,7 @@ _cancel_unregistered_runtime_processes
 
 # ── Result summary ────────────────────────────────────────────────────────────
 cancelled_count="$(jq '[.[] | select(.action == "terminated" or .action == "killed")] | length' <<< "$CANCEL_ITEMS_JSON")"
-stale_count="$(jq '[.[] | select(.action == "stale_record_removed" or .action == "not_live")] | length' <<< "$CANCEL_ITEMS_JSON")"
+stale_count="$(jq '[.[] | select(.action == "stale_record_removed" or .action == "stale_pid_reuse" or .action == "not_live")] | length' <<< "$CANCEL_ITEMS_JSON")"
 failed_count="$(jq '[.[] | select(.action == "stop_failed")] | length' <<< "$CANCEL_ITEMS_JSON")"
 status='idle'
 if [[ "$failed_count" -gt 0 && $((cancelled_count + stale_count)) -gt 0 ]]; then
@@ -249,6 +287,8 @@ else
             else
               "  - Removed stale process record: recorded PID \(.pid // "unknown") was not running."
             end
+          elif .action == "stale_pid_reuse" then
+            "  - Removed stale record without signalling reused PID \(.pid // "unknown")."
           elif .action == "not_live" then
             "  - Removed duplicate stale record: PID \(.pid // "unknown") had already been handled."
           elif .action == "terminated" then

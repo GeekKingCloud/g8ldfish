@@ -229,9 +229,72 @@ _adapter_operation_run_agent_operation() {
 
 # Adapter-owned operation runners keep deterministic CLI adapters out of core while
 # avoiding a coding-agent round trip for tiny, schema-bound ticket-manager calls.
+_adapter_operation_run_registered_runner_command() {
+  local command_str="$1" log_file="$2" timeout_seconds="$3"
+  local command_pid command_mode command_record_file deadline rc process_identity identity_status
+
+  _launch_background_command "$command_str" "$log_file"
+  command_pid="${ORCHESTRATOR_LAUNCHED_PID:-}"
+  command_mode="${ORCHESTRATOR_LAUNCHED_MODE:-single}"
+  command_record_file="${ORCHESTRATOR_LAUNCHED_PROCESS_FILE:-}"
+
+  if ! _timeout_is_positive_integer "$timeout_seconds"; then
+    if wait "$command_pid"; then
+      rc=0
+    else
+      rc=$?
+    fi
+    _finish_launched_process_record "$command_record_file" "$rc"
+    return "$rc"
+  fi
+
+  deadline=$(( $(date +%s) + timeout_seconds ))
+  if _wait_for_background_command "$command_pid" "$deadline"; then
+    if wait "$command_pid"; then
+      rc=0
+    else
+      rc=$?
+    fi
+    _finish_launched_process_record "$command_record_file" "$rc"
+    return "$rc"
+  fi
+
+  process_identity="$(jq -r '.process_identity // empty' "$command_record_file" 2>/dev/null || true)"
+  identity_status="$(_process_identity_status "$command_pid" "$process_identity")"
+  case "$identity_status" in
+    matched)
+      _signal_background_command "$command_pid" "$command_mode" TERM
+      ;;
+    not_live|mismatched)
+      _unregister_launched_process "$command_record_file"
+      wait "$command_pid" 2>/dev/null || true
+      return 124
+      ;;
+    *)
+      return 124
+      ;;
+  esac
+  if ! _wait_for_background_command "$command_pid" $(( $(date +%s) + 10 )); then
+    identity_status="$(_process_identity_status "$command_pid" "$process_identity")"
+    case "$identity_status" in
+      matched)
+        _signal_background_command "$command_pid" "$command_mode" KILL
+        ;;
+      not_live|mismatched)
+        ;;
+      *)
+        return 124
+        ;;
+    esac
+  fi
+  wait "$command_pid" 2>/dev/null || true
+  _finish_launched_process_record "$command_record_file" 124
+  return 124
+}
+
 _adapter_operation_run_adapter_runner() {
   local operation="$1" request_file="$2" output_file="$3" prompt_file="$4" log_file="$5" agent_id="$6" runner_file="$7" timeout_seconds="$8"
-  local rc
+  local command_str rc
 
   rc=0
   (
@@ -254,8 +317,16 @@ _adapter_operation_run_adapter_runner() {
     export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
     _export_git_safe_directories "$PROJECT_ROOT" "${RUN_DIR:-}" "$ORCHESTRATOR_DIR"
     cd "$PROJECT_ROOT"
-    _timeout_wrap "$timeout_seconds" "${BASH:-bash}" "$runner_file"
-  ) > "$log_file" 2>&1 || rc=$?
+    printf -v command_str \
+      'ORCHESTRATOR_PROJECT_ROOT=%q ORCHESTRATOR_RUN_ID=%q ORCHESTRATOR_RUN_DIR=%q ORCHESTRATOR_ADAPTER_OUTPUT_FILE=%q exec %q %q' \
+      "$PROJECT_ROOT" \
+      "${RUN_ID:-}" \
+      "${RUN_DIR:-}" \
+      "$output_file" \
+      "${BASH:-bash}" \
+      "$runner_file"
+    _adapter_operation_run_registered_runner_command "$command_str" "$log_file" "$timeout_seconds"
+  ) || rc=$?
 
   return "$rc"
 }

@@ -75,8 +75,6 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --maxparallel|--project)
       _error "Unknown option for run: $1" ;;
-    --reset)
-      _error 'Unknown option for run: --reset. Use --restart to restore and rerun a previous cohort.' ;;
     --tickets)
       [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
@@ -155,8 +153,14 @@ if [[ -n "$restart_requested" ]]; then
   G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS='true'
   export G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS
 fi
-_acquire_project_command_lock run
+allow_registered_process_recovery='false'
+if [[ -f "$(_clean_ticket_prep_transaction_file)" ]] || _restart_has_nonterminal_transaction; then
+  allow_registered_process_recovery='true'
+fi
+_acquire_project_command_lock run "$allow_registered_process_recovery"
 _restart_recover_incomplete_transactions
+_clean_recover_incomplete_ticket_prep
+_assert_no_live_registered_project_processes
 
 if [[ -z "$restart_requested" ]]; then
   RUN_BASE_REF="$(_base_ref)"

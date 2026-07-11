@@ -67,7 +67,7 @@ stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
-_acquire_project_command_lock clean
+_acquire_project_command_lock clean true
 _load_config
 _require_git_repo
 
@@ -85,6 +85,7 @@ if [[ "$dangerous_mode" == 'true' ]]; then
 fi
 
 _restart_recover_incomplete_transactions destructive_clean
+_clean_recover_incomplete_ticket_prep
 
 # ── Clean runtime and ticket state ────────────────────────────────────────────
 run_ids_json="$(_clean_all_run_ids_json)"

@@ -60,6 +60,44 @@ write_restart_source() {
     > "$run_dir/summary.json"
 }
 
+@test "restart planning streams large ticket payloads instead of passing them through argv" {
+  ORCHESTRATOR_DIR="$ORCHESTRATOR_REPO"
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  current_tickets_json="$(jq -nc '
+    [range(1; 24) as $id
+      | {
+          id:($id | tostring),
+          title:("large ticket " + ($id | tostring)),
+          description:("x" * 12000),
+          status:"Done",
+          priority:"P1",
+          size:"S",
+          disciplines:["Core"]
+        }]
+  ')"
+  cohort_json="$(printf '%s\n' "$current_tickets_json" | jq -c --arg base "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" '
+    [.[] | {id, title, status:"Ready", failure_count:0, approval_entry:null}] as $tickets
+    | {
+        schema_version:"1",
+        run_id:"001",
+        captured_at:"2026-07-10T00:00:00Z",
+        base:{ref:"main",commit:$base},
+        ticket_ids:[$tickets[].id],
+        tickets:$tickets
+      }
+  ')"
+  selected_ids_json="$(printf '%s\n' "$cohort_json" | jq -c '.ticket_ids')"
+  [ "${#current_tickets_json}" -gt 250000 ]
+
+  plan_json="$(_restart_plan_json 001 002 "$cohort_json" "$current_tickets_json" "$selected_ids_json")"
+  projected_json="$(_restart_projected_tickets_json "$current_tickets_json" "$plan_json")"
+
+  [ "$(printf '%s\n' "$plan_json" | jq '.tickets | length')" -eq 23 ]
+  [ "$(printf '%s\n' "$projected_json" | jq '[.[] | select(.status == "Ready")] | length')" -eq 23 ]
+  _restart_adapter_state_matches_plan "$projected_json" "$plan_json"
+}
+
 @test "run restart discards source implementation and reruns the complete cohort from its recorded base" {
   local original_base
   write_backlog <<'JSON'
@@ -167,6 +205,8 @@ JSON
   jq -n '{
     schema_version:"1",
     status:"restoring",
+    source_run_id:"000",
+    target_run_id:"001",
     restored_ticket_ids:["1","2"],
     selected_ticket_ids:["1","2"],
     failure_counts_before:{},
@@ -192,6 +232,294 @@ JSON
   [ "$(jq -r '.unresolved_ticket_ids | length' "$plan_file")" -eq 0 ]
 }
 
+@test "restart recovery quiesces source and target runs before rollback" {
+  local plan_file
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"quiesce before rollback","description":"one","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",
+    status:"restoring",
+    source_run_id:"001",
+    target_run_id:"002",
+    failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[{id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}],
+    applied_ticket_ids:["1"],
+    in_flight_ticket_id:null,
+    process_record_quarantine:[]
+  }' > "$plan_file"
+  _clean_quiesce_run_processes_json() {
+    [ "$1" = '["001","002"]' ] || return 1
+    printf 'quiesced\n' > "$PROJECT_ROOT/restart-quiesced"
+    printf '[]\n'
+  }
+  _adapter_operation_get_ticket() {
+    [ -f "$PROJECT_ROOT/restart-quiesced" ] || return 1
+    jq -c --arg id "$1" '.tickets[] | select((.id | tostring) == $id)' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
+  }
+
+  _restart_recover_incomplete_plan_file "$plan_file"
+
+  [ -f "$PROJECT_ROOT/restart-quiesced" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq -r '.status' "$plan_file")" = "rolled_back" ]
+  [ "$(jq -r '.recovery_process_cleanup | length' "$plan_file")" -eq 0 ]
+}
+
+@test "restart rollback preserves an already-visible external status conflict" {
+  local plan_json rollback_json
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"restart status conflict","description":"one","status":"In Progress","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_json='{"tickets":[{"id":"1","before_status":"Done","target_status":"Ready"}]}'
+  : > "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
+
+  rollback_json="$(_restart_rollback_statuses_json "$plan_json" '["1"]')"
+
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.rolled_back_ticket_ids | length')" -eq 0 ]
+  [ "$(printf '%s\n' "$rollback_json" | jq -r '.unresolved_ticket_ids | join(",")')" = "1" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ "$(jq -s '[.[] | select(.operation == "set_ticket_status")] | length' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")" -eq 0 ]
+}
+
+@test "restart stops before adapter mutation when the in-flight journal write fails" {
+  local plan_file
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"journal before mutation","description":"one","status":"Done","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",status:"planned",source_run_id:"001",target_run_id:"002",
+    restored_ticket_ids:["1"],selected_ticket_ids:["1"],failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[{id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}],
+    applied_ticket_ids:[],in_flight_ticket_id:null,process_record_quarantine:[]
+  }' > "$plan_file"
+  export RESTART_TEST_PLAN_FILE="$plan_file"
+  : > "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    RUN_ID=002
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/002"
+    restart_write_count=0
+    _restart_write_plan() {
+      restart_write_count=$((restart_write_count + 1))
+      [[ "$restart_write_count" -ne 2 ]] || return 1
+      printf "%s\n" "$2" | jq "." > "$1.tmp"
+      mv "$1.tmp" "$1"
+    }
+    _restart_apply_plan "$RESTART_TEST_PLAN_FILE"
+  '
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Could not durably record in-flight restart mutation"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq -s '[.[] | select(.operation == "set_ticket_status")] | length' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")" -eq 0 ]
+}
+
+@test "restart stops with durable in-flight evidence when the applied journal write fails" {
+  local plan_file
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"applied journal failure","description":"one","status":"Done","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"must not start","description":"two","status":"Done","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",status:"planned",source_run_id:"001",target_run_id:"002",
+    restored_ticket_ids:["1","2"],selected_ticket_ids:["1","2"],failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[
+      {id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null},
+      {id:"2",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}
+    ],
+    applied_ticket_ids:[],in_flight_ticket_id:null,process_record_quarantine:[]
+  }' > "$plan_file"
+  export RESTART_TEST_PLAN_FILE="$plan_file"
+  : > "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    RUN_ID=002
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/002"
+    restart_write_count=0
+    _restart_write_plan() {
+      restart_write_count=$((restart_write_count + 1))
+      [[ "$restart_write_count" -ne 3 ]] || return 1
+      printf "%s\n" "$2" | jq "." > "$1.tmp"
+      mv "$1.tmp" "$1"
+    }
+    _restart_apply_plan "$RESTART_TEST_PLAN_FILE"
+  '
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Could not durably record applied restart mutation"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 2 status)" = "Done" ]
+  [ "$(jq -r '.status' "$plan_file")" = "restoring" ]
+  [ "$(jq -r '.in_flight_ticket_id' "$plan_file")" = "1" ]
+  [ "$(jq -s '[.[] | select(.operation == "set_ticket_status")] | length' "$ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG")" -eq 1 ]
+}
+
+@test "restart recovery fails when its final journal write cannot be persisted" {
+  local plan_file
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"recovery journal failure","description":"one","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",status:"restoring",source_run_id:"001",target_run_id:"002",
+    restored_ticket_ids:["1"],selected_ticket_ids:["1"],failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[{id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}],
+    applied_ticket_ids:["1"],in_flight_ticket_id:null,process_record_quarantine:[]
+  }' > "$plan_file"
+  export RESTART_TEST_PLAN_FILE="$plan_file"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    _clean_quiesce_run_processes_json() { printf "[]\n"; }
+    restart_write_count=0
+    _restart_write_plan() {
+      restart_write_count=$((restart_write_count + 1))
+      [[ "$restart_write_count" -ne 2 ]] || return 1
+      printf "%s\n" "$2" | jq "." > "$1.tmp"
+      mv "$1.tmp" "$1"
+    }
+    _restart_recover_incomplete_plan_file "$RESTART_TEST_PLAN_FILE"
+  '
+
+  [ "$status" -eq 1 ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq -r '.status' "$plan_file")" = "restoring" ]
+  [ "$(jq -r '.recovery_process_cleanup | length' "$plan_file")" -eq 0 ]
+}
+
+@test "restart refuses compensation when a failed adapter runner cannot be quiesced" {
+  local plan_file
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"adapter cannot quiesce","description":"one","status":"Done","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",status:"planned",source_run_id:"001",target_run_id:"002",
+    restored_ticket_ids:["1"],selected_ticket_ids:["1"],failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[{id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}],
+    applied_ticket_ids:[],in_flight_ticket_id:null,process_record_quarantine:[]
+  }' > "$plan_file"
+  export RESTART_TEST_PLAN_FILE="$plan_file"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    RUN_ID=002
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/002"
+    _adapter_operation_set_ticket_status() { return 1; }
+    _restart_quiesce_plan_processes_json() {
+      printf "[{\"kind\":\"registry\",\"pid\":123,\"action\":\"stop_failed\"}]\n"
+      return 1
+    }
+    _restart_apply_plan "$RESTART_TEST_PLAN_FILE"
+  '
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not stop the adapter process"* ]]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq -r '.status' "$plan_file")" = "partial_failure" ]
+  [ "$(jq -r '.unresolved_ticket_ids | join(",")' "$plan_file")" = "1" ]
+  [ "$(jq -r '.failure_process_cleanup[0].action' "$plan_file")" = "stop_failed" ]
+}
+
+@test "restart persists cleanup evidence when compensating rollback cannot quiesce its runner" {
+  local plan_file
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"rollback runner stuck","description":"one","status":"Done","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"primary mutation fails","description":"two","status":"Done","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  plan_file="$ORCHESTRATOR_ROOT/runs/002/restart.json"
+  mkdir -p "$(dirname "$plan_file")"
+  jq -n '{
+    schema_version:"1",status:"planned",source_run_id:"001",target_run_id:"002",
+    restored_ticket_ids:["1","2"],selected_ticket_ids:["1","2"],failure_counts_before:{},
+    approval_pending_before:{tickets:[]},
+    tickets:[
+      {id:"1",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null},
+      {id:"2",before_status:"Done",target_status:"Ready",target_failure_count:0,target_approval_entry:null}
+    ],
+    applied_ticket_ids:[],in_flight_ticket_id:null,process_record_quarantine:[]
+  }' > "$plan_file"
+  export RESTART_TEST_PLAN_FILE="$plan_file"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    RUN_ID=002
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/002"
+    printf "0\n" > "$PROJECT_ROOT/restart-mutation-count"
+    printf "0\n" > "$PROJECT_ROOT/restart-cleanup-count"
+    _adapter_operation_set_ticket_status() {
+      mutation_count=$(( $(cat "$PROJECT_ROOT/restart-mutation-count") + 1 ))
+      printf "%s\n" "$mutation_count" > "$PROJECT_ROOT/restart-mutation-count"
+      if [[ "$mutation_count" -eq 1 ]]; then
+        tmp_file="${ORCHESTRATOR_TEST_ADAPTER_STORE_FILE}.tmp"
+        jq -c --arg id "$1" --arg status "$2" \
+          ".tickets |= map(if (.id | tostring) == \$id then .status = \$status else . end)" \
+          "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE" > "$tmp_file"
+        mv "$tmp_file" "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
+        return 0
+      fi
+      return 1
+    }
+    _restart_quiesce_plan_processes_json() {
+      cleanup_count=$(( $(cat "$PROJECT_ROOT/restart-cleanup-count") + 1 ))
+      printf "%s\n" "$cleanup_count" > "$PROJECT_ROOT/restart-cleanup-count"
+      if [[ "$cleanup_count" -eq 1 ]]; then
+        printf "[]\n"
+        return 0
+      fi
+      printf "[{\"kind\":\"registry\",\"pid\":456,\"action\":\"stop_failed\"}]\n"
+      return 1
+    }
+    _restart_apply_plan "$RESTART_TEST_PLAN_FILE"
+  '
+
+  [ "$status" -eq 1 ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 2 status)" = "Done" ]
+  [ "$(jq -r '.status' "$plan_file")" = "partial_failure" ]
+  [ "$(jq -r '.unresolved_ticket_ids | join(",")' "$plan_file")" = "1" ]
+  [ "$(jq -r '.rollback_process_cleanup[0].action' "$plan_file")" = "stop_failed" ]
+}
+
 @test "restart recovers restored state when durable run handoff was interrupted" {
   local plan_file source_record quarantine_record
   write_backlog <<'JSON'
@@ -206,6 +534,8 @@ JSON
   jq -n --arg source_record "$source_record" --arg quarantine_record "$quarantine_record" '{
     schema_version:"1",
     status:"restored_pending_handoff",
+    source_run_id:"000",
+    target_run_id:"001",
     restored_ticket_ids:["1"],
     selected_ticket_ids:["1"],
     failure_counts_before:{},

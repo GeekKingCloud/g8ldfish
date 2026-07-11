@@ -194,15 +194,66 @@ _process_registry_root() {
   printf '%s/runtime/processes' "$ORCHESTRATOR_ROOT"
 }
 
+_process_identity_token() {
+  local pid="$1" proc_stat="" proc_rest="" start_time="" ps_start=""
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+
+  if [[ -r "/proc/$pid/stat" ]]; then
+    IFS= read -r proc_stat < "/proc/$pid/stat" || proc_stat=""
+    if [[ "$proc_stat" == *') '* ]]; then
+      proc_rest="${proc_stat##*) }"
+      start_time="$(printf '%s\n' "$proc_rest" | awk '{print $20}')"
+      if [[ "$start_time" =~ ^[0-9]+$ ]]; then
+        printf 'proc:%s\n' "$start_time"
+        return 0
+      fi
+    fi
+  fi
+
+  ps_start="$(ps -p "$pid" -o lstart= 2>/dev/null || ps -o lstart= -p "$pid" 2>/dev/null || true)"
+  ps_start="$(printf '%s\n' "$ps_start" | awk '{$1=$1; print}')"
+  [[ "$ps_start" =~ [0-9]{2}:[0-9]{2}:[0-9]{2} ]] || return 1
+  printf 'ps:%s\n' "$ps_start"
+}
+
+_process_identity_matches() {
+  local pid="$1" expected_token="$2" current_token=""
+  [[ -n "$expected_token" ]] || return 1
+  current_token="$(_process_identity_token "$pid" 2>/dev/null)" || return 1
+  [[ "$current_token" == "$expected_token" ]]
+}
+
+_process_identity_status() {
+  local pid="$1" expected_token="${2:-}" current_token=""
+  if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" >/dev/null 2>&1; then
+    printf 'not_live\n'
+    return 0
+  fi
+  if [[ -z "$expected_token" ]]; then
+    printf 'missing_identity\n'
+    return 0
+  fi
+  if ! current_token="$(_process_identity_token "$pid" 2>/dev/null)"; then
+    printf 'unverified\n'
+    return 0
+  fi
+  if [[ "$current_token" == "$expected_token" ]]; then
+    printf 'matched\n'
+  else
+    printf 'mismatched\n'
+  fi
+}
+
 _register_launched_process() {
   local pid="$1" mode="$2" output_file="$3" command_str="$4"
-  local registry_root record_file tmp_file
+  local registry_root record_file tmp_file process_identity
 
   [[ -n "${ORCHESTRATOR_ROOT:-}" && -n "$pid" ]] || return 0
   registry_root="$(_process_registry_root)"
   mkdir -p "$registry_root"
   record_file="$registry_root/${pid}.json"
   tmp_file="$record_file.tmp.$$"
+  process_identity="$(_process_identity_token "$pid" 2>/dev/null || true)"
 
   jq -n \
     --arg pid "$pid" \
@@ -219,6 +270,7 @@ _register_launched_process() {
     --arg worker_branch "${ORCHESTRATOR_WORKER_BRANCH:-}" \
     --arg output_file "$output_file" \
     --arg command "$command_str" \
+    --arg process_identity "$process_identity" \
     --arg started_at "$(_timestamp)" \
     '{
       pid: ($pid | tonumber),
@@ -235,6 +287,7 @@ _register_launched_process() {
       worker_branch: $worker_branch,
       output_file: $output_file,
       command: $command,
+      process_identity: (if $process_identity == "" then null else $process_identity end),
       started_at: $started_at
     }' > "$tmp_file"
   mv "$tmp_file" "$record_file"

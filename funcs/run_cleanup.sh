@@ -359,6 +359,318 @@ _clean_validate_scale_targets() {
   [[ -z "$max_ids" ]] || _error "Cannot scale timeout-failed tickets beyond XL: $max_ids"
 }
 
+_clean_ticket_prep_transaction_file() {
+  printf '%s/runtime/ticket-prep.json\n' "$ORCHESTRATOR_ROOT"
+}
+
+_clean_write_json_file() {
+  local file json tmp_file
+  file="$1"
+  json="$2"
+  tmp_file="${file}.tmp.$$"
+
+  mkdir -p "$(dirname "$file")" || return 1
+  if ! printf '%s\n' "$json" | jq '.' > "$tmp_file"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
+  if ! mv "$tmp_file" "$file"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
+}
+
+_clean_begin_ticket_prep_transaction_json() {
+  local run_ids_json="$1" ticket_ids_json="$2" label="$3"
+  local all_tickets_json tickets_before_json failure_file approval_file
+  local failure_counts_json approval_pending_json failure_counts_present='false' approval_pending_present='false'
+  local transaction_json transaction_file
+
+  if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
+    [[ -z "$all_tickets_json" ]] || printf '%s\n' "$all_tickets_json"
+    return 1
+  fi
+  tickets_before_json="$(printf '%s\n' "$all_tickets_json" | jq -c --argjson selected "$ticket_ids_json" '
+    [.[]?
+     | (.id | tostring) as $id
+     | select(($selected | index($id)) != null)
+     | {id:$id,status:(.status // ""),size:(.size // "")}]
+  ')"
+  [[ "$(printf '%s\n' "$tickets_before_json" | jq 'length')" -eq "$(printf '%s\n' "$ticket_ids_json" | jq 'length')" ]] \
+    || _error 'Retry ticket preparation could not snapshot every selected ticket.'
+
+  failure_file="$(_adapter_operation_failure_counts_file)"
+  failure_counts_json='{}'
+  if [[ -f "$failure_file" ]]; then
+    failure_counts_present='true'
+    failure_counts_json="$(cat "$failure_file")"
+  fi
+  approval_file="$(_approval_pending_file)"
+  approval_pending_json='{"tickets":[]}'
+  if [[ -f "$approval_file" ]]; then
+    approval_pending_present='true'
+    approval_pending_json="$(cat "$approval_file")"
+  fi
+
+  transaction_json="$(printf '%s\n%s\n%s\n%s\n%s\n' \
+    "$run_ids_json" "$ticket_ids_json" "$tickets_before_json" "$failure_counts_json" "$approval_pending_json" \
+    | jq -sc \
+      --arg schema_version '1' \
+      --arg label "$label" \
+      --arg created_at "$(_timestamp)" \
+      --argjson failure_counts_present "$failure_counts_present" \
+      --argjson approval_pending_present "$approval_pending_present" '
+      {
+        schema_version:$schema_version,
+        status:"preparing",
+        label:$label,
+        created_at:$created_at,
+        run_ids:.[0],
+        ticket_ids:.[1],
+        tickets_before:.[2],
+        failure_counts_before:.[3],
+        approval_pending_before:.[4],
+        failure_counts_present:$failure_counts_present,
+        approval_pending_present:$approval_pending_present,
+        applied_ticket_ids:[],
+        applied_tickets:[],
+        in_flight_ticket_id:null,
+        unresolved_ticket_ids:[]
+      }
+    ')"
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
+  _clean_write_json_file "$transaction_file" "$transaction_json" || _error "Could not write retry ticket-preparation transaction: $transaction_file"
+  printf '%s\n' "$transaction_json"
+}
+
+_clean_update_ticket_prep_transaction() {
+  local transaction_file="$1" filter="$2" ticket_id="${3:-}" value_json="${4:-null}" transaction_json
+
+  transaction_json="$(jq -c --arg id "$ticket_id" --argjson value "$value_json" "$filter" "$transaction_file")" || return 1
+  _clean_write_json_file "$transaction_file" "$transaction_json"
+}
+
+_clean_rollback_ticket_prep_transaction_json() {
+  local transaction_file="$1" transaction_json ticket_id before_status before_size
+  local failure_file approval_file local_state_ok='true' current_tickets_json unresolved_json='[]' rollback_status
+  local mutated_ticket_ids_json current_failure_counts_json current_approval_pending_json
+  local restorable_ticket_ids_json='[]' conflict_ticket_ids_json='[]' ledger_restore_ids_json='[]'
+  local current_ticket_json current_status current_size expected_status expected_size failure_matches_before approval_matches_before
+
+  [[ -f "$transaction_file" ]] || return 1
+  transaction_json="$(cat "$transaction_file")"
+  mutated_ticket_ids_json="$(printf '%s\n' "$transaction_json" | jq -c '
+    [(.applied_ticket_ids // [])[], .in_flight_ticket_id]
+    | map(select(. != null) | tostring)
+    | reduce .[] as $id ([]; if index($id) == null then . + [$id] else . end)
+  ')"
+  _adapter_operation_clear_all_tickets_cache
+  current_tickets_json="$(_adapter_operation_load_all_tickets 2>/dev/null || printf '[]\n')"
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    before_status="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '.tickets_before[] | select(.id == $id) | .status')"
+    before_size="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '.tickets_before[] | select(.id == $id) | .size')"
+    current_status="$(printf '%s\n' "$current_tickets_json" | jq -r --arg id "$ticket_id" '[.[] | select((.id | tostring) == $id)][0].status // empty')"
+    current_size="$(printf '%s\n' "$current_tickets_json" | jq -r --arg id "$ticket_id" '[.[] | select((.id | tostring) == $id)][0].size // empty')"
+    if [[ "$current_status" == "$before_status" && "$current_size" == "$before_size" ]]; then
+      continue
+    fi
+    expected_status="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '[.applied_tickets[]? | select((.id | tostring) == $id)][0].after.status // empty')"
+    expected_size="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '[.applied_tickets[]? | select((.id | tostring) == $id)][0].after.size // empty')"
+    if [[ -n "$expected_status" && "$current_status" == "$expected_status" && "$current_size" == "$expected_size" ]]; then
+      restorable_ticket_ids_json="$(printf '%s\n' "$restorable_ticket_ids_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
+    else
+      conflict_ticket_ids_json="$(printf '%s\n' "$conflict_ticket_ids_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
+    fi
+  done < <(printf '%s\n' "$mutated_ticket_ids_json" | _jq_text '.[]')
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    before_status="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '.tickets_before[] | select(.id == $id) | .status')"
+    before_size="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '.tickets_before[] | select(.id == $id) | .size')"
+    expected_status="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '[.applied_tickets[]? | select((.id | tostring) == $id)][0].after.status // empty')"
+    expected_size="$(printf '%s\n' "$transaction_json" | jq -r --arg id "$ticket_id" '[.applied_tickets[]? | select((.id | tostring) == $id)][0].after.size // empty')"
+    if ! current_ticket_json="$(_adapter_operation_get_ticket "$ticket_id" 2>/dev/null)"; then
+      conflict_ticket_ids_json="$(printf '%s\n' "$conflict_ticket_ids_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
+      continue
+    fi
+    current_status="$(printf '%s\n' "$current_ticket_json" | jq -r '.status // empty')"
+    current_size="$(printf '%s\n' "$current_ticket_json" | jq -r '.size // empty')"
+    if [[ "$current_status" != "$expected_status" || "$current_size" != "$expected_size" ]]; then
+      conflict_ticket_ids_json="$(printf '%s\n' "$conflict_ticket_ids_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
+      continue
+    fi
+    ( _adapter_operation_set_ticket_status "$ticket_id" "$before_status" ) >/dev/null 2>&1 || true
+    ( _adapter_operation_set_ticket_size "$ticket_id" "$before_size" ) >/dev/null 2>&1 || true
+  done < <(printf '%s\n' "$restorable_ticket_ids_json" | _jq_text 'reverse[]')
+
+  failure_file="$(_adapter_operation_failure_counts_file)"
+  current_failure_counts_json="$(_adapter_operation_failure_counts)"
+  approval_file="$(_approval_pending_file)"
+  current_approval_pending_json='{"tickets":[]}'
+  [[ ! -f "$approval_file" ]] || current_approval_pending_json="$(cat "$approval_file")"
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    failure_matches_before="$(printf '%s\n%s\n' "$transaction_json" "$current_failure_counts_json" | jq -sr --arg id "$ticket_id" '
+      .[0] as $transaction | .[1] as $current
+      | (($current | has($id)) == ($transaction.failure_counts_before | has($id)))
+        and (($current[$id] // null) == ($transaction.failure_counts_before[$id] // null))
+    ')"
+    approval_matches_before="$(printf '%s\n%s\n' "$transaction_json" "$current_approval_pending_json" | jq -sr --arg id "$ticket_id" '
+      .[0] as $transaction | .[1] as $current
+      | [($current.tickets // [])[] | select((.id | tostring) == $id)]
+        == [($transaction.approval_pending_before.tickets // [])[] | select((.id | tostring) == $id)]
+    ')"
+    if [[ "$failure_matches_before" == 'true' && "$approval_matches_before" == 'true' ]]; then
+      continue
+    fi
+    if printf '%s\n%s\n' "$current_failure_counts_json" "$current_approval_pending_json" | jq -se --arg id "$ticket_id" '
+      (.[0] | has($id) | not)
+      and ([.[1].tickets[]? | select((.id | tostring) == $id)] | length == 0)
+    ' >/dev/null 2>&1; then
+      ledger_restore_ids_json="$(printf '%s\n' "$ledger_restore_ids_json" | jq -c --arg id "$ticket_id" '. + [$id]')"
+    else
+      conflict_ticket_ids_json="$(printf '%s\n' "$conflict_ticket_ids_json" | jq -c --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')"
+    fi
+  done < <(printf '%s\n' "$mutated_ticket_ids_json" | _jq_text '.[]')
+  [[ "$(printf '%s\n' "$conflict_ticket_ids_json" | jq 'length')" -eq 0 ]] || local_state_ok='false'
+
+  current_failure_counts_json="$(printf '%s\n%s\n%s\n' "$current_failure_counts_json" "$transaction_json" "$ledger_restore_ids_json" | jq -sc '
+    .[0] as $current
+    | .[1].failure_counts_before as $before
+    | .[2] as $ids
+    | reduce $ids[] as $id ($current;
+        if ($before | has($id)) then .[$id] = $before[$id] else del(.[$id]) end)
+  ')"
+  if [[ "$(printf '%s\n' "$transaction_json" | _jq_text '.failure_counts_present')" == 'true' || "$(printf '%s\n' "$current_failure_counts_json" | jq 'length')" -gt 0 ]]; then
+    _clean_write_json_file "$failure_file" "$current_failure_counts_json" || local_state_ok='false'
+  else
+    rm -f "$failure_file" || local_state_ok='false'
+  fi
+  current_approval_pending_json="$(printf '%s\n%s\n%s\n' "$current_approval_pending_json" "$transaction_json" "$ledger_restore_ids_json" | jq -sc '
+    .[0] as $current
+    | .[1].approval_pending_before as $before
+    | .[2] as $ids
+    | {
+        tickets:
+          ([($current.tickets // [])[] | select((.id | tostring) as $id | ($ids | index($id)) == null)]
+           + [($before.tickets // [])[] | select((.id | tostring) as $id | ($ids | index($id)) != null)])
+      }
+  ')"
+  if [[ "$(printf '%s\n' "$transaction_json" | _jq_text '.approval_pending_present')" == 'true' || "$(printf '%s\n' "$current_approval_pending_json" | jq '.tickets | length')" -gt 0 ]]; then
+    _clean_write_json_file "$approval_file" "$current_approval_pending_json" || local_state_ok='false'
+  else
+    rm -f "$approval_file" || local_state_ok='false'
+  fi
+  if [[ "$local_state_ok" == 'true' ]]; then
+    current_failure_counts_json="$(_adapter_operation_failure_counts)"
+    current_approval_pending_json='{"tickets":[]}'
+    [[ ! -f "$approval_file" ]] || current_approval_pending_json="$(cat "$approval_file")"
+    while IFS= read -r ticket_id; do
+      [[ -n "$ticket_id" ]] || continue
+      if ! printf '%s\n%s\n%s\n' "$transaction_json" "$current_failure_counts_json" "$current_approval_pending_json" \
+        | jq -se --arg id "$ticket_id" '
+            .[0] as $transaction
+            | .[1] as $failure_current
+            | .[2] as $approval_current
+            | (($failure_current | has($id)) == ($transaction.failure_counts_before | has($id)))
+              and (($failure_current[$id] // null) == ($transaction.failure_counts_before[$id] // null))
+              and ([($approval_current.tickets // [])[] | select((.id | tostring) == $id)]
+                   == [($transaction.approval_pending_before.tickets // [])[] | select((.id | tostring) == $id)])
+          ' >/dev/null 2>&1; then
+        local_state_ok='false'
+        break
+      fi
+    done < <(printf '%s\n' "$mutated_ticket_ids_json" | _jq_text '.[]')
+  fi
+
+  _adapter_operation_clear_all_tickets_cache
+  if current_tickets_json="$(_adapter_operation_load_all_tickets 2>/dev/null)"; then
+    unresolved_json="$(printf '%s\n%s\n%s\n' "$transaction_json" "$current_tickets_json" "$mutated_ticket_ids_json" | jq -sc '
+      .[0] as $transaction
+      | .[1] as $current
+      | .[2] as $mutated
+      | [$transaction.tickets_before[] as $before
+         | select(($mutated | index($before.id)) != null)
+         | select(
+             (($current | map(select((.id | tostring) == $before.id))[0].status // "") != $before.status)
+             or (($current | map(select((.id | tostring) == $before.id))[0].size // "") != $before.size)
+           )
+         | $before.id]
+    ')"
+  else
+    unresolved_json="$mutated_ticket_ids_json"
+  fi
+  if [[ "$local_state_ok" == 'true' && "$(printf '%s\n' "$unresolved_json" | jq 'length')" -eq 0 ]]; then
+    rollback_status='rolled_back'
+  else
+    rollback_status='partial_failure'
+  fi
+  transaction_json="$(printf '%s\n' "$transaction_json" | jq -c \
+    --arg status "$rollback_status" \
+    --arg rolled_back_at "$(_timestamp)" \
+    --argjson local_state_ok "$local_state_ok" \
+    --argjson unresolved "$unresolved_json" '
+    .status=$status
+    | .rolled_back_at=$rolled_back_at
+    | .local_state_rollback_ok=$local_state_ok
+    | .unresolved_ticket_ids=$unresolved
+    | .in_flight_ticket_id=null
+  ')"
+  _clean_write_json_file "$transaction_file" "$transaction_json" || return 1
+  printf '%s\n' "$transaction_json"
+}
+
+_clean_recover_incomplete_ticket_prep() {
+  local transaction_file status rollback_json transaction_run_ids_json quiesced_json stop_failures
+
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
+  [[ -f "$transaction_file" ]] || return 0
+  status="$(_jq_text '.status // empty' "$transaction_file" 2>/dev/null || true)"
+  case "$status" in
+    committed|rolled_back)
+      rm -f "$transaction_file"
+      return 0
+      ;;
+    preparing|partial_failure)
+      transaction_run_ids_json="$(jq -c '.run_ids // []' "$transaction_file" 2>/dev/null || printf '[]\n')"
+      if ! quiesced_json="$(_clean_quiesce_run_processes_json "$transaction_run_ids_json")"; then
+        stop_failures="$(printf '%s\n' "$quiesced_json" | jq -r '
+          [.[]? | select(.action == "stop_failed")
+            | ((.kind // "process") + " pid=" + ((.pid // "unknown") | tostring)
+              + (if (.identity_error // "") != "" then " (" + .identity_error + ")"
+                 elif (.match_reason // "") != "" then " (" + .match_reason + ")"
+                 else "" end))]
+          | join(", ")
+        ' 2>/dev/null || true)"
+        [[ -n "$stop_failures" ]] || stop_failures='unknown process'
+        _error "Interrupted ticket preparation could not stop: $stop_failures. Inspect $transaction_file."
+      fi
+      rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$transaction_file")" || _error "Could not recover interrupted ticket preparation. Inspect $transaction_file."
+      if [[ "$(printf '%s\n' "$rollback_json" | _jq_text '.status')" == 'rolled_back' ]]; then
+        rm -f "$transaction_file"
+        _run_log 'Recovered an interrupted ticket-preparation transaction before continuing.'
+        return 0
+      fi
+      _error "Interrupted ticket preparation could not be rolled back exactly. Inspect $transaction_file."
+      ;;
+    *)
+      _error "Ticket-preparation transaction is invalid. Inspect $transaction_file."
+      ;;
+  esac
+}
+
+_clean_abort_ticket_prep() {
+  local transaction_file="$1" message="$2" rollback_json
+
+  rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$transaction_file")" \
+    || _error "$message Rollback evidence could not be written; inspect $transaction_file."
+  if [[ "$(printf '%s\n' "$rollback_json" | _jq_text '.status')" == 'rolled_back' ]]; then
+    rm -f "$transaction_file"
+    _error "$message All ticket state was rolled back."
+  fi
+  _error "$message Rollback was incomplete; inspect $transaction_file."
+}
+
 _clean_prepare_ticket_json() {
   local label="$1" ticket_id="$2" scale_enabled="${3:-false}" scale_ids_json="${4:-[]}" ticket_before
   local title current_status current_size next_size scale_selected
@@ -390,7 +702,6 @@ _clean_prepare_ticket_json() {
   approval_pending_action='not_pending'
   if [[ "$(_approval_pending_has_id "$ticket_id")" == 'true' ]]; then
     _approval_pending_remove "$ticket_id"
-    _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun."
     approval_pending_action='cleared'
     _run_verbose_logf 'Cleared approval hold for ticket #%s.' "$ticket_id"
   fi
@@ -482,7 +793,7 @@ _clean_log_cleanup_summary() {
   local archive_state="${5:-archived}" branch_state="${6:-deleted}"
 
   _run_logf \
-    'Cleanup checked process/artifact state: %s registered process record(s), %s unregistered runtime process(es), run artifact archive: %s (%s), reset branch cleanup: %s (%s).' \
+    'Cleanup checked process/artifact state: %s registered process record(s), %s unregistered runtime process(es), run artifact archive: %s (%s), branch cleanup: %s (%s).' \
     "$registered_count" \
     "$unregistered_count" \
     "$archive_state" \
@@ -571,16 +882,9 @@ _clean_abandon_run_scratch_json() {
   printf '%s\n' "$cleaned_json"
 }
 
-_clean_stop_process_term_seconds() {
-  if _timeout_is_positive_integer "${RESET_PROCESS_TERM:-}"; then
-    printf '%s\n' "$RESET_PROCESS_TERM"
-    return 0
-  fi
-  printf '5\n'
-}
-
 _clean_stop_registered_process_file_json() {
   local record_file="$1" pid run_id agent_id phase process_status output_file command action live term_deadline
+  local process_identity identity_error='' identity_status
 
   pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
   run_id="$(jq -r '.run_id // empty' "$record_file" 2>/dev/null || true)"
@@ -589,21 +893,56 @@ _clean_stop_registered_process_file_json() {
   process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
   output_file="$(jq -r '.output_file // empty' "$record_file" 2>/dev/null || true)"
   command="$(jq -r '.command // empty' "$record_file" 2>/dev/null || true)"
+  process_identity="$(jq -r '.process_identity // empty' "$record_file" 2>/dev/null || true)"
   action='stale_record_removed'
   live='false'
 
   if [[ "$process_status" != 'agent_exited' && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" >/dev/null 2>&1; then
     live='true'
-    action='terminated'
-    _signal_pid_tree "$pid" TERM
-    term_deadline=$(( $(date +%s) + $(_clean_stop_process_term_seconds) ))
-    if ! _wait_for_background_command "$pid" "$term_deadline"; then
-      _signal_pid_tree "$pid" KILL
-      action='killed'
-    fi
+    identity_status="$(_process_identity_status "$pid" "$process_identity")"
+    case "$identity_status" in
+      mismatched)
+        action='reused_record_removed'
+        identity_error='process_identity_mismatch'
+        ;;
+      missing_identity|unverified)
+        action='stop_failed'
+        identity_error="$identity_status"
+        ;;
+      matched)
+      action='terminated'
+      _signal_pid_tree "$pid" TERM
+      term_deadline=$(( $(date +%s) + 5 ))
+      if ! _wait_for_background_command "$pid" "$term_deadline"; then
+        identity_status="$(_process_identity_status "$pid" "$process_identity")"
+        case "$identity_status" in
+          matched)
+            _signal_pid_tree "$pid" KILL
+            term_deadline=$(( $(date +%s) + 2 ))
+            if _wait_for_background_command "$pid" "$term_deadline"; then
+              action='killed'
+            else
+              action='stop_failed'
+            fi
+            ;;
+          not_live|mismatched)
+            action='terminated'
+            [[ "$identity_status" == 'mismatched' ]] && identity_error='post_term_pid_reuse'
+            ;;
+          *)
+            action='stop_failed'
+            identity_error="post_term_$identity_status"
+            ;;
+        esac
+      fi
+        ;;
+      *)
+        action='stale_record_removed'
+        ;;
+    esac
   fi
 
-  rm -f "$record_file" 2>/dev/null || true
+  [[ "$action" == 'stop_failed' ]] || rm -f "$record_file" 2>/dev/null || true
 
   jq -n \
     --arg pid "$pid" \
@@ -612,6 +951,8 @@ _clean_stop_registered_process_file_json() {
     --arg phase "$phase" \
     --arg output_file "$output_file" \
     --arg command "$command" \
+    --arg process_identity "$process_identity" \
+    --arg identity_error "$identity_error" \
     --arg action "$action" \
     --argjson live "$live" \
     '{
@@ -622,6 +963,8 @@ _clean_stop_registered_process_file_json() {
       agent_id: (if $agent_id == "" then null else $agent_id end),
       phase: (if $phase == "" then null else $phase end),
       command: (if $command == "" then null else $command end),
+      process_identity: (if $process_identity == "" then null else $process_identity end),
+      identity_error: (if $identity_error == "" then null else $identity_error end),
       match_reason: null,
       output_file: (if $output_file == "" then null else $output_file end),
       live: $live,
@@ -649,6 +992,20 @@ _clean_stop_run_processes_json() {
     stopped_json="$(jq -nc --argjson existing "$stopped_json" --argjson stopped "$stopped_one_json" '$existing + [$stopped]')"
   done < <(find "$registry_root" -type f -name '*.json' | sort)
 
+  printf '%s\n' "$stopped_json"
+}
+
+_clean_quiesce_run_processes_json() {
+  local run_ids_json="$1" registered_json unregistered_json stopped_json failure_count
+
+  registered_json="$(_clean_stop_run_processes_json "$run_ids_json")"
+  unregistered_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
+  stopped_json="$(printf '%s\n%s\n' "$registered_json" "$unregistered_json" | jq -sc '.[0] + .[1]')"
+  failure_count="$(printf '%s\n' "$stopped_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
+  if [[ "$failure_count" -gt 0 ]]; then
+    printf '%s\n' "$stopped_json"
+    return 1
+  fi
   printf '%s\n' "$stopped_json"
 }
 
@@ -1011,7 +1368,7 @@ _clean_archive_failure_message() {
   ' <<< "$archived_runs_json"
 }
 
-_clean_delete_reset_branches_json() {
+_clean_delete_disposable_branches_json() {
   local deleted_json='[]' branch current_branch
   current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
   while IFS= read -r branch; do
@@ -1027,23 +1384,90 @@ _clean_delete_reset_branches_json() {
   printf '%s\n' "$deleted_json"
 }
 
+_clean_ticket_plan_json() {
+  local run_ids_json="$1" selected_ticket_ids_json="$2" backlog_mode="$3" scale_enabled="$4"
+  local include_scale_ids="$5" include_run_candidates="$6" recovered_ticket_ids_json="${7:-[]}"
+  local ticket_ids_json="$selected_ticket_ids_json" scale_ids_json candidates_json backlog_ids_json clean_run_id
+
+  if [[ "$include_run_candidates" == 'true' ]]; then
+    while IFS= read -r clean_run_id; do
+      clean_run_id="${clean_run_id//$'\r'/}"
+      [[ -n "$clean_run_id" ]] || continue
+      candidates_json="$(_clean_ticket_candidates_json "$clean_run_id")" || return 1
+      ticket_ids_json="$(jq -nc --argjson existing "$ticket_ids_json" --argjson candidates "$candidates_json" '$existing + $candidates | unique')"
+    done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
+  fi
+
+  case "$backlog_mode" in
+    all)
+      backlog_ids_json="$(_clean_all_backlog_ids_json)" || return 1
+      ticket_ids_json="$(jq -nc --argjson existing "$ticket_ids_json" --argjson backlog "$backlog_ids_json" '$existing + $backlog | unique')"
+      ;;
+    failed|'')
+      backlog_ids_json="$(_clean_backlog_failed_ids_json "$run_ids_json")" || return 1
+      ticket_ids_json="$(jq -nc --argjson existing "$ticket_ids_json" --argjson backlog "$backlog_ids_json" '$existing + $backlog | unique')"
+      ;;
+    leave)
+      ticket_ids_json="$(_clean_without_backlog_ids_json "$ticket_ids_json")" || return 1
+      ;;
+    selected)
+      ;;
+    *)
+      _error "Invalid clean backlog mode: $backlog_mode"
+      ;;
+  esac
+
+  scale_ids_json="$(_clean_timeout_ids_json "$run_ids_json")"
+  if [[ "$scale_enabled" == 'true' && "$include_scale_ids" == 'true' ]]; then
+    ticket_ids_json="$(jq -nc --argjson existing "$ticket_ids_json" --argjson scale "$scale_ids_json" '$existing + $scale | unique')"
+  fi
+  ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
+  scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
+  _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled" || return 1
+
+  jq -nc --argjson ticket_ids "$ticket_ids_json" --argjson scale_ids "$scale_ids_json" '{ticket_ids:$ticket_ids,scale_ids:$scale_ids}'
+}
+
 # ── Prep Orchestration ────────────────────────────────────────────────────────
 _clean_prepare_runs_json() {
   local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}" archive_runs="${9:-true}"
   local recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' ticket_id clean_run_id
-  local archived_worktrees_json archived_worktrees_count candidates_json backlog_ids_json prepared_ticket_json runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
+  local archived_worktrees_json archived_worktrees_count prepared_ticket_json runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
+  local ticket_prep_transaction_file ticket_prep_transaction_json ticket_prep_error
+  local preflight_plan_json final_plan_json
 
-  if [[ -n "${CLEAN_PREP_RECOVERED_ATTEMPTS_JSON+x}" ]]; then
-    recovered_attempts_json="$CLEAN_PREP_RECOVERED_ATTEMPTS_JSON"
-    printf '%s\n' "$recovered_attempts_json" | jq -e 'type == "array"' > /dev/null 2>&1 \
-      || _error 'Retry supplied invalid preflight stale-recovery evidence.'
-  else
-    if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
-      [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
-      return 1
-    fi
+  # Reject invalid ticket selection/backlog/scale requests before stopping live
+  # work. The plan is recomputed after stale recovery under quiescence.
+  if ! preflight_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" '[]')"; then
+    [[ -z "$preflight_plan_json" ]] || printf '%s\n' "$preflight_plan_json"
+    return 1
+  fi
+
+  registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
+  registered_processes_count="$(printf '%s\n' "$registered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed" or .action == "stale_record_removed" or .action == "reused_record_removed" or .action == "not_live")] | length')"
+  _run_verbose_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
+
+  unregistered_processes_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
+  unregistered_processes_count="$(printf '%s\n' "$unregistered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed")] | length')"
+  _run_verbose_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
+  stopped_processes_json="$(jq -nc \
+    --argjson registered "$registered_processes_json" \
+    --argjson unregistered "$unregistered_processes_json" \
+    '$registered + $unregistered')"
+  total_stopped_processes_count=$((registered_processes_count + unregistered_processes_count))
+  runtime_stop_failed_count="$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
+  [[ "$runtime_stop_failed_count" -eq 0 ]] \
+    || _error "Cleanup could not stop $runtime_stop_failed_count g8ldfish runtime process(es); ticket state was not changed."
+
+  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json")"; then
+    [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
+    return 1
+  fi
+  if [[ "$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "error")] | length')" -gt 0 ]]; then
+    printf '%s\n' "$recovered_attempts_json"
+    return 1
   fi
   recovered_attempts_count="$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
   recovered_ticket_ids_json="$(printf '%s\n' "$recovered_attempts_json" | jq -c '[.[]? | select(.status == "recovered") | .ticket_id] | unique')"
@@ -1060,95 +1484,48 @@ _clean_prepare_runs_json() {
     _run_logf 'Repaired %s missing worker result file(s) before prep.' "$repaired_results_count"
   fi
 
-  ticket_ids_json="$selected_ticket_ids_json"
-  if [[ "$include_run_candidates" == 'true' ]]; then
-    while IFS= read -r clean_run_id; do
-      clean_run_id="${clean_run_id//$'\r'/}"
-      [[ -n "$clean_run_id" ]] || continue
-      if ! candidates_json="$(_clean_ticket_candidates_json "$clean_run_id")"; then
-        [[ -z "$candidates_json" ]] || printf '%s\n' "$candidates_json"
-        return 1
-      fi
-      ticket_ids_json="$(jq -nc \
-        --argjson existing "$ticket_ids_json" \
-        --argjson candidates "$candidates_json" \
-        '$existing + $candidates | unique')"
-    done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
+  final_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" "$recovered_ticket_ids_json")" || return 1
+  ticket_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.ticket_ids')"
+  scale_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.scale_ids')"
+
+  ticket_prep_transaction_file="$(_clean_ticket_prep_transaction_file)"
+  if [[ "$(printf '%s\n' "$ticket_ids_json" | jq 'length')" -gt 0 ]]; then
+    ticket_prep_transaction_json="$(_clean_begin_ticket_prep_transaction_json "$run_ids_json" "$ticket_ids_json" "$label")"
   fi
-
-  case "$backlog_mode" in
-    all)
-      if ! backlog_ids_json="$(_clean_all_backlog_ids_json)"; then
-        [[ -z "$backlog_ids_json" ]] || printf '%s\n' "$backlog_ids_json"
-        return 1
-      fi
-      ticket_ids_json="$(jq -nc \
-        --argjson existing "$ticket_ids_json" \
-        --argjson backlog "$backlog_ids_json" \
-        '$existing + $backlog | unique')"
-      ;;
-    failed|'')
-      if ! backlog_ids_json="$(_clean_backlog_failed_ids_json "$run_ids_json")"; then
-        [[ -z "$backlog_ids_json" ]] || printf '%s\n' "$backlog_ids_json"
-        return 1
-      fi
-      ticket_ids_json="$(jq -nc \
-        --argjson existing "$ticket_ids_json" \
-        --argjson backlog "$backlog_ids_json" \
-        '$existing + $backlog | unique')"
-      ;;
-    leave)
-      if ! ticket_ids_json="$(_clean_without_backlog_ids_json "$ticket_ids_json")"; then
-        [[ -z "$ticket_ids_json" ]] || printf '%s\n' "$ticket_ids_json"
-        return 1
-      fi
-      ;;
-    selected)
-      # The caller already resolved the exact ticket cohort. Cleanup may span
-      # more runs than ticket preparation, so do not widen or filter it here.
-      ;;
-    *)
-      _error "Invalid clean backlog mode: $backlog_mode"
-      ;;
-  esac
-
-  scale_ids_json="$(_clean_timeout_ids_json "$run_ids_json")"
-  if [[ "$scale_enabled" == 'true' && "$include_scale_ids" == 'true' ]]; then
-    ticket_ids_json="$(jq -nc \
-      --argjson existing "$ticket_ids_json" \
-      --argjson scale "$scale_ids_json" \
-      '$existing + $scale | unique')"
-  fi
-  ticket_ids_json="$(jq -nc --argjson selected "$ticket_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
-  scale_ids_json="$(jq -nc --argjson selected "$scale_ids_json" --argjson recovered "$recovered_ticket_ids_json" '$selected | map(. as $id | select(($recovered | index($id)) == null))')"
-  _clean_validate_scale_targets "$ticket_ids_json" "$scale_ids_json" "$scale_enabled" || return 1
-
   while IFS= read -r ticket_id; do
     ticket_id="${ticket_id//$'\r'/}"
     [[ -n "$ticket_id" ]] || continue
+    _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.in_flight_ticket_id=$id' "$ticket_id" \
+      || _error "Could not record ticket #$ticket_id as in-flight before preparation."
     if ! prepared_ticket_json="$(_clean_prepare_ticket_json "$label" "$ticket_id" "$scale_enabled" "$scale_ids_json")"; then
-      [[ -z "$prepared_ticket_json" ]] || printf '%s\n' "$prepared_ticket_json"
-      return 1
+      ticket_prep_error="$(printf '%s\n' "$prepared_ticket_json" | tr '\r\n' '  ' | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" \
+        "Ticket #$ticket_id preparation failed.${ticket_prep_error:+ Original error: $ticket_prep_error}"
     fi
     ticket_json="$(jq -nc \
       --argjson existing "$ticket_json" \
       --argjson ticket "$prepared_ticket_json" \
       '$existing + [$ticket]')"
+    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" \
+      '.applied_ticket_ids = ((.applied_ticket_ids // []) + [$id] | reduce .[] as $item ([]; if index($item) == null then . + [$item] else . end))
+       | .applied_tickets = ((.applied_tickets // []) + [$value])
+       | .in_flight_ticket_id=null' "$ticket_id" "$prepared_ticket_json"; then
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" "Could not record ticket #$ticket_id preparation."
+    fi
   done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
+  if [[ -f "$ticket_prep_transaction_file" ]]; then
+    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.status="committed" | .in_flight_ticket_id=null'; then
+      _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Could not commit ticket-preparation transaction.'
+    fi
+    rm -f "$ticket_prep_transaction_file"
+  fi
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    if ! ( _adapter_operation_post_ticket_comment "$ticket_id" "Approval acknowledged; g8ldfish cleared the awaiting-approval worker hold before rerun." ) >/dev/null 2>&1; then
+      _run_verbose_logf 'Ticket #%s was prepared, but its approval-clear comment could not be posted.' "$ticket_id"
+    fi
+  done < <(printf '%s\n' "$ticket_json" | jq -r '.[]? | select(.actions.approval_pending == "cleared") | .id')
   _clean_log_ticket_prep_summary "$label" "$ticket_json"
-
-  registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
-  registered_processes_count="$(printf '%s\n' "$registered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed" or .action == "stale_record_removed" or .action == "not_live")] | length')"
-  _run_verbose_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
-
-  unregistered_processes_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
-  unregistered_processes_count="$(printf '%s\n' "$unregistered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed")] | length')"
-  _run_verbose_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
-  stopped_processes_json="$(jq -nc \
-    --argjson registered "$registered_processes_json" \
-    --argjson unregistered "$unregistered_processes_json" \
-    '$registered + $unregistered')"
-  total_stopped_processes_count=$((registered_processes_count + unregistered_processes_count))
 
   if [[ "$archive_runs" == 'true' ]]; then
     archived_runs_json="$(_clean_archive_run_artifacts "$run_ids_json")"
@@ -1166,10 +1543,10 @@ _clean_prepare_runs_json() {
   _run_verbose_logf 'Archived %s run artifact set(s).' "$archived_run_count"
 
   if [[ "$delete_branches" == 'true' ]]; then
-    deleted_branches_json="$(_clean_delete_reset_branches_json)"
+    deleted_branches_json="$(_clean_delete_disposable_branches_json)"
     deleted_branches_count="$(printf '%s\n' "$deleted_branches_json" | jq 'length')"
     branch_summary_label='deleted'
-    _run_verbose_logf 'Deleted %s reset branch(es).' "$deleted_branches_count"
+    _run_verbose_logf 'Deleted %s disposable branch(es).' "$deleted_branches_count"
   else
     deleted_branches_json='[]'
     deleted_branches_count=0
@@ -1179,8 +1556,6 @@ _clean_prepare_runs_json() {
 
   archived_worktrees_json="$(printf '%s\n' "$archived_runs_json" | jq -c '[.[]?.cleaned_worktrees[]?]')"
   archived_worktrees_count="$(printf '%s\n' "$archived_worktrees_json" | jq 'length')"
-  runtime_stop_failed_count="$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
-
   jq -n \
     --argjson run_ids "$run_ids_json" \
     --argjson tickets "$ticket_json" \
@@ -1225,8 +1600,6 @@ _clean_prepare_all_runs_json() {
 }
 
 _clean_prepare_retry_runs_json() {
-  local run_ids_json="$1" ticket_ids_json="$2" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-false}" label="${6:-retry}"
-  local archive_runs='false'
-  [[ "$delete_branches" == 'true' ]] && archive_runs='true'
-  _clean_prepare_runs_json "$run_ids_json" "$ticket_ids_json" "$backlog_mode" "$scale_enabled" "$delete_branches" "$label" false false "$archive_runs"
+  local run_ids_json="$1" ticket_ids_json="$2" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" label="${5:-retry}"
+  _clean_prepare_runs_json "$run_ids_json" "$ticket_ids_json" "$backlog_mode" "$scale_enabled" false "$label" false false false
 }
