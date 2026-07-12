@@ -17,7 +17,7 @@
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
 #   resume     | awaken     | unpause    — Resume an existing run without retry prep
 #   retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets
-#   clean      | scavenge   | sweep      — Close out run state or retain one retry source
+#   clean      | scavenge   | sweep      — Close out eligible run state or retain retry sources
 #   check      | peek       | ping       — Report run status, issues, and next steps
 #   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
 # Help:
@@ -60,7 +60,7 @@ show_help() {
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
   printf '  resume     | awaken     | unpause    — Resume an existing run without retry prep\n'
   printf '  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets\n'
-  printf '  clean      | scavenge   | sweep      — Close out run state or retain one retry source\n'
+  printf '  clean      | scavenge   | sweep      — Close out eligible run state or retain retry sources\n'
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
   printf '  install                              — Install g8ldfish locally\n'
@@ -103,7 +103,7 @@ show_menu() {
   printf '  4) run         — Orchestrate ready tickets with short-lived workers\n'
   printf '  5) resume      — Resume an existing run without retry prep\n'
   printf '  6) retry       — Prepare and rerun a failed run or selected tickets\n'
-  printf '  7) clean       — Close out run state or retain one retry source\n'
+  printf '  7) clean       — Close out eligible run state or retain retry sources\n'
   printf '  8) check       — Report run status, issues, and next steps\n'
   printf '  9) cancel      — Stop live g8ldfish work recorded for this project\n'
   printf '  10) update     — Update a local g8ldfish install\n'

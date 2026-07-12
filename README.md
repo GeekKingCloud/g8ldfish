@@ -48,7 +48,7 @@ Run `g8ldfish` with no arguments for an interactive menu:
   4) run         — Orchestrate ready tickets with short-lived workers
   5) resume      — Resume an existing run without retry prep
   6) retry       — Prepare and rerun a failed run or selected tickets
-  7) clean       — Close out run state or retain one retry source
+  7) clean       — Close out eligible run state or retain retry sources
   8) check       — Report run status, issues, and next steps
   9) cancel      — Stop live g8ldfish work recorded for this project
   10) update     — Update a local g8ldfish install
@@ -58,9 +58,11 @@ Run `g8ldfish` with no arguments for an interactive menu:
 ```
 
 After setup, run work with `g8ldfish run`, review the resulting integration
-branch, and use `g8ldfish clean` when the completed or abandoned run state can
-be closed out. Use `g8ldfish clean --keep latest` when older state should be
-cleaned but the latest active run must remain intact for `retry`. `resume`,
+branch, and use `g8ldfish clean` when unfinished or abandoned run state can be
+closed out. Use `g8ldfish clean --keep latest` when the newest active run should
+remain intact; use an explicit unfinished run ID when preserving a viable
+`retry` source matters, because `latest` may be finalized. Add `--completed`
+only when finalized run evidence should also be archived. `resume`,
 `retry`, `check`, and `cancel` are recovery and diagnostic paths. `scan` and
 `spec` refresh project context and target-state material; they do not plan
 tickets.
@@ -363,24 +365,28 @@ g8ldfish retry --tickets 30 --parallel 2 --json
 ### `clean`
 Aliases: `scavenge`, `sweep`
 
-Close out active run state without launching workers. By default, clean archives non-temporary evidence, removes temporary run state, and prepares applicable tickets across every active run. Use `--keep latest|RUN_ID` to exclude one active run from cleanup and preserve it as a complete `retry` source.
+Close out eligible run state without launching workers. By default, only unfinished and unknown runs are eligible; `--completed` also includes finalized runs. Use repeated `--keep latest|RUN_ID...` occurrences with comma-separated or space-separated selectors to explicitly preserve one or more active runs. Unfinished retained runs remain complete `retry` sources; explicitly keeping a finalized run is harmless without `--completed`.
 
-The kept run's directory, temporary data, process records, worktrees, worker branches, integration branch, failure counters, approval holds, and ticket cohort are not changed. This protection also applies when an older run mentions the same ticket ids, and remains in force with `--backlog` and `--scale`. Clean fails before mutation when the retained run still has registered, unregistered, or unscoped live runtime processes. Other unfinished integration branches are deleted only after their run evidence is archived successfully and recorded Git ownership is verified; integration branches from finalized successful runs remain available.
+Protected run directories, temporary data, process records, worktrees, worker branches, integration branches, failure counters, approval holds, and ticket cohorts are not changed. Numeric selectors are normalized, duplicates collapse, and every `latest` selector resolves across all active runs from the same snapshot captured under the project command lock. Stale command-lock metadata may be removed before that snapshot so the command can acquire its lock; after lock acquisition, selectors, cleaned/protected cohorts, ticket targets, and scale targets are validated read-only before process records, recovery transactions, archives, tickets, or Git state can change. This protection remains in force with `--backlog` and `--scale`; protected registered, unregistered, or unscoped live processes block clean. Unfinished integration branches are deleted only after successful evidence archival and verified ownership. Successful integration branches remain available even when `--completed` archives their finalized run state.
 
-With `--backlog`, every current `Backlog` ticket outside a kept cohort is moved to `Ready`. With `--scale`, timeout-failed tickets outside that cohort are bumped one size tier. Clean recovers completed stale worker attempts, clears applicable failure and approval holds, archives non-temp run evidence, removes run-scoped `tmp/` trees and worktrees, and removes proven run-owned branches. If locked disposable `run/tmp` data cannot be removed, clean can preserve non-temp evidence in `failed-runs/` and leave only that tmp directory behind with an archive warning. Clean always exits after closeout; it does not start workers.
+With `--backlog`, every current `Backlog` ticket outside protected cohorts is moved to `Ready`. With `--scale`, timeout-failed tickets outside those cohorts are bumped one size tier. Summary failed/blocked ids and failure-ledger ids are constrained to the authoritative union of cleaned cohorts. In an interactive terminal, clean prompts once per eligible run not explicitly kept and a decline protects that run; non-interactive use requires `--dangerous`. Clean recovers completed stale worker attempts, clears applicable failure and approval holds, archives non-temp run evidence, removes run-scoped `tmp/` trees and worktrees, and removes proven run-owned branches. If locked disposable `run/tmp` data cannot be removed, clean can preserve non-temp evidence in `failed-runs/` and leave only that tmp directory behind with an archive warning. Clean always exits after closeout; it does not start workers.
+
+JSON output reports `protected_run_ids`, `explicit_kept_run_ids`, `declined_run_ids`, and `automatically_excluded_run_ids` separately. `kept_run_ids` and `kept_ticket_ids` refer only to explicit `--keep` selections; protected ids include every run or ticket excluded from mutation for any reason.
 
 ```bash
 g8ldfish clean --dangerous
 g8ldfish clean --keep latest --dangerous
-g8ldfish clean --keep 016 --dangerous
+g8ldfish clean --keep 016,017 --keep 020 021 --dangerous
+g8ldfish clean --completed --dangerous
 g8ldfish clean --backlog --scale --dangerous
 ```
 
 | Flag           | Aliases  | Values             | Description                                                                 |
 |----------------|----------|--------------------|-----------------------------------------------------------------------------|
-| `--keep`       |          | `latest`, run id   | Preserve one active run and its ticket cohort as a complete retry source    |
-| `--backlog`    |          |                    | Move every current Backlog ticket outside the kept cohort to Ready          |
-| `--scale`      |          |                    | Increase timeout-failed tickets outside the kept cohort by one size tier    |
+| `--keep`       |          | `latest`, run ids  | Explicitly preserve active runs; repeat or separate with commas or spaces   |
+| `--completed`  |          |                    | Include finalized runs while preserving successful integration branches     |
+| `--backlog`    |          |                    | Move every current Backlog ticket outside protected cohorts to Ready        |
+| `--scale`      |          |                    | Increase timeout-failed tickets outside protected cohorts by one size tier  |
 | `--dangerous`  |          |                    | Approve destructive cleanup in non-interactive mode                         |
 | `--json`       | `-j`     |                    | Emit the clean summary as JSON                                              |
 | `--quiet`      | `-q`     |                    | Suppress human-readable output                                              |
@@ -390,7 +396,7 @@ g8ldfish clean --backlog --scale --dangerous
 | Goal                                            | Command                                           |
 |-------------------------------------------------|---------------------------------------------------|
 | Archive and remove abandoned scratch            | `g8ldfish clean --dangerous`                      |
-| Clean older runs but retain the latest for retry | `g8ldfish clean --keep latest --dangerous`        |
+| Clean older runs but retain the newest active run | `g8ldfish clean --keep latest --dangerous`       |
 | Retain a specific active run for later retry     | `g8ldfish clean --keep 016 --dangerous`           |
 | Prepare all backlog tickets for a later run     | `g8ldfish clean --backlog --dangerous`            |
 | Bump timeout-failed work before a later run     | `g8ldfish clean --scale --dangerous`              |
@@ -562,9 +568,9 @@ The normal operator path is intentionally small: initialize/configure the projec
 | Understand a problem                  | `g8ldfish check [RUN] [--ticket ID]`  | Existing run artifacts                                        | Human-readable report, issue details, evidence paths, and next-step commands  |
 | Stop live work                        | `g8ldfish cancel`                     | Current project                                               | Stops registered live g8ldfish processes without changing ticket queues       |
 | Try failed work again                 | `g8ldfish retry [RUN]`                | Failed, blocked, in-progress, or approval-pending run state   | Preserved failed-run evidence and a fresh run based on its integrated commit  |
-| Close out or selectively retain state | `g8ldfish clean [--keep RUN] --dangerous` | Explicit danger acknowledgement and optional active run selector | Archived evidence, removed scratch, and optionally preserved retry state |
+| Close out or selectively retain state | `g8ldfish clean [--keep RUN...] [--completed] --dangerous` | Explicit danger acknowledgement and optional eligible run selectors | Archived evidence, removed scratch, and optionally preserved retry state |
 
-Use `run` when you want a new attempt from `BASE_BRANCH` and the current Ready queue. Add `--restart [RUN]` when the selected run's complete cohort and implementation should return to their captured starting state; omit `RUN` to select `latest`. Use `resume` when you want the same run id to continue from its existing run state. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when a new run should retain the selected run's integrated successes while retrying unfinished work. Use `clean --keep latest` when older state can be removed but the latest active run must remain a viable retry source.
+Use `run` when you want a new attempt from `BASE_BRANCH` and the current Ready queue. Add `--restart [RUN]` when the selected run's complete cohort and implementation should return to their captured starting state; omit `RUN` to select `latest`. Use `resume` when you want the same run id to continue from its existing run state. Use `check` before cleanup when a failed or incomplete run may still contain useful evidence. Use `retry` when a new run should retain the selected run's integrated successes while retrying unfinished work. Use an explicit unfinished run ID with `clean --keep` when preserving retry viability matters; `latest` means the newest active run and may already be finalized.
 
 | Intent                                            | Command                               | Scratch behavior                                                                                           | Ticket/queue behavior                                                                                   | Starts workers  |
 |---------------------------------------------------|---------------------------------------|------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------|-----------------|
@@ -573,8 +579,8 @@ Use `run` when you want a new attempt from `BASE_BRANCH` and the current Ready q
 | Continue the same run id                          | `g8ldfish resume [RUN]`               | Keeps selected run scratch/worktrees and continues from recorded state                                     | Uses the selected run state and current adapter queue                                                   | Yes             |
 | Inspect a failed or incomplete run                | `g8ldfish check [RUN]`                | Preserves run tmp/worktree scratch for diagnosis                                                           | Does not mutate tickets                                                                                 | No              |
 | Retry failed work with preserved diagnosis state  | `g8ldfish retry [RUN]`                | Preserves source scratch and starts a fresh run id from the source integration commit                      | Moves retryable failed, blocked, in-progress, approval-held, and default Backlog tickets back to Ready  | Yes             |
-| Close out all active run state                    | `g8ldfish clean --dangerous`          | Archives non-temp evidence and removes run tmp, worktrees, and eligible run-owned branches                  | Prepares applicable failed/stale ticket state, with optional backlog/scale flags                        | No              |
-| Clean other state but retain one retry source     | `g8ldfish clean --keep RUN --dangerous` | Leaves the selected run, process records, scratch, worktrees, and branches intact                         | Protects the selected run's complete ticket cohort from all clean mutations                             | No              |
+| Close out unfinished and unknown run state        | `g8ldfish clean --dangerous`          | Archives non-temp evidence and removes run tmp, worktrees, and eligible run-owned branches                  | Prepares applicable failed/stale ticket state, with optional backlog/scale flags                        | No              |
+| Clean other state but retain retry sources        | `g8ldfish clean --keep RUN... --dangerous` | Leaves selected runs, process records, scratch, worktrees, and branches intact                           | Protects the selected runs' unioned ticket cohorts from all clean mutations                             | No              |
 | Stop live work without changing queues            | `g8ldfish cancel`                     | Does not archive runs, reset tickets, or clean scratch                                                     | Does not mutate tickets                                                                                 | No              |
 
 Run ids are immutable evidence folders. A normal `retry` does not continue inside the same run id; it prepares unfinished tickets from the selected run's recorded cohort, preserves that run's evidence and scratch, then launches the next fresh run id from the selected integration commit. Completed source-run tickets stay complete because their code is already in that commit. Tickets from earlier or later queue cycles remain outside the retry scope. `clean --dangerous` and a fresh `run` abandon the old run baseline.

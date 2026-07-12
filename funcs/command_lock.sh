@@ -94,7 +94,15 @@ _live_registered_project_processes_json() {
 }
 
 _cleanup_stale_registered_project_processes_json() {
-  local protected_run_id="${1:-}" registry_root record_file pid run_id process_status process_identity identity_status action record_json cleaned_json='[]'
+  local protected_run_ids_arg="${1:-[]}" protected_run_ids_json registry_root record_file pid run_id process_status process_identity identity_status action record_json cleaned_json='[]'
+
+  if jq -e 'type == "array"' >/dev/null 2>&1 <<< "$protected_run_ids_arg"; then
+    protected_run_ids_json="$protected_run_ids_arg"
+  elif [[ -n "$protected_run_ids_arg" ]]; then
+    protected_run_ids_json="$(jq -nc --arg id "$protected_run_ids_arg" '[$id]')"
+  else
+    protected_run_ids_json='[]'
+  fi
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -105,7 +113,9 @@ _cleanup_stale_registered_project_processes_json() {
   for record_file in "$registry_root"/*.json; do
     [[ -f "$record_file" ]] || continue
     run_id="$(jq -r '.run_id // empty' "$record_file" 2>/dev/null || true)"
-    [[ -n "$protected_run_id" && "$run_id" == "$protected_run_id" ]] && continue
+    if printf '%s\n' "$protected_run_ids_json" | jq -e --arg id "$run_id" 'index($id) != null' >/dev/null; then
+      continue
+    fi
     pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
     process_status="$(jq -r '.process_status // empty' "$record_file" 2>/dev/null || true)"
     if [[ "$process_status" == 'agent_exited' ]]; then

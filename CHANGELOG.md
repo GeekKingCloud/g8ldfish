@@ -8,7 +8,9 @@
 - Preserved verified integrated work when the ticket-manager completion mutation fails; `resume` now retries only adapter synchronization instead of rerunning the implementation worker.
 - Hardened capability recovery by rejecting unsupported request types, capping repeated grants, and allowing tickets unaffected by a missing preflight capability to continue.
 - Expanded normal failure output with plain-language statuses, automatic-attempt history, remaining obligations, reusable agent prompts, exact ticket-scoped retry commands, and collapsed dependency-only blockers while retaining technical artifacts in JSON and verbose output.
-- Added `g8ldfish clean --keep latest|RUN_ID` to preserve one active run as a complete retry source while cleaning other run state, including overlap-safe protection for its ticket cohort.
+- Changed `g8ldfish clean` to target unfinished and unknown runs by default, with explicit `--completed` opt-in for finalized runs and per-run interactive confirmation.
+- Expanded `clean --keep` to accept repeated, comma-separated, and space-separated selectors with numeric normalization, all-active locked-snapshot `latest` resolution, harmless finalized-run retention, deduplication, all-or-nothing static preflight, and unioned protection across process, recovery, transaction, ticket, and cleanup paths.
+- Split clean JSON protection provenance into protected, explicitly kept, interactively declined, and automatically excluded run ids, and constrained summary/failure-ledger candidates to the authoritative cleaned-cohort union.
 - Changed clean branch closeout to delete unfinished run integration branches only after successful evidence archival while retaining finalized successful integration branches.
 - Fixed clean worker branches with agent-created commits being misclassified as already satisfied, which discarded verified ticket work before integration.
 - Added exact worker-base, worktree, branch, and attempt-result provenance so retries and stale recovery fail closed instead of combining mismatched evidence.

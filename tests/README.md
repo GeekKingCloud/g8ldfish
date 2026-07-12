@@ -22,7 +22,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/agent_tasks.bats`** — run-level coding-agent tasks such as scan/spec aggregation, reports, and non-ticket agent work.
 - **`unit/cancel.bats`** — project-scoped cancellation and live process cleanup.
 - **`unit/check.bats`** — check reports, next-step generation, and optional repair paths.
-- **`unit/clean.bats`** — cleanup and retry preparation, retained-run protection, overlap-safe ticket cohorts, archive-before-mutation ordering, branch closeout, backlog handling, and dangerous-mode guards.
+- **`unit/clean.bats`** — unfinished/finalized eligibility, all-active selector resolution, protection provenance, static preflight ordering, authoritative multi-run cohort boundaries, cleanup and retry preparation, archive-before-mutation ordering, branch closeout, backlog handling, and dangerous-mode guards.
 - **`unit/command_lock.bats`** — project command-lock acquisition, stale-lock cleanup, and lock ownership reporting.
 - **`unit/config.bats`** — config parsing, generated config templates, adapter/coding-agent routing, and timestamp settings.
 - **`unit/dispatch.bats`** — top-level `g8ldfish.sh` command routing, aliases, version/help output, and wrappers.
