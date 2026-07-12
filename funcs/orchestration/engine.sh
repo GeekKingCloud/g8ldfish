@@ -18,8 +18,12 @@ _pending_prioritize_scheduled_proof_repairs() {
 _worker_retry_mode_for_reason() {
   local reason="$1" attempt="$2"
   case "$reason" in
-    acceptance_incomplete)
-      printf 'fresh'
+    acceptance_incomplete|product_behavior_failed)
+      if [[ "$attempt" -le 2 ]]; then
+        printf 'continue'
+      else
+        printf 'fresh'
+      fi
       ;;
     worker_verify_required|worker_verify_timed_out|proof_harness_failure|proof_inconclusive|capability_request_granted)
       printf 'continue'
@@ -450,7 +454,7 @@ _execute_worker_job() {
   local implementation_status local_verification_status cleanup_status block_classification commit_candidate result_phase
   local worker_commit_rc worker_commit_failure_reason
   local previous_completion_report_json previous_implementation_status previous_local_verification_status previous_cleanup_status previous_block_classification
-  local phase_meta_json bootstrap_context_json request_json decision_json request_inbox_dir result_tmp
+  local phase_meta_json bootstrap_context_json request_json decision_json request_inbox_dir request_lookup_rc result_tmp
   local explicit_implementation_status explicit_local_verification_status explicit_cleanup_status
   local coding_agent_selection_json selected_coding_agent selected_coding_agent_model
   local orchestrator_brief_json orchestrator_brief_file
@@ -616,6 +620,7 @@ _execute_worker_job() {
       worker_rc=0
     fi
   fi
+  request_lookup_rc=0
   if request_json="$(_latest_capability_request_from_inbox "$ticket_id" "$attempt" 2>/dev/null)"; then
     local request_type="" request_decision="" capability_commit_sha=""
     _run_logf 'Worker ticket #%s submitted a capability request.' "$ticket_id"
@@ -659,6 +664,41 @@ _execute_worker_job() {
       "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" "$capability_commit_sha" "$worker_commit_failure_reason" "$base_sha"
     _run_logf 'Worker ticket #%s paused after capability request.' "$ticket_id"
     return 0
+  else
+    request_lookup_rc=$?
+  fi
+  if [[ "$request_lookup_rc" -eq 2 ]]; then
+    worker_rc=65
+    status='failed'
+    reason='invalid_capability_request'
+    summary='The worker wrote a capability request that Goldfish could not safely understand.'
+    recommended_next_step='retry_fresh'
+    failure_error='The worker wrote more than one capability request file for this attempt.'
+    failure_recommended_fix='Keep exactly one capability request JSON file for each ticket attempt, then retry the ticket.'
+    failure_agent_fix_prompt="Inspect the capability request inbox for ticket $ticket_id in run $RUN_ID. Keep exactly one documented request JSON file; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+    _run_logf 'Worker ticket #%s submitted an invalid capability request; the ticket will follow the bounded failure policy.' "$ticket_id"
+  elif [[ "$request_lookup_rc" -ge 3 && "$request_lookup_rc" -le 5 ]]; then
+    worker_rc=65
+    status='failed'
+    reason='invalid_capability_request'
+    summary='The worker wrote a capability request that Goldfish could not safely understand.'
+    recommended_next_step='retry_fresh'
+    case "$request_lookup_rc" in
+      3)
+        failure_error='The capability request was not a valid JSON object with string type and subtype fields.'
+        failure_recommended_fix='Write one valid capability request JSON object, then retry the ticket.'
+        ;;
+      4)
+        failure_error='The capability request used an unsupported type and subtype combination.'
+        failure_recommended_fix='Use one documented capability request type/subtype pair, then retry the ticket.'
+        ;;
+      5)
+        failure_error='The capability request risk must be low, medium, or high.'
+        failure_recommended_fix='Set risk to low, medium, or high, then retry the ticket.'
+        ;;
+    esac
+    failure_agent_fix_prompt="Inspect the capability request JSON for ticket $ticket_id in run $RUN_ID. Correct only the validation error reported by Goldfish; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+    _run_logf 'Worker ticket #%s submitted an invalid capability request; the ticket will follow the bounded failure policy.' "$ticket_id"
   fi
   if [[ "$worker_rc" -eq 0 ]]; then
     _run_verbose_logf 'Worker ticket #%s running local verification.' "$ticket_id"
@@ -836,6 +876,16 @@ _execute_worker_job() {
       summary="Agent execution failed with exit code $worker_rc before verification. No worker log output was captured; inspect the configured coding agent command and $log_file."
     fi
   fi
+  if [[ "$status" != 'success' && -z "$failure_recommended_fix" ]]; then
+    case "$reason" in
+      agent_timed_out) failure_recommended_fix='Retry the ticket with its preserved timeout context; use --scale if the next attempt needs a larger time budget.' ;;
+      worker_verify_failed|worker_verify_timed_out) failure_recommended_fix='Correct the verification failure or timeout, then rerun the ticket verification.' ;;
+      *) failure_recommended_fix='Inspect the local ticket result and log, correct the recorded failure, then retry only this ticket.' ;;
+    esac
+  fi
+  if [[ "$status" != 'success' && -z "$failure_agent_fix_prompt" ]]; then
+    failure_agent_fix_prompt="Diagnose g8ldfish ticket $ticket_id in run $RUN_ID using its local result, completion report, and log artifacts. Preserve repository instructions and verification requirements, make the smallest valid repair, then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+  fi
   timeout_meta_input_file="$(_g8ldfish_temp_file timeout-meta)"
   printf '%s\n' "$timeout_meta_json" > "$timeout_meta_input_file"
   evidence_json=$(jq -n \
@@ -970,16 +1020,16 @@ _result_manual_follow_up_guidance() {
       printf '%s' 'Automated proof is inconclusive or blocked by the proof harness, so human confirmation or investigation is needed before retrying.'
       ;;
     product_behavior_failed:*|*:product_behavior_failed:*)
-      printf '%s' 'Target-runtime proof indicates the real product behavior is still failing. Human review is needed before more automation runs.'
+      printf '%s' 'Goldfish found a real product defect and could not finish the repair within its automatic attempt limit.'
       ;;
     *:coding_agent_unavailable:*|*:*:fix_coding_agent_access)
       printf '%s' 'The configured coding agent could not start work. Fix the selected coding-agent access, quota, or route before retrying this ticket.'
       ;;
-    *:acceptance_incomplete:*|*:*:manual_review)
-      printf '%s' 'Acceptance or proof obligations are still incomplete, so human follow-up is needed before retrying.'
+    *:acceptance_incomplete:*|*:*:manual_review|*:*:repair_then_retry)
+      printf '%s' 'Goldfish could not finish every required behavior or proof obligation within its automatic attempt limit.'
       ;;
     *)
-      printf '%s' 'Human follow-up is needed before this ticket should be retried.'
+      printf '%s' 'This ticket needs an external repair before Goldfish should retry it.'
       ;;
   esac
 }
@@ -993,31 +1043,19 @@ _result_manual_follow_up_comment() {
   next_step="$(jq -r '.recommended_next_step // empty' "$result_file")"
   reason="$(jq -r '.reason // empty' "$result_file")"
   block_classification="$(jq -r '.block_classification // .completion_report.block_classification // empty' "$result_file")"
-  if [[ "$requires_manual" != 'true' && "$next_step" != 'manual_review' && "$next_step" != 'proof_blocked' && "$reason" != 'target_runtime_verification_missing' ]]; then
+  if [[ "$requires_manual" != 'true' && "$next_step" != 'manual_review' && "$next_step" != 'repair_then_retry' && "$next_step" != 'proof_blocked' && "$reason" != 'target_runtime_verification_missing' ]]; then
     return 1
   fi
 
   guidance="$(_result_manual_follow_up_guidance "$reason" "$block_classification" "$next_step")"
   jq -nr --arg run "$RUN_ID" --arg guidance "$guidance" --slurpfile result "$result_file" '
-    def bullets(title; items):
-      if (items | length) == 0 then empty
-      else title + "\n" + (items | map("- " + .) | join("\n"))
-      end;
     $result[0] as $r |
     [
-      "Run \($run) attempt \($r.attempt // 1) needs human follow-up for this ticket.",
-      (if ($r.summary // "") != "" then "Summary: \($r.summary)" else empty end),
-      "Status: \($r.status // "unknown")",
-      (if ($r.reason // "") != "" then "Reason: \($r.reason)" else empty end),
-      (if (($r.block_classification // "") != "") then "Block classification: \($r.block_classification)" else empty end),
-      (if (($r.verification_contract.target_runtime // "") != "") then "Target runtime: \($r.verification_contract.target_runtime)" else empty end),
-      (if (($r.recommended_next_step // "") != "") then "Recommended next step: \($r.recommended_next_step)" else empty end),
-      "",
+      "Run \($run) could not complete ticket \($r.id // "unknown") after \($r.evidence.automated_repair_attempts // $r.attempt // 1) automatic attempt(s).",
+      "Reason code: \($r.reason // "unknown")",
       $guidance,
-      "",
-      bullets("Remaining gaps:"; ($r.completion_report.remaining_gaps // [])),
-      bullets("Unmet acceptance:"; ($r.unmet_acceptance // [])),
-      bullets("Unmet proof:"; ($r.unmet_proof // []))
+      "Repair details remain in local run artifacts. Inspect them with: g8ldfish check \($run) --ticket \($r.id // "unknown")",
+      (if (($r.id // "") != "") then "Next command after repair: g8ldfish retry \($run) --tickets \($r.id)" else empty end)
     ]
     | map(select(. != "" and . != null))
     | join("\n")
@@ -1043,10 +1081,6 @@ _result_capability_request_comment() {
     --argjson request "$request_json" \
     --argjson decision "$decision_json" \
     --slurpfile result "$result_file" '
-    def bullets(title; items):
-      if (items | length) == 0 then empty
-      else title + "\n" + (items | map("- " + .) | join("\n"))
-      end;
     $result[0] as $r |
     [
       (
@@ -1061,15 +1095,10 @@ _result_capability_request_comment() {
       (if (($request.status // "pending") == "pending") then "Ticket status: \($ready_status)" else empty end),
       (if (($request.status // "pending") == "pending") then "Worker status: Awaiting Approval" else empty end),
       "Request: \($request.type // "unknown")/\($request.subtype // "unknown")",
-      (if (($r.summary // "") != "") then "Summary: \($r.summary)" else empty end),
-      (if (($request.requested_action // "") != "") then "Requested action: \($request.requested_action)" else empty end),
       (if (($request.risk // "") != "") then "Risk: \($request.risk)" else empty end),
       (if (($decision.decision // "") != "") then "Decision: \($decision.decision)" else empty end),
       (if (($decision.decision_reason // "") != "") then "Decision reason: \($decision.decision_reason)" else empty end),
-      (if (($r.recommended_next_step // "") != "") then "Recommended next step: \($r.recommended_next_step)" else empty end),
-      "",
-      bullets("Remaining gaps:"; ($r.completion_report.remaining_gaps // [])),
-      bullets("Unmet proof:"; ($r.unmet_proof // []))
+      (if (($r.recommended_next_step // "") != "") then "Recommended next step: \($r.recommended_next_step)" else empty end)
     ]
     | map(select(. != "" and . != null))
     | join("\n")
@@ -1164,7 +1193,7 @@ _handle_worker_failure() {
   fi
   if [[ "$reason" == 'capability_request_denied' || "$reason" == 'capability_request_resolution_failed' ]]; then
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not resolve a required g8ldfish capability during run $RUN_ID. Moved to $backlog_status for manual follow-up."
+    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker could not resolve a required g8ldfish capability during run $RUN_ID. Moved to $backlog_status until the requested capability is resolved."
     printf 'terminal\n'
     return 0
   fi
@@ -1182,31 +1211,35 @@ _handle_worker_failure() {
       printf 'retry\n'
     else
       _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-      _adapter_operation_post_ticket_comment "$ticket_id" "Worker commit still conflicted after retrying from the updated integration branch in run $RUN_ID. Manual review needed." "$actor"
+      _adapter_operation_post_ticket_comment "$ticket_id" "Worker commit still conflicted after retrying from the updated integration branch in run $RUN_ID. Apply the recorded recovery guidance before retrying this ticket." "$actor"
       printf 'terminal\n'
     fi
     return 0
   fi
   if [[ "$reason" == 'acceptance_incomplete' || "$reason" == 'product_behavior_failed' ]]; then
-    _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    if [[ "$reason" == 'product_behavior_failed' ]]; then
-      _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but target-runtime proof showed the real product behavior still fails. Moved to $backlog_status for manual follow-up."
+    local repair_next_step
+    repair_next_step="$(jq -r '.recommended_next_step // empty' "$result_file" 2>/dev/null || true)"
+    if [[ "$repair_next_step" == 'retry_continue' || "$repair_next_step" == 'retry_fresh' ]]; then
+      :
     else
-      _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but acceptance or proof obligations were incomplete. Moved to $backlog_status for manual follow-up."
+      _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
+      _post_result_follow_up_comment "$ticket_id" "$result_file" "Goldfish could not derive a safe automatic repair for this ticket."
+      printf 'terminal\n'
+      return 0
     fi
-    printf 'terminal\n'
-    return 0
-  fi
-  if [[ "$reason" == 'quality_review_blocked' ]]; then
-    _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $backlog_status for manual follow-up."
-    printf 'terminal\n'
-    return 0
   fi
   fail_count=$(_adapter_operation_increment_ticket_failures "$ticket_id")
   if (( fail_count >= MAX_FAILURES )); then
+    if [[ -n "$result_file" && -f "$result_file" ]]; then
+      _result_update "$result_file" \
+        --arg recommended_next_step 'repair_then_retry' \
+        --argjson automated_attempts "$fail_count" \
+        '.recommended_next_step = $recommended_next_step
+         | .evidence.automated_repair_attempts = $automated_attempts
+         | .evidence.automated_repair_exhausted = true'
+    fi
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    _adapter_operation_post_ticket_comment "$ticket_id" "Worker failed during run $RUN_ID: $reason (failure $fail_count/$MAX_FAILURES). Max failures reached; moved to $backlog_status." "$actor"
+    _post_result_follow_up_comment "$ticket_id" "$result_file" "Goldfish used all $fail_count automatic attempts for this ticket. Apply the recorded repair guidance, then retry only this ticket."
     printf 'terminal\n'
   else
     _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor"
@@ -1580,21 +1613,35 @@ _run_orchestration() {
   capability_preflight_status="$(printf '%s\n' "$capability_preflight_json" | jq -r '.decision.status')"
   _run_logf 'Runtime capability preflight: %s.' "$capability_preflight_status"
   if [[ "$capability_preflight_status" == 'blocked' || "$capability_preflight_status" == 'needs_user_input' ]]; then
+    local capability_blocked_ids_json capability_blocked_id
     _state_init
-    _capability_preflight_write_blocked_results "$capability_preflight_json" "$pending_json"
-    blocked_json="$pending_json"
-    backlog_complete='false'
-    _write_run_summary \
-      'blocked' \
-      "$backlog_complete" \
-      '' \
-      '[]' \
-      '[]' \
-      "$blocked_json"
-    SUMMARY_JSON="$(jq -c --argjson preflight "$capability_preflight_json" '. + {capability_preflight:$preflight}' <<< "$SUMMARY_JSON")"
-    printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
-    _cleanup_finalized_git_state
-    return 0
+    capability_blocked_ids_json="$(_capability_preflight_blocked_ticket_ids_json "$capability_preflight_json")"
+    _capability_preflight_write_blocked_results "$capability_preflight_json" "$capability_blocked_ids_json"
+    while IFS= read -r capability_blocked_id; do
+      [[ -n "$capability_blocked_id" ]] || continue
+      _state_register_ticket "$RUN_DIR/tickets/${capability_blocked_id}.json" 'blocked' 'resolve_runtime_capabilities'
+      _state_mark_ticket_phase "$capability_blocked_id" 'blocked' 'resolve_runtime_capabilities'
+    done < <(printf '%s\n' "$capability_blocked_ids_json" | jq -r '.[]' | tr -d '\r')
+    blocked_json="$(jq -nc --argjson existing "$blocked_json" --argjson blocked "$capability_blocked_ids_json" '($existing + $blocked) | unique')"
+    pending_json="$(jq -nc --argjson pending "$pending_json" --argjson blocked "$capability_blocked_ids_json" '[$pending[] | select(. as $id | $blocked | index($id) == null)]')"
+    pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
+    if [[ "$(printf '%s\n' "$pending_json" | jq 'length')" -eq 0 ]]; then
+      backlog_complete='false'
+      _write_run_summary \
+        'blocked' \
+        "$backlog_complete" \
+        '' \
+        '[]' \
+        '[]' \
+        "$blocked_json"
+      SUMMARY_JSON="$(jq -c --argjson preflight "$capability_preflight_json" '. + {capability_preflight:$preflight}' <<< "$SUMMARY_JSON")"
+      printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
+      _cleanup_finalized_git_state
+      return 0
+    fi
+    _run_logf 'Capability preflight blocked %s ticket(s); continuing with %s unaffected ticket(s).' \
+      "$(printf '%s\n' "$capability_blocked_ids_json" | jq 'length')" \
+      "$(printf '%s\n' "$pending_json" | jq 'length')"
   fi
 
   # From here on, every worker result is judged against this run's integration
@@ -1849,7 +1896,7 @@ _run_orchestration() {
         # quality gate and optional verifier before a commit is allowed onto the
         # integration branch.
         _state_record_verification "$ticket_id" 'worker' 'passed' "$(jq -r '.log_file' "$result_file")" 'verify'
-        local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence
+          local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence quality_recommended_fix quality_agent_fix_prompt quality_unmet_json
         _run_verbose_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
         if quality_json="$(_run_quality_review "$ticket_file" "$result_file")"; then
           quality_rc=0
@@ -1901,21 +1948,37 @@ _run_orchestration() {
           fi
           quality_next_step="$(printf '%s\n' "$quality_json" | jq -r '.recommended_next_step // empty')"
           [[ -n "$quality_next_step" ]] || quality_next_step="$(_recommended_next_step_for_reason "$quality_reason")"
+          quality_recommended_fix="$(printf '%s\n' "$quality_json" | jq -r '[.findings[]?.fix // empty] | map(select(. != "")) | unique | join(" ")')"
+          [[ -n "$quality_recommended_fix" ]] || quality_recommended_fix='Resolve the quality-review findings and provide the missing verification evidence before retrying.'
+          quality_agent_fix_prompt="$(printf '%s\n' "$quality_json" | jq -r --arg id "$ticket_id" '
+            "Repair ticket " + $id + " using the quality-review evidence below. Keep repository instructions, ticket scope, and verification requirements authoritative.\n" +
+            (if ((.findings // []) | length) > 0 then
+              ((.findings // []) | map("- " + (.evidence // .impact // "Unresolved review finding.") + (if (.fix // "") == "" then "" else " Suggested repair: " + .fix end)) | join("\n"))
+             else "- " + (.summary // .error // "Quality review did not produce a usable result.") end)')"
+          quality_unmet_json="$(printf '%s\n' "$quality_json" | jq -c '
+            if ((.findings // []) | length) > 0 then [.findings[] | (.evidence // .impact // "Unresolved quality-review finding.")] | unique
+            else [(.summary // .error // "Quality review did not produce a usable result.")] end')"
           _state_record_verification "$ticket_id" 'quality' "$quality_result_status" "$quality_report_file" "$quality_next_step"
           _result_update "$result_file" \
             --arg status "$quality_result_status" \
             --arg reason "$quality_reason" \
             --arg phase "$(if [[ "$quality_result_status" == 'blocked' ]]; then printf 'blocked'; else printf 'verify'; fi)" \
             --arg summary "$quality_summary" \
+            --arg recommended_fix "$quality_recommended_fix" \
+            --arg agent_fix_prompt "$quality_agent_fix_prompt" \
             --arg recommended_next_step "$quality_next_step" \
             --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
             --argjson quality_review "$quality_json" \
+            --argjson quality_unmet "$quality_unmet_json" \
             --argjson quality_evidence "$quality_evidence" \
             '.status = $status
              | .reason = $reason
              | .phase = $phase
              | .summary = $summary
+             | .recommended_fix = $recommended_fix
+             | .agent_fix_prompt = $agent_fix_prompt
              | .recommended_next_step = $recommended_next_step
+             | .unmet_acceptance = (((.unmet_acceptance // []) + $quality_unmet) | unique)
              | .verification_level = $verification_level
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
@@ -2168,18 +2231,51 @@ _run_orchestration() {
 
       if [[ "$(jq -r '.status' "$result_file")" == 'blocked' && "$(jq -r '.reason // empty' "$result_file")" == 'quality_review_blocked' ]]; then
         _collect_worker_reports "$result_file" false
-        _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$worker_actor"
-        _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker finished during run $RUN_ID, but the quality review could not verify integration readiness. Moved to $backlog_status for manual follow-up."
-        blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" '. + [$id]')
-        _state_mark_ticket_phase "$ticket_id" 'blocked' 'manual_review'
-        _run_logf 'Ticket #%s blocked by quality review%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+        failure_action="$(_handle_worker_failure "$ticket_id" 'quality_review_blocked' "$result_file")"
+        if [[ "$failure_action" == 'retry' ]]; then
+          pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
+          _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_fresh'
+          _run_logf 'Ticket #%s quality review was inconclusive; queued for an automatic fresh retry.' "$ticket_id"
+        else
+          failed_json=$(printf '%s\n' "$failed_json" | jq --arg id "$ticket_id" '. + [$id]')
+          _state_mark_ticket_phase "$ticket_id" 'failed' 'repair_then_retry'
+          _run_logf 'Ticket #%s quality review remained inconclusive after automatic retries%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+        fi
       elif [[ "$(jq -r '.status' "$result_file")" == 'blocked' ]]; then
         # Blocked tickets can still carry useful implementation commits. Only
         # policy-approved proof/runtime blockers are allowed through as
         # provisional or pending-proof integration.
-        local execution_policy_json auto_repair_attempts proof_auto_repair_count provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file
+        local execution_policy_json auto_repair_attempts proof_auto_repair_count provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file consecutive_capability_grants total_capability_grants previous_capability_result_file
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
+          previous_capability_result_file="$RUN_DIR/results/${ticket_id}.attempt-$((result_attempt - 1)).json"
+          consecutive_capability_grants="$(_capability_consecutive_grant_count "$result_file" "$previous_capability_result_file")"
+          total_capability_grants="$(_state_increment_ticket_capability_grants "$ticket_id")"
+          _result_update "$result_file" \
+            --argjson consecutive "$consecutive_capability_grants" \
+            --argjson total "$total_capability_grants" \
+            '.evidence.consecutive_capability_grants = $consecutive
+             | .evidence.total_capability_grants = $total'
+          if (( consecutive_capability_grants >= MAX_FAILURES || total_capability_grants >= MAX_FAILURES )); then
+            _result_update "$result_file" \
+              --arg status 'failed' \
+              --arg reason 'capability_retry_exhausted' \
+              --arg summary "Goldfish reached its capability-grant limit after $total_capability_grants total grant(s); the latest request repeated $consecutive_capability_grants time(s)." \
+              --arg recommended_next_step 'repair_then_retry' \
+              --argjson automated_attempts "$total_capability_grants" \
+              '.status = $status
+               | .reason = $reason
+               | .summary = $summary
+               | .recommended_next_step = $recommended_next_step
+               | .evidence.automated_repair_attempts = $automated_attempts
+               | .evidence.automated_repair_exhausted = true'
+            _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$worker_actor"
+            _post_result_follow_up_comment "$ticket_id" "$result_file" "Goldfish stopped capability retries after $total_capability_grants total grant(s)."
+            failed_json=$(printf '%s\n' "$failed_json" | jq --arg id "$ticket_id" '. + [$id]')
+            _state_mark_ticket_phase "$ticket_id" 'failed' 'repair_then_retry'
+            _run_logf 'Ticket #%s reached the capability-grant limit after %s total grant(s); automatic retry stopped.' "$ticket_id" "$total_capability_grants"
+            continue
+          fi
           _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
           _adapter_operation_post_ticket_comment "$ticket_id" "Run $RUN_ID granted a g8ldfish capability request for this ticket. Retrying the preserved worktree before starting unrelated tickets." "$worker_actor"
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
@@ -2329,8 +2425,8 @@ _run_orchestration() {
               _run_logf 'Ticket #%s integration failure queued for immediate retry.' "$ticket_id"
             else
               failed_json=$(printf '%s\n' "$failed_json" | jq --arg id "$ticket_id" '. + [$id]')
-              _state_mark_ticket_phase "$ticket_id" 'failed' 'manual_review'
-              _run_logf 'Ticket #%s integration failure requires manual review%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
+              _state_mark_ticket_phase "$ticket_id" 'failed' "$(jq -r '.recommended_next_step // "repair_then_retry"' "$result_file")"
+              _run_logf 'Ticket #%s integration failure exhausted automatic repair%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
             fi
           fi
         else
@@ -2356,8 +2452,8 @@ _run_orchestration() {
           _run_logf 'Ticket #%s failed with %s; queued for immediate retry.' "$ticket_id" "$failure_reason"
         else
           failed_json=$(printf '%s\n' "$failed_json" | jq --arg id "$ticket_id" '. + [$id]')
-          _state_mark_ticket_phase "$ticket_id" 'failed' 'manual_review'
-          _run_logf 'Ticket #%s failed with %s%s; manual review needed.' "$ticket_id" "$failure_reason" "$(_ticket_elapsed_suffix "$ticket_id")"
+          _state_mark_ticket_phase "$ticket_id" 'failed' "$(jq -r '.recommended_next_step // "repair_then_retry"' "$result_file")"
+          _run_logf 'Ticket #%s failed with %s%s after automatic repair was exhausted.' "$ticket_id" "$failure_reason" "$(_ticket_elapsed_suffix "$ticket_id")"
         fi
       else
         _state_record_verification "$ticket_id" 'integration' 'passed' '' 'done'
@@ -2375,7 +2471,10 @@ _run_orchestration() {
   fi
   summary_processed_json="$(_summary_processed_ids)"
   summary_failed_json="$(_summary_ids_for_phase 'failed')"
-  summary_blocked_json="$(_summary_ids_for_phase 'blocked')"
+  summary_blocked_json="$(jq -nc \
+    --argjson state_blocked "$(_summary_ids_for_phase 'blocked')" \
+    --argjson run_blocked "$blocked_json" \
+    '($state_blocked + $run_blocked) | unique')"
 
   if [[ -z "${summary_status:-}" ]]; then
     if [[ "$(printf '%s\n' "$summary_blocked_json" | jq 'length')" -gt 0 ]]; then

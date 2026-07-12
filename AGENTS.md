@@ -187,7 +187,14 @@ Emit markers at task start, step changes, blockers, before verification, before 
 
 g8ldfish streams those markers back to the human operator as progress logs while preserving the full worker output in the run log file. Core orchestration should also log major lifecycle movement unless `--quiet` is set: queue load, stale-ticket recovery, batch start/finish, ticket selection, worker start/finish, verification, integration, retry, blocked/approval states, and final summary. Gate high-volume coordinator details behind `VERBOSE_OUTPUT=true` instead of printing them during normal runs. In `--json` mode, machine-readable JSON stays on stdout and human progress logs go to stderr.
 
-Failed-run summaries must be usable by non-technical operators. Normal output shows root failures as `What happened`, `Recommended fix`, and `Agent fix prompt`, collapses dependency-only blockers into one waiting count, and prints a concrete recovery command. Machine reason codes, log paths, completion-report paths, and per-dependent-ticket repetition belong in JSON or `VERBOSE_OUTPUT=true` output.
+Failed-run summaries must be usable by non-technical operators. Normal output shows root failures as `What happened`, `What Goldfish tried`, `What remains`, `Recommended fix`, `Reusable agent prompt`, and `Next command`, collapses dependency-only blockers into one waiting count, and uses plain-language run/review statuses. Machine reason codes, log paths, completion-report paths, and per-dependent-ticket repetition belong in JSON or `VERBOSE_OUTPUT=true` output.
+
+Diagnosed `acceptance_incomplete` and `product_behavior_failed` results are repair inputs, not immediate operator handoffs. Feed the validated `recommended_fix`, `agent_fix_prompt`, unmet acceptance, and unmet proof into the next worker. Continue the preserved candidate once, then prefer a fresh candidate from the current integration state. Every path remains bounded by `MAX_FAILURES`; exhaustion must produce `repair_then_retry` guidance and a ticket-scoped retry command rather than broad backlog mutation.
+
+Worker capability requests are untrusted input. Accept only documented request type/subtype combinations, fail malformed requests through the bounded ticket policy, and stop repeated granted requests at `MAX_FAILURES`. Runtime preflight blockers should apply only to capability-owning ticket ids when ownership evidence exists; fail closed for the selected queue when ownership is unknown.
+
+Valid worker capability request combinations are `permission/command_escalation`, `bootstrap/git_safe_directory`, `bootstrap/temp_root`, `bootstrap/project_runtime`, and `runtime/target_runtime_access`. Do not accept a valid type paired with an unrelated valid subtype.
+Workers may submit exactly one capability request file per ticket attempt. Goldfish bounds both consecutive identical grants and total grants for the ticket by `MAX_FAILURES`, so changing request details cannot create an unbounded loop.
 
 ## Completion report
 

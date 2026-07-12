@@ -327,7 +327,7 @@ _agent_task_validate_completion_assessment() {
           and ((.unmet_proof // []) | length) > 0
         elif (.reason_code == "acceptance_incomplete" or .reason_code == "product_behavior_failed") then
           .status == "failed"
-          and .recommended_next_step == "manual_review"
+          and .recommended_next_step == "retry_continue"
         elif .reason_code == "external_blocker" then
           .status == "blocked"
           and .recommended_next_step == "manual_review"

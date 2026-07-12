@@ -315,7 +315,7 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "completion_assessment" ]]; then
   "reason": "Feature works lacks concrete evidence.",
   "recommended_fix": "Add concrete verification for the promised behavior.",
   "agent_fix_prompt": "Verify the feature through its real execution path and record the observed evidence.",
-  "recommended_next_step": "manual_review",
+  "recommended_next_step": "retry_continue",
   "proof_status": "failed",
   "unmet_acceptance": ["Feature works lacks concrete evidence."],
   "unmet_proof": ["No command, file, or behavior proof was named."],
@@ -332,6 +332,7 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq -r '.proof_status')" = "failed" ]
   [ "$(printf "%s\n" "$output" | jq -r '.recommended_fix')" = "Add concrete verification for the promised behavior." ]
   [ "$(printf "%s\n" "$output" | jq -r '.agent_fix_prompt')" = "Verify the feature through its real execution path and record the observed evidence." ]
+  [ "$(printf "%s\n" "$output" | jq -r '.recommended_next_step')" = "retry_continue" ]
   [ "$(printf "%s\n" "$output" | jq -r '.advisory_assessment.ok')" = "true" ]
   [ "$(printf "%s\n" "$output" | jq -r '.unmet_acceptance | index("Feature works lacks concrete evidence.") != null')" = "true" ]
   [ "$(printf "%s\n" "$output" | jq -r '.unmet_proof | index("No command, file, or behavior proof was named.") != null')" = "true" ]

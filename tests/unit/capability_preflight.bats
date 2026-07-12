@@ -104,3 +104,27 @@ JSON
   [ "$(printf '%s\n' "$output" | jq -r '.selected_count')" = "220" ]
   [ "$(printf '%s\n' "$output" | jq -r '.requirement_ids | index("node_js") != null')" = "true" ]
 }
+
+@test "global capability blockers keep the complete selected cohort blocked after ticket aggregation" {
+  tickets_file="$TEST_ROOT/tickets.json"
+  cat > "$tickets_file" <<'JSON'
+[
+  {"id":"1","title":"Unreal implementation","description":"Build the Unreal scene.","status":"Ready","disciplines":["Game"]},
+  {"id":"2","title":"Write release notes","description":"Document the selected release.","status":"Ready","disciplines":["Docs"]}
+]
+JSON
+
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" TICKETS_FILE="$tickets_file" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/orchestration/capability_preflight.sh"
+    requirements="$(_capability_preflight_inferred_requirements_json "$(cat "$TICKETS_FILE")" "[\"1\",\"2\"]" "The product spec requires Unreal Engine.")"
+    preflight="$(printf "%s\n" "$requirements" | jq -c ". as \$capabilities | {pending_ticket_ids:[\"1\",\"2\"],capabilities:(\$capabilities | map(. + {status:\"missing\"}))}")"
+    jq -nc \
+      --argjson requirements "$requirements" \
+      --argjson blocked "$(_capability_preflight_blocked_ticket_ids_json "$preflight")" \
+      "{global_scope:(\$requirements[] | select(.id == \"unreal_engine\") | .global_scope),blocked:\$blocked}"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.global_scope')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.blocked | join(",")')" = "1,2" ]
+}

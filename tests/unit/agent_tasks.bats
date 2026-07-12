@@ -399,7 +399,7 @@ JSON
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
 
-  jq '.reason_code = "product_behavior_failed" | .status = "blocked" | .recommended_next_step = "manual_review"' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
+  jq '.reason_code = "product_behavior_failed" | .status = "failed" | .recommended_next_step = "manual_review"' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
   run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]

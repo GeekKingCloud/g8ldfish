@@ -45,6 +45,8 @@ For `proof_harness_failure` or `proof_inconclusive`, use `status: "blocked"`,
 `unmet_proof` item. These fields drive a focused proof retry.
 
 For `acceptance_incomplete` or `product_behavior_failed`, use
-`status: "failed"` and `recommended_next_step: "manual_review"`. For
+`status: "failed"` and `recommended_next_step: "retry_continue"`. The repair
+prompt must be concrete enough for the next worker to correct the diagnosed
+candidate without asking a human to interpret the failure. For
 `external_blocker`, use `status: "blocked"`,
 `recommended_next_step: "manual_review"`, and `proof_status: "blocked"`.

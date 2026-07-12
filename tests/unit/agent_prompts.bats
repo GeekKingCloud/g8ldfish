@@ -246,8 +246,9 @@ EOF
   "id": "99",
   "title": "Prompt coverage ticket",
   "attempt": 2,
+  "status": "failed",
   "reason": "agent_timed_out",
-  "summary": "Agent execution hit its time budget, completed timeout wrap-up, and left retry context.",
+  "summary": "INJECTED_TIMEOUT_SUMMARY must not enter the worker prompt.",
   "recommended_next_step": "retry_continue",
   "evidence": {
     "worker_timeout_retry_count": 1
@@ -264,7 +265,9 @@ JSON
   [ "$status" -eq 0 ]
   [[ "$output" == *"- Attempt: \`3\`"* ]]
   [[ "$output" == *"- Retry mode: \`fresh\`"* ]]
-  [[ "$output" == *"Previous result summary: Agent execution hit its time budget, completed timeout wrap-up, and left retry context."* ]]
+  [[ "$output" == *"Previous result status: \`failed\`"* ]]
+  [[ "$output" == *"Previous result reason: \`agent_timed_out\`"* ]]
+  [[ "$output" != *"INJECTED_TIMEOUT_SUMMARY"* ]]
   [[ "$output" == *"Previous recommended next step: \`retry_continue\`"* ]]
   [[ "$output" == *"Timeout lesson from attempt 1."* ]]
   [[ "$output" == *"Timeout lesson from attempt 2."* ]]

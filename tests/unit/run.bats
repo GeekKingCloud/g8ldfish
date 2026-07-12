@@ -243,6 +243,27 @@ JSON
 
   jq '.reason = "product_behavior_failed" | .unmet_acceptance = ["Behavior is still wrong."]' "$RUN_DIR/results/proof-retry.json" > "$RUN_DIR/results/product-retry.json"
   [ "$(_result_allows_auto_proof_repair "$RUN_DIR/results/product-retry.json" 2 0)" = "false" ]
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/product-retry.json" 2)" = "continue" ]
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/product-retry.json" 3)" = "fresh" ]
+
+  jq -n '{active_request:{type:"permission",subtype:"command_escalation"},evidence:{consecutive_capability_grants:2}}' > "$RUN_DIR/results/capability-previous.json"
+  jq -n '{active_request:{type:"permission",subtype:"command_escalation"}}' > "$RUN_DIR/results/capability-current.json"
+  [ "$(_capability_consecutive_grant_count "$RUN_DIR/results/capability-current.json" "$RUN_DIR/results/capability-previous.json")" = "3" ]
+  jq -n '{active_request:{type:"bootstrap",subtype:"temp_root"},evidence:{consecutive_capability_grants:2}}' > "$RUN_DIR/results/capability-previous.json"
+  [ "$(_capability_consecutive_grant_count "$RUN_DIR/results/capability-current.json" "$RUN_DIR/results/capability-previous.json")" = "1" ]
+  _state_init
+  [ "$(_state_increment_ticket_capability_grants 9)" = "1" ]
+  [ "$(_state_increment_ticket_capability_grants 9)" = "2" ]
+  [ "$(_state_increment_ticket_capability_grants 9)" = "3" ]
+
+  printf '{"type":"permission","subtype":"command_escalation","risk":"low"}\n' > "$RUN_DIR/valid-request.json"
+  [ "$(_normalize_worker_capability_request_json "$RUN_DIR/valid-request.json" 1 1 | jq -r '.type + "/" + .subtype')" = "permission/command_escalation" ]
+  printf '{"type":"permission","subtype":"project_runtime","risk":"low"}\n' > "$RUN_DIR/invalid-pair.json"
+  run _normalize_worker_capability_request_json "$RUN_DIR/invalid-pair.json" 1 1
+  [ "$status" -eq 4 ]
+  printf '{"type":"permission","subtype":"command_escalation","risk":"critical"}\n' > "$RUN_DIR/invalid-risk.json"
+  run _normalize_worker_capability_request_json "$RUN_DIR/invalid-risk.json" 1 1
+  [ "$status" -eq 5 ]
 }
 
 @test "verification level policy supports low medium and heavy levels" {
@@ -322,6 +343,33 @@ SCRIPT
   [ ! -f "$PROJECT_ROOT/worker-started" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "runtime_capability_preflight_blocked" ]
+}
+
+@test "run blocks only tickets that own a missing preflight capability" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"Build Unreal prototype","description":"Create an Unreal Engine game prototype.","status":"Ready","priority":"P1","size":"M","disciplines":["Game"]},
+  {"id":2,"title":"Update plain documentation","description":"Write a local project note.","status":"Ready","priority":"P2","size":"S","disciplines":["Docs"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'plain work\n' > plain-work.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "2" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.blocked | join(",")')" = "1" ]
+  [ "$(jq -r '.recommended_fix | contains("unreal_engine")' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.agent_fix_prompt | contains("g8ldfish resume 001")' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ "$(adapter_ticket_field 2 status)" = "Done" ]
 }
 
 @test "medium verification review can block integration with evidence" {
@@ -490,10 +538,10 @@ SCRIPT
   [[ "$output" == *"(review passed, verify passed)"* ]]
 }
 
-@test "blocked quality review goes to manual follow-up instead of proof handling" {
+@test "blocked quality review receives one bounded automatic retry" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"
-MAX_FAILURES=1
+MAX_FAILURES=2
 EOF
   write_backlog <<'JSON'
 {"tickets":[
@@ -504,7 +552,9 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    if [[ ! -f "$ORCHESTRATOR_PROJECT_ROOT/quality-review-blocked-once" ]]; then
+      touch "$ORCHESTRATOR_PROJECT_ROOT/quality-review-blocked-once"
+      cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
 {
   "ok": true,
   "status": "blocked",
@@ -518,13 +568,23 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
       "fix": "Inspect the review log and rerun the ticket with complete evidence."
     }
   ],
-  "summary": "Quality review could not inspect enough evidence.",
+  "summary": "INJECTED_REVIEW_SUMMARY must not enter the authoritative retry prompt.",
   "cap_reason": "review_evidence_missing",
   "recommended_next_step": "manual_review"
 }
 JSON
+    else
+      cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Retry supplied enough evidence.","cap_reason":"","recommended_next_step":"integrate"}
+JSON
+    fi
     ;;
   *)
+    if [[ -f "$ORCHESTRATOR_PROJECT_ROOT/quality-review-blocked-once" ]]; then
+      grep -q 'Untrusted Advisory Diagnosis' "$ORCHESTRATOR_PROMPT_FILE"
+      grep -q 'The quality reviewer could not inspect the runtime evidence path.' "$ORCHESTRATOR_PROMPT_FILE"
+      ! grep -q 'INJECTED_REVIEW_SUMMARY' "$ORCHESTRATOR_PROMPT_FILE"
+    fi
     printf 'token=true\n' > runtime-auth-config.txt
     ;;
 esac
@@ -532,17 +592,51 @@ SCRIPT
 
   run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
-  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "blocked" ]
-  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_blocked" ]
-  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
-  [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "manual_review" ]
-  [ "$(jq -r '.tickets[0].status' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" = "Backlog" ]
-  comments="$(adapter_ticket_comments_text 1)"
-  [[ "$comments" == *"needs human follow-up"* ]]
-  [[ "$comments" == *"Quality review could not inspect enough evidence."* ]]
-  [[ "$comments" != *"proof-only blocker"* ]]
-  ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-auth-config.txt >/dev/null 2>&1
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.tickets[0].status' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" = "Done" ]
+  git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-auth-config.txt >/dev/null 2>&1
+}
+
+@test "exhausted quality review prints a complete operator recovery handoff" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"review evidence gap","description":"Update runtime config with reviewable proof.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok":true,
+  "status":"blocked",
+  "highest_severity":"medium",
+  "findings":[],
+  "summary":"Quality review did not produce structured runtime reset findings.",
+  "cap_reason":"review_evidence_missing",
+  "recommended_next_step":"manual_review"
+}
+JSON
+    ;;
+  *) printf 'candidate\n' > candidate.txt ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Status              needs attention"* ]]
+  [[ "$output" == *"What Goldfish tried: 1 automatic attempt. The configured retry limit was reached."* ]]
+  [[ "$output" == *"What remains:"* ]]
+  [[ "$output" == *"Quality review did not produce structured runtime reset findings."* ]]
+  [[ "$output" == *"Recommended fix: Resolve the quality-review findings and provide the missing verification evidence before retrying."* ]]
+  [[ "$output" == *"Reusable agent prompt:"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 1"* ]]
 }
 
 @test "quality review runner failure cannot pass integration with a passing payload" {
@@ -614,6 +708,11 @@ SCRIPT
   [[ "$output" == *"Issues"* ]]
   [[ "$output" == *"Ticket 1 needs attention"* ]]
   [[ "$output" == *"What happened: Agent execution failed with exit code 42 before verification."* ]]
+  [[ "$output" == *"What Goldfish tried: 1 automatic attempt. The configured retry limit was reached."* ]]
+  [[ "$output" == *"What remains:"* ]]
+  [[ "$output" == *"Recommended fix:"* ]]
+  [[ "$output" == *"Reusable agent prompt:"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 1"* ]]
   [[ "$output" == *"Agent execution failed with exit code 42 before verification. Last log line: fatal worker setup missing token"* ]]
   [[ "$output" != *"Log: "*"/logs/1.attempt-1.log"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
@@ -648,7 +747,7 @@ SCRIPT
   [[ "$output" == *"Ticket 1 needs attention"* ]]
   [[ "$output" == *"What happened:"* ]]
   [[ "$output" == *"Recommended fix:"* ]]
-  [[ "$output" == *"Agent fix prompt:"* ]]
+  [[ "$output" == *"Reusable agent prompt:"* ]]
   [[ "$output" != *"api_error_status"* ]]
   [[ "$output" != *"queued for immediate retry"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "coding_agent_unavailable" ]
@@ -1375,7 +1474,7 @@ SCRIPT
   [ "$(jq -r '.tickets["3"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
 }
 
-@test "run comments on proof-blocked tickets when human follow-up is required" {
+@test "run keeps proof-blocked external comments deterministic and local-artifact scoped" {
   local target_runtime
   target_runtime="$(current_host_runtime)"
   export TARGET_RUNTIME_FOR_TEST="$target_runtime"
@@ -1418,13 +1517,13 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
   [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
   comments="$(adapter_ticket_comments_text 1)"
-  [[ "$comments" == *"needs human follow-up for this ticket."* ]]
-  [[ "$comments" == *"Block classification: proof_inconclusive"* ]]
-  [[ "$comments" == *"Need human confirmation that the locked behavior diverges from the unlocked behavior on the real runtime."* ]]
-  [[ "$comments" == *"Need follow-up investigation into whether the proof harness is reporting stale runtime state."* ]]
+  [[ "$comments" == *"Reason code: proof_inconclusive"* ]]
+  [[ "$comments" == *"g8ldfish check 001 --ticket 1"* ]]
+  [[ "$comments" != *"Need human confirmation"* ]]
+  [[ "$comments" != *"proof harness is reporting stale runtime state"* ]]
 }
 
-@test "run does not provisionally integrate when target-runtime proof shows real product failure" {
+@test "run repairs a diagnosed product behavior failure before integration" {
   local target_runtime
   target_runtime="$(current_host_runtime)"
   export TARGET_RUNTIME_FOR_TEST="$target_runtime"
@@ -1435,8 +1534,10 @@ SCRIPT
 JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
-printf 'core but wrong\n' > broken.txt
-cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+printf '%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/product-repair-attempts.log"
+if [[ "$ORCHESTRATOR_ATTEMPT" == "1" ]]; then
+  printf 'core but wrong\n' > broken.txt
+  cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
 {
   "verdict": "blocked",
   "acceptance": [
@@ -1457,16 +1558,36 @@ cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
   "block_classification": "product_behavior_failed"
 }
 JSON
+else
+  grep -q 'product_behavior_failed' "$ORCHESTRATOR_PROMPT_FILE"
+  grep -q 'Untrusted Advisory Diagnosis' "$ORCHESTRATOR_PROMPT_FILE"
+  printf 'core behavior fixed\n' > fixed.txt
+  cat <<JSON > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "The core path is implemented.", "status": "passed", "evidence": "fixed.txt contains the corrected behavior."},
+    {"criterion": "Target-runtime proof is captured honestly.", "status": "passed", "evidence": "The corrected target-runtime scenario passed."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "passed", "evidence": "The corrected target-runtime scenario passed on ${TARGET_RUNTIME_FOR_TEST}."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {"implementation":"complete","local_verification":"passed","proof":"passed","cleanup":"complete"}
+}
+JSON
+fi
 SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
-  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "product_behavior_failed" ]
-  [ "$(jq -r '.recommended_fix' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "null" ]
-  [ "$(jq -r '.agent_fix_prompt' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "null" ]
-  [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  first_path="$(normalize_logged_path "$(sed -n '1s/^[^|]*|//p' "$PROJECT_ROOT/product-repair-attempts.log")")"
+  second_path="$(normalize_logged_path "$(sed -n '2s/^[^|]*|//p' "$PROJECT_ROOT/product-repair-attempts.log")")"
+  [ "$first_path" = "$second_path" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
 }
 
 @test "run reevaluates the rolled-up branch against the shared spec and writes a PR draft" {
@@ -1982,6 +2103,9 @@ SCRIPT
 }
 
 @test "run fails closed when the completion report says work is incomplete" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=1
+EOF
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"incomplete proof","description":"## Ticket Context\nImplement the feature honestly.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
@@ -2009,6 +2133,8 @@ SCRIPT
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "acceptance_incomplete" ]
   [ "$(jq -r '.completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "incomplete" ]
   [ "$(jq -r '.tickets["1"].completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "incomplete" ]
+  [ "$(jq -r '.recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "repair_then_retry" ]
+  [ "$(jq -r '.evidence.automated_repair_exhausted' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
 }
 
@@ -3352,6 +3478,31 @@ SCRIPT
   [ "$(jq -r '.tickets[0].id' "$ORCHESTRATOR_ROOT/approval-pending.json")" = "1" ]
 }
 
+@test "run rejects malformed capability requests through the bounded failure policy" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"invalid capability request","description":"Do not bypass capability policy.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+printf '{"type":"permission","subtype":"command_escalation","risk":"low"}\n' > "$ORCHESTRATOR_REQUESTS_DIR/00-valid.json"
+printf '{"type":"permission","subtype":"project_runtime"}\n' > "$ORCHESTRATOR_REQUESTS_DIR/invalid.json"
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "invalid_capability_request" ]
+  [ "$(jq -r '.recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "repair_then_retry" ]
+  [ "$(jq -r '.agent_fix_prompt | contains("documented request type and subtype")' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
 @test "run leaves CLI approval requests pending without inventing an adapter-operation Awaiting Approval status" {
   write_backlog <<'JSON'
 {"tickets":[
@@ -3462,6 +3613,76 @@ SCRIPT
   [ "$first_mode" = "dangerous" ]
   [ "$second_mode" = "dangerous" ]
   [ "$first_path" = "$second_path" ]
+}
+
+@test "run stops repeated granted capability requests at the configured attempt limit" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=2
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"repeated permission request","description":"Do not loop forever after grants.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/permission.json"
+{
+  "type":"permission",
+  "subtype":"command_escalation",
+  "summary":"The worker keeps asking for the same grant.",
+  "justification":"Exercise the retry bound.",
+  "requested_action":"Grant the request once.",
+  "risk":"low"
+}
+
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --dangerous --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "capability_retry_exhausted" ]
+  [ "$(jq -r '.evidence.automated_repair_exhausted' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "run caps total capability grants across intervening ordinary failures" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=2
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"alternating capability requests","description":"Capability grants must stay bounded across other failures.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "$ORCHESTRATOR_ATTEMPT" in
+  1)
+    mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+    printf '{"type":"permission","subtype":"command_escalation","requested_action":"Grant one command.","risk":"low"}\n' > "$ORCHESTRATOR_REQUESTS_DIR/request.json"
+    ;;
+  2)
+    printf 'ordinary worker failure between grants\n' >&2
+    exit 9
+    ;;
+  *)
+    mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+    printf '{"type":"bootstrap","subtype":"temp_root","requested_action":"Prepare the ticket temp root.","risk":"low"}\n' > "$ORCHESTRATOR_REQUESTS_DIR/request.json"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --dangerous --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 3 ]
+  [ "$(jq -r '.tickets["1"].capability_grant_count' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "capability_retry_exhausted" ]
+  [ "$(jq -r '.evidence.total_capability_grants' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" -eq 2 ]
 }
 
 @test "run integrates completed runtime capability requests as pending proof in dangerous mode" {

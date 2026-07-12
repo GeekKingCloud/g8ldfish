@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Simplified failed-run output to show root problems in plain language with a recommended fix and reusable agent prompt, while collapsing dependency-only blockers and retaining technical artifacts in JSON and verbose output.
+- Added bounded autonomous repair for diagnosed acceptance and product-behavior failures, carrying validated repair context into a preserved-candidate retry before a fresh-candidate retry.
+- Hardened capability recovery by rejecting unsupported request types, capping repeated grants, and allowing tickets unaffected by a missing preflight capability to continue.
+- Expanded normal failure output with plain-language statuses, automatic-attempt history, remaining obligations, reusable agent prompts, exact ticket-scoped retry commands, and collapsed dependency-only blockers while retaining technical artifacts in JSON and verbose output.
 - Added `g8ldfish clean --keep latest|RUN_ID` to preserve one active run as a complete retry source while cleaning other run state, including overlap-safe protection for its ticket cohort.
 - Changed clean branch closeout to delete unfinished run integration branches only after successful evidence archival while retaining finalized successful integration branches.
 - Fixed clean worker branches with agent-created commits being misclassified as already satisfied, which discarded verified ticket work before integration.

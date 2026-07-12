@@ -62,7 +62,10 @@ _check_issue_next_step() {
       printf 'Grant or attach the required target runtime, then g8ldfish resume %s' "$run_id"
       ;;
     manual_review:*:*|*:manual_review:*)
-      printf 'Fix the issue described above, then run g8ldfish retry %s --backlog' "$run_id"
+      printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+      ;;
+    repair_then_retry:*:*)
+      printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
       ;;
     *)
       if [[ "$category" == 'blocked' ]]; then
@@ -113,8 +116,8 @@ _check_next_steps_json() {
           steps_json="$(jq -nc --arg pr_message "$(printf '%s\n' "$summary_json" | jq -r '.pr_message_file // empty')" '[{ticket_id:null,category:"run",reason:"completed",recommended_next_step:"review_pr",command:(if $pr_message == "" then "Review the completed run summary." else "Review PR message: " + $pr_message end)}]')"
         elif [[ "$(printf '%s\n' "$summary_json" | jq -r '.spec_reevaluation.status // empty')" == 'unconfirmed' ]]; then
           steps_json="$(jq -nc \
-            --arg fix "$(printf '%s\n' "$summary_json" | jq -r '.recovery.recommended_fix // "Rerun the final review before preparing a PR."')" \
-            '[{ticket_id:null,category:"run",reason:"final_review_unconfirmed",recommended_next_step:"final_review_recovery",command:$fix}]')"
+            --arg run_id "$run_id" \
+            '[{ticket_id:null,category:"run",reason:"final_review_unconfirmed",recommended_next_step:"final_review_recovery",command:("g8ldfish check " + $run_id + " --fix")}]')"
         else
           steps_json='[{"ticket_id":null,"category":"run","reason":"completed","recommended_next_step":"none","command":"No retry needed."}]'
         fi
@@ -169,6 +172,7 @@ _check_pre_summary_report_json() {
   fi
   adapter_artifacts_json="$(_check_adapter_artifacts_json "$run_id")"
   issue_json="$(jq -nc \
+    --arg run_id "$run_id" \
     --arg run_dir "$run_dir" \
     --arg state_file "$state_file" \
     --argjson adapter_artifacts "$adapter_artifacts_json" \
@@ -180,7 +184,12 @@ _check_pre_summary_report_json() {
       phase: "startup",
       reason: "summary_missing",
       summary: "This run stopped before summary.json was written. The failure happened before normal finalization, so check is using state and runtime artifacts instead.",
+      what_goldfish_tried: "Goldfish preserved startup state and inspected available adapter artifacts.",
+      recommended_fix: "Correct the startup or adapter error shown by g8ldfish check --json, then resume this run.",
+      agent_fix_prompt: ("Diagnose g8ldfish run " + $run_id + " before summary creation. Inspect state.json and runtime/adapter output artifacts, correct the startup or adapter failure without weakening schema checks, then run: g8ldfish resume " + $run_id),
       recommended_next_step: "inspect_pre_summary_failure",
+      unmet_acceptance: ["Run startup must complete and write summary.json."],
+      unmet_proof: [],
       run_dir: $run_dir,
       state_file: (if $state_file == "" then null else $state_file end),
       evidence: {
@@ -195,7 +204,7 @@ _check_pre_summary_report_json() {
     category: "run",
     reason: "summary_missing",
     recommended_next_step: "inspect_pre_summary_failure",
-    command: ("Inspect g8ldfish check " + $run_id + " --json, then fix the pre-summary error and rerun or resume intentionally.")
+    command: ("g8ldfish resume " + $run_id)
   }]')"
 
   jq -nc \
@@ -374,9 +383,12 @@ _check_ticket_report_json() {
       reason:$reason,
       summary:$summary,
       error: ($result.error // null),
+      attempt: ($result.attempt // $state.worker.attempt // 0),
       recommended_fix: ($result.recommended_fix // null),
       agent_fix_prompt: ($result.agent_fix_prompt // null),
       recommended_next_step:$recommended_next_step,
+      unmet_acceptance: ($result.unmet_acceptance // []),
+      unmet_proof: ($result.unmet_proof // []),
       log_file:$log_file,
       completion_report_file:$completion_report_file,
       verification_level: ($result.verification_level // $state.verification_level // null),
@@ -623,17 +635,44 @@ _check_run_agent_fix_json() {
 }
 
 # ── Output Rendering ──────────────────────────────────────────────────────────
+_check_human_run_status() {
+  case "${1:-}" in
+    completed) printf 'completed' ;;
+    active) printf 'in progress' ;;
+    blocked|partial_failure) printf 'needs attention' ;;
+    awaiting_approval) printf 'waiting for approval' ;;
+    completed_pending_proof) printf 'waiting for proof' ;;
+    no_ready_tickets) printf 'no ready tickets' ;;
+    pre_summary_failure) printf 'stopped before startup completed' ;;
+    '') printf '-' ;;
+    *) printf '%s' "${1//_/ }" ;;
+  esac
+}
+
+_check_human_review_status() {
+  case "${1:-}" in
+    accomplished) printf 'passed' ;;
+    partially_accomplished) printf 'incomplete' ;;
+    not_accomplished) printf 'failed' ;;
+    unconfirmed) printf 'not confirmed' ;;
+    not_run|'') printf 'not started' ;;
+    *) printf '%s' "${1//_/ }" ;;
+  esac
+}
+
 _print_check_report() {
   local report_json="$1"
-  local summary_file
+  local summary_file raw_status raw_review
 
   print_banner 'g8ldfish check'
   print_field 'Run' "$(printf '%s\n' "$report_json" | jq -r '.run_id')"
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.scope // "run"')" == "ticket" ]]; then
     print_field 'Ticket' "$(printf '%s\n' "$report_json" | jq -r '.ticket_id')"
   fi
-  print_field 'Status' "$(printf '%s\n' "$report_json" | jq -r '.status')"
-  print_field 'Final review' "$(printf '%s\n' "$report_json" | jq -r '.spec_reevaluation.status // "-"')"
+  raw_status="$(printf '%s\n' "$report_json" | jq -r '.status // empty')"
+  raw_review="$(printf '%s\n' "$report_json" | jq -r '.spec_reevaluation.status // empty')"
+  print_field 'Status' "$(_check_human_run_status "$raw_status")"
+  print_field 'Final review' "$(_check_human_review_status "$raw_review")"
   print_field 'PR readiness' "$(printf '%s\n' "$report_json" | jq -r 'if .ready_for_pr == true then "ready" elif .ready_for_pr == false then "not ready" else "-" end')"
   print_field 'Completed' "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
   print_field 'Failed' "$(printf '%s\n' "$report_json" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
@@ -659,23 +698,34 @@ _print_check_report() {
 
 _print_check_recovery_guidance() {
   local report_json="$1"
+  local attempts what_remains next_command
 
   _out ''
   print_section 'Recovery Guidance'
-  if [[ "$(printf '%s\n' "$report_json" | jq -r '.next_steps[0].reason // empty')" != '' ]]; then
-    print_field 'Reason' "$(printf '%s\n' "$report_json" | jq -r '.next_steps[0].reason')"
+  if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.reason // empty')" != '' ]]; then
+    print_field 'What happened' "$(printf '%s\n' "$report_json" | jq -r '.recovery.reason')"
   fi
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.error // empty')" != '' ]]; then
     print_field 'Error' "$(printf '%s\n' "$report_json" | jq -r '.recovery.error')"
   fi
+  attempts="$(printf '%s\n' "$report_json" | jq -r '.spec_reevaluation.final_review_attempts // .recovery.round // 0')"
+  if [[ "$attempts" =~ ^[0-9]+$ && "$attempts" -gt 0 ]]; then
+    print_field 'What Goldfish tried' "$attempts final-review attempt(s)"
+  else
+    print_field 'What Goldfish tried' 'Goldfish preserved the run artifacts and generated recovery guidance.'
+  fi
+  what_remains="$(printf '%s\n' "$report_json" | jq -r '((.spec_reevaluation.why_not // []) | first) // .recovery.reason // "Final review still needs confirmation."')"
+  print_field 'What remains' "$what_remains"
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix // empty')" != '' ]]; then
     print_field 'Recommended fix' "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix')"
   fi
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.recovery.agent_fix_prompt // empty')" != '' ]]; then
     _out ''
-    print_section 'Agent Fix Prompt'
+    print_section 'Reusable Agent Prompt'
     printf '%s\n' "$report_json" | jq -r '.recovery.agent_fix_prompt'
   fi
+  next_command="$(printf '%s\n' "$report_json" | jq -r '.next_steps[0].command // empty')"
+  [[ -z "$next_command" ]] || print_field 'Next command' "$next_command"
 }
 
 _print_check_issues() {
@@ -716,13 +766,29 @@ _print_check_issues() {
       done
     else
       printf '%s\n' "$report_json" | jq -r '
-        .issues[]
+        . as $report
+        | $report.issues[]
           | select((.reason // "") != "await_dependencies")
+          | . as $issue
+          | (($report.next_steps // []) | map(select((.ticket_id // null) == ($issue.id // null))) | first | .command // "") as $command
+          | ((.evidence.automated_repair_attempts // .attempt // 0) | tonumber) as $attempts
           | "  " + (if (.id // null) == null then "Run needs attention" else "Ticket " + (.id | tostring) + " needs attention" end)
           + "\n    What happened: " + ((.summary // "") | if . == "" then "No summary was captured." else . end)
+          + (if $attempts > 0 then
+              "\n    What Goldfish tried: " + ($attempts | tostring) + " automatic attempt" + (if $attempts == 1 then "." else "s." end)
+              + (if (.evidence.automated_repair_exhausted // false) then " The configured retry limit was reached." else "" end)
+            elif ((.what_goldfish_tried // "") != "") then "\n    What Goldfish tried: " + .what_goldfish_tried
+            else "\n    What Goldfish tried: Goldfish preserved the failure artifacts for diagnosis." end)
+          + "\n    What remains:"
+          + (if (((.unmet_acceptance // []) | length) + ((.unmet_proof // []) | length)) > 0 then
+              ((.unmet_acceptance // []) | map("\n      - " + .) | join(""))
+              + ((.unmet_proof // []) | map("\n      - " + .) | join(""))
+            elif ((.recommended_fix // "") != "") then "\n      - " + .recommended_fix
+            else "\n      - The recorded ticket failure still needs to be corrected." end)
           + (if ((.error // "") != "") then "\n    Error: " + .error else "" end)
           + (if ((.recommended_fix // "") != "") then "\n    Recommended fix: " + .recommended_fix else "" end)
-          + (if ((.agent_fix_prompt // "") != "") then "\n\n    Agent fix prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
+          + (if ((.agent_fix_prompt // "") != "") then "\n\n    Reusable agent prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
+          + (if $command != "" then "\n\n    Next command: " + $command else "" end)
           + "\n"
       ' | while IFS= read -r line; do
         _out "$line"
@@ -737,10 +803,14 @@ _print_check_issues() {
 
 _print_check_next_steps() {
   local report_json="$1"
-  local next_count
+  local next_count root_issue_count
 
   next_count="$(printf '%s\n' "$report_json" | jq '.next_steps | length')"
   [[ "$next_count" -gt 0 ]] || return 0
+  root_issue_count="$(printf '%s\n' "$report_json" | jq '[.issues[]? | select((.reason // "") != "await_dependencies")] | length')"
+  if [[ "${VERBOSE_OUTPUT:-false}" != 'true' && ( "$root_issue_count" -gt 0 || "$(printf '%s\n' "$report_json" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ) ]]; then
+    return 0
+  fi
   _out ''
   print_section 'Recommended Steps'
   printf '%s\n' "$report_json" | jq -r '

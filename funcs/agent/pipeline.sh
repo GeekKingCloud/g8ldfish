@@ -42,10 +42,12 @@ _recommended_next_step_for_reason() {
   case "$reason" in
     '') printf 'integrate' ;;
     worker_verify_required|worker_verify_timed_out) printf 'retry_continue' ;;
-    acceptance_incomplete) printf 'manual_review' ;;
+    acceptance_incomplete) printf 'retry_continue' ;;
     target_runtime_verification_missing) printf 'await_target_runtime' ;;
     proof_harness_failure|proof_inconclusive) printf 'retry_continue' ;;
-    product_behavior_failed|external_blocker) printf 'manual_review' ;;
+    product_behavior_failed) printf 'retry_continue' ;;
+    invalid_capability_request) printf 'retry_fresh' ;;
+    external_blocker) printf 'manual_review' ;;
     worker_verify_failed) printf 'retry_fresh' ;;
     quality_review_failed|quality_review_timed_out) printf 'retry_fresh' ;;
     quality_review_blocked) printf 'manual_review' ;;

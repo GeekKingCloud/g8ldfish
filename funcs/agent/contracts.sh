@@ -950,7 +950,7 @@ _completion_contract_gate_json() {
         status='failed'
         reason='product_behavior_failed'
         summary='Target-runtime proof ran, but the actual product behavior did not satisfy the ticket promise.'
-        recommended_next_step='manual_review'
+        recommended_next_step='retry_continue'
         proof_status='failed'
         ;;
       *)
@@ -989,7 +989,7 @@ _completion_contract_gate_json() {
       reason='acceptance_incomplete'
       summary='Completion report did not satisfy acceptance, proof, or cleanup obligations.'
     fi
-    recommended_next_step='manual_review'
+    recommended_next_step='retry_continue'
   fi
 
   if [[ "$status" != 'blocked' && "$status" != 'failed' ]]; then
@@ -1016,7 +1016,7 @@ _completion_contract_gate_json() {
       unmet_acceptance:$unmet_acceptance,
       unmet_proof:$unmet_proof
     }')"
-  if [[ "$status" == 'success' || "$reason" == 'acceptance_incomplete' ]]; then
+  if [[ "$status" == 'success' || "$reason" == 'acceptance_incomplete' || "$reason" == 'product_behavior_failed' ]]; then
     completion_assessment_json="$(_completion_assessment_json "$ticket_file" "$report_file" "$verification_contract" "$completion_report" "$deterministic_gate_json" "$assessment_worktree")"
   else
     completion_assessment_json="$(_agent_task_completion_default_json)"
@@ -1045,6 +1045,18 @@ _completion_contract_gate_json() {
       recommended_fix="$assessed_recommended_fix"
       agent_fix_prompt="$assessed_agent_fix_prompt"
       recommended_next_step="${assessed_next_step:-manual_review}"
+      if [[ -n "$assessed_proof_status" ]]; then
+        proof_status="$assessed_proof_status"
+      fi
+    elif [[ "$status" == 'failed' \
+      && ( "$reason" == 'acceptance_incomplete' || "$reason" == 'product_behavior_failed' ) \
+      && "$assessed_status" == 'failed' \
+      && ( "$assessed_reason_code" == 'acceptance_incomplete' || "$assessed_reason_code" == 'product_behavior_failed' ) ]]; then
+      reason="$assessed_reason_code"
+      summary="${assessed_summary:-${assessed_reason:-$summary}}"
+      recommended_fix="$assessed_recommended_fix"
+      agent_fix_prompt="$assessed_agent_fix_prompt"
+      recommended_next_step="${assessed_next_step:-retry_continue}"
       if [[ -n "$assessed_proof_status" ]]; then
         proof_status="$assessed_proof_status"
       fi

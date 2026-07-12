@@ -270,6 +270,13 @@ _worker_request_contract_json() {
     {
       type: "permission|bootstrap|runtime",
       subtype: "command_escalation|git_safe_directory|temp_root|target_runtime_access|project_runtime",
+      valid_combinations: [
+        "permission/command_escalation",
+        "bootstrap/git_safe_directory",
+        "bootstrap/temp_root",
+        "bootstrap/project_runtime",
+        "runtime/target_runtime_access"
+      ],
       summary: "...",
       justification: "...",
       requested_action: "...",

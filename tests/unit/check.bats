@@ -50,9 +50,12 @@ JSON
       "phase": "implement",
       "reason": "agent_timed_out",
       "summary": "Agent execution hit its time budget.",
+      "attempt": 3,
       "recommended_fix": "Give the worker more time and retry the ticket.",
       "agent_fix_prompt": "Finish ticket 14 and verify the incomplete behavior.",
       "recommended_next_step": "retry_continue",
+      "unmet_acceptance": ["The interaction still needs an end-to-end pass."],
+      "unmet_proof": ["No target interaction proof was captured."],
       "log_file": "run-log-14.log",
       "completion_report_file": "completion-14.json",
       "quality_review": {
@@ -74,7 +77,9 @@ JSON
       },
       "evidence": {
         "worker_exit_code": 124,
-        "worker_timeout_seconds": 1200
+        "worker_timeout_seconds": 1200,
+        "automated_repair_attempts": 3,
+        "automated_repair_exhausted": true
       }
     },
     {
@@ -221,14 +226,18 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" == *"g8ldfish check"* ]]
   [[ "$output" == *"Run                 001"* ]]
-  [[ "$output" == *"Status              partial_failure"* ]]
+  [[ "$output" == *"Status              needs attention"* ]]
   [[ "$output" == *"Check report"* ]]
   [[ "$output" == *"Ticket 14 needs attention"* ]]
   [[ "$output" == *"What happened: Agent execution hit its time budget."* ]]
+  [[ "$output" == *"What Goldfish tried: 3 automatic attempts. The configured retry limit was reached."* ]]
+  [[ "$output" == *"What remains:"* ]]
+  [[ "$output" == *"No target interaction proof was captured."* ]]
   [[ "$output" == *"Recommended fix: Give the worker more time and retry the ticket."* ]]
-  [[ "$output" == *"Agent fix prompt:"* ]]
+  [[ "$output" == *"Reusable agent prompt:"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 14 --scale"* ]]
   [[ "$output" == *"Waiting: 1 ticket(s) will continue after the issue above is fixed."* ]]
-  [[ "$output" == *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
+  [[ "$output" != *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
   [[ "$output" != *"Ticket 18: Finish or rerun unfinished dependencies"* ]]
 }
 
@@ -285,11 +294,14 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Status              pre_summary_failure"* ]]
+  [[ "$output" == *"Status              stopped before startup completed"* ]]
   [[ "$output" == *"Summary             not written"* ]]
   [[ "$output" == *"Run needs attention"* ]]
   [[ "$output" == *"What happened: This run stopped before summary.json was written."* ]]
-  [[ "$output" == *"Inspect g8ldfish check 001 --json, then fix the pre-summary error and rerun or resume intentionally."* ]]
+  [[ "$output" == *"What Goldfish tried: Goldfish preserved startup state and inspected available adapter artifacts."* ]]
+  [[ "$output" == *"Run startup must complete and write summary.json."* ]]
+  [[ "$output" == *"Reusable agent prompt:"* ]]
+  [[ "$output" == *"Next command: g8ldfish resume 001"* ]]
   [[ "$output" != *"Ticket null"* ]]
   [[ "$output" != *"has no summary yet"* ]]
 }
@@ -301,16 +313,19 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Final review        unconfirmed"* ]]
+  [[ "$output" == *"Final review        not confirmed"* ]]
   [[ "$output" == *"PR readiness        not ready"* ]]
   [[ "$output" == *"Failed              -"* ]]
   [[ "$output" == *"Blocked             -"* ]]
   [[ "$output" == *"Pending proof       -"* ]]
   [[ "$output" == *"Awaiting approval   -"* ]]
   [[ "$output" == *"Recovery Guidance"* ]]
+  [[ "$output" == *"What Goldfish tried"* ]]
+  [[ "$output" == *"What remains"* ]]
   [[ "$output" == *"Recommended fix"* ]]
-  [[ "$output" == *"Agent Fix Prompt"* ]]
-  [[ "$output" == *"final_review_unconfirmed"* ]]
+  [[ "$output" == *"Reusable Agent Prompt"* ]]
+  [[ "$output" == *"g8ldfish check 001 --fix"* ]]
+  [[ "$output" != *"final_review_unconfirmed"* ]]
   [[ "$output" != *"No retry needed."* ]]
 }
 

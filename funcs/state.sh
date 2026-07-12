@@ -364,6 +364,24 @@ _state_record_verification() {
   mv "$(_run_state_file).tmp" "$(_run_state_file)"
 }
 
+_state_increment_ticket_capability_grants() {
+  local ticket_id="$1"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg timestamp "$(_timestamp)" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {id:$id,title:$id,verification:{},history:[],phase_history:[]})
+        | .capability_grant_count = ((.capability_grant_count // 0) + 1)
+        | .updated_at = $timestamp
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+  jq -r --arg id "$ticket_id" '.tickets[$id].capability_grant_count' "$(_run_state_file)"
+}
+
 _state_sync_result_metadata() {
   local ticket_id="$1" result_file="$2"
   [[ -f "$(_run_state_file)" ]] || _state_init

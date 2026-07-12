@@ -144,6 +144,7 @@ _capability_preflight_inferred_requirements_json() {
         kind: .[0].kind,
         required: (any(.[]; .required == true)),
         sources: (map(.source) | unique),
+        global_scope: (any(.[]; .source == "spec")),
         source_ticket_ids: (map(.source_ticket_ids[]) | unique),
         evidence: (map(.evidence) | unique),
         probe: .[0].probe,
@@ -382,9 +383,26 @@ _run_capability_preflight_json() {
   printf '%s\n' "$preflight_json"
 }
 
+_capability_preflight_blocked_ticket_ids_json() {
+  local preflight_json="$1"
+  printf '%s\n' "$preflight_json" | jq -c '
+    ([.capabilities[]?
+      | select(.required == true and (.status != "available" and .status != "not_required"))]) as $blocked
+    | ([
+      $blocked[]
+      | .source_ticket_ids[]?
+      | tostring
+    ] | unique) as $owned
+    | if any($blocked[]; (.global_scope // false) == true or ((.source_ticket_ids // []) | length) == 0)
+      then ((.pending_ticket_ids // []) | map(tostring) | unique)
+      elif ($owned | length) > 0 then $owned
+      else ((.pending_ticket_ids // []) | map(tostring) | unique)
+      end'
+}
+
 _capability_preflight_write_blocked_results() {
   local preflight_json="$1" pending_json="$2"
-  local ticket_id ticket_file result_file blocker_summary
+  local ticket_id ticket_file result_file blocker_summary ticket_capabilities_json recommended_fix agent_fix_prompt
 
   blocker_summary="$(printf '%s\n' "$preflight_json" | jq -r '.decision.summary')"
   while IFS= read -r ticket_id || [[ -n "$ticket_id" ]]; do
@@ -393,10 +411,28 @@ _capability_preflight_write_blocked_results() {
     ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
     result_file="$RUN_DIR/results/${ticket_id}.json"
     [[ -s "$ticket_file" ]] || _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
+    ticket_capabilities_json="$(printf '%s\n' "$preflight_json" | jq -c --arg id "$ticket_id" '[
+      .capabilities[]?
+      | select(.required == true and (.status != "available" and .status != "not_required"))
+      | select((.global_scope // false) == true or ((.source_ticket_ids // [] | map(tostring) | index($id)) != null))
+    ]')"
+    blocker_summary="$(printf '%s\n' "$ticket_capabilities_json" | jq -r '
+      if length == 0 then "This ticket is missing a required runtime or tool."
+      else "This ticket cannot start because the machine is missing: " + (map(.detail // .id) | join("; ")) end')"
+    recommended_fix="$(printf '%s\n' "$ticket_capabilities_json" | jq -r '
+      if length == 0 then "Install or configure the required runtime or tool, then resume this run."
+      else "Install or configure " + (map(.id + (if (.command // null) == null then "" else " (command: " + .command + ")" end)) | join(", ")) + ", confirm it is available on PATH, then resume this run." end')"
+    agent_fix_prompt="$(printf '%s\n' "$ticket_capabilities_json" | jq -r --arg run "$RUN_ID" --arg project "$PROJECT_ROOT" '
+      "Prepare " + $project + " so Goldfish can continue. Required capabilities:\n" +
+      (if length == 0 then "- Inspect the capability preflight artifact for the missing requirement."
+       else map("- " + .id + ": " + (.detail // "missing") + (if (.command // null) == null then "" else "; expected command: " + .command end)) | join("\n") end) +
+      "\nInstall or configure only the missing prerequisites. Do not weaken tests or replace real runtime proof with a stub. Verify each prerequisite, then run: g8ldfish resume " + $run')"
     jq -n \
       --arg id "$ticket_id" \
       --arg title "$(jq -r '.title // .id // ""' "$ticket_file")" \
       --arg summary "$blocker_summary" \
+      --arg recommended_fix "$recommended_fix" \
+      --arg agent_fix_prompt "$agent_fix_prompt" \
       --arg preflight_file "$(_capability_preflight_file)" \
       --argjson preflight "$preflight_json" \
       '{
@@ -406,6 +442,8 @@ _capability_preflight_write_blocked_results() {
         reason:"runtime_capability_preflight_blocked",
         phase:"blocked",
         summary:$summary,
+        recommended_fix:$recommended_fix,
+        agent_fix_prompt:$agent_fix_prompt,
         recommended_next_step:"resolve_runtime_capabilities",
         block_classification:"runtime_required",
         proof_status:"blocked",

@@ -232,7 +232,7 @@ Final reevaluation has its own retry budget because it is the last PR trust gate
 
 g8ldfish does not install or inject coding-agent skills. Each selected coding-agent adapter runs through that agent's own CLI and normal working environment, so workers can use skills available to that local agent setup. Skills do not cross agent brands; project-local skills must be present where the selected agent normally discovers them, including inside the worker worktree when the agent expects project-scoped skill files.
 
-g8ldfish exports ticket, prompt, run, worktree, and report file paths to each worker. Workers run on the same OS as the g8ldfish process. Before workers start, `run` performs a local runtime capability preflight against the selected ready tickets and current spec. Missing required build/runtime tools such as Unreal, Godot, Unity, Android SDK, Docker, Node/npm, or Python block the run before any worker or integration worktree starts. Missing target proof runtimes are recorded as pending target proof when implementation can still proceed honestly.
+g8ldfish exports ticket, prompt, run, worktree, and report file paths to each worker. Workers run on the same OS as the g8ldfish process. Before workers start, `run` performs a local runtime capability preflight against the selected ready tickets and current spec. Missing required build/runtime tools such as Unreal, Godot, Unity, Android SDK, Docker, Node/npm, or Python block only the tickets that require them when ticket ownership is known; unrelated ready work can continue. If ownership cannot be determined safely, the preflight fails closed for the selected queue. Missing target proof runtimes are recorded as pending target proof when implementation can still proceed honestly.
 
 For human operators, `g8ldfish run` prints progress logs while the run is moving unless `--quiet` is set. These logs announce queue loading, stale-ticket recovery, batch starts, ticket assignment, worker launch, worker progress markers, quality review, verification, integration, retries, blocked tickets, and final summary status. With `--json`, the final summary stays on stdout and progress logs go to stderr.
 
@@ -423,6 +423,11 @@ g8ldfish check --json
 | `--quiet`   | `-q`     |            | Suppress human-readable output                           |
 
 The command asks the selected coding agent to turn the run artifacts into a human-readable report under `.g8ldfish/internal/orchestrator/runs/<id>/check_reports/<report-number>/report.md`. Normal output explains each root problem, recommends a fix, provides a reusable agent prompt when repair work is needed, and collapses dependency-only blockers into one waiting count. `--json` and `VERBOSE_OUTPUT=true` retain machine reason codes, evidence paths, and detailed ticket artifacts. Concrete next-step commands remain visible in every mode.
+
+During a run, diagnosed acceptance failures and real product-behavior failures do not stop at the first bad candidate. Goldfish first retries the preserved candidate with the assessor's repair instruction, then may start a clean candidate from the current integration state. These attempts share the configured `MAX_FAILURES` bound. If that bound is exhausted, normal output states what failed, what Goldfish tried, what remains, the recommended repair, a reusable prompt for another coding agent, and the exact ticket-scoped retry command. Unrelated backlog tickets are not included in that command.
+
+Worker capability requests use fixed pairs: `permission/command_escalation`, `bootstrap/git_safe_directory`, `bootstrap/temp_root`, `bootstrap/project_runtime`, or `runtime/target_runtime_access`. Goldfish rejects mismatched or unknown pairs instead of guessing the worker's intent.
+Each ticket attempt may write one request file. Both repeated identical grants and total capability grants are capped by `MAX_FAILURES`.
 
 `--ticket` scopes the deterministic check JSON and coding-agent report to one ticket. It can diagnose a ticket from `state.json`, `results/<ticket>.json`, ticket artifacts, completion reports, and attempt logs even before the run has written a final summary.
 

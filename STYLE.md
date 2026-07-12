@@ -152,6 +152,7 @@ done
 - Keep machine-readable output behind `--json`.
 - Use `_log` or `_run_log` for progress logs that may happen inside output-producing helpers; those logs go to stderr and do not contaminate command substitutions or JSON stdout.
 - Long-running orchestration should log start/finish movement for queues, batches, tickets, workers, verification, integration, retries, and blocked states unless `--quiet` is set.
+- Normal failure output is an operator handoff, not a dump of internal enums. Use plain-language status labels and present `What happened`, `What Goldfish tried`, `What remains`, `Recommended fix`, `Reusable agent prompt`, and `Next command` in that order. Keep canonical reason codes and artifact paths in JSON or verbose output.
 - Use `_error` for fatal script errors.
 - Keep menu/help wording visually consistent with the real CLI output.
 - When `jq -r` output is fed into shell variables, loops, prompts, or comparisons, use shared text-normalization helpers instead of assuming LF-only output.
