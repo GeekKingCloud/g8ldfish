@@ -343,8 +343,10 @@ _agent_task_validate_completion_assessment() {
 
 # ── Quality Review Validation ─────────────────────────────────────────────────
 _agent_task_quality_review_default_json() {
-  jq -nc '{
+  local candidate_sha="${1:-}"
+  jq -nc --arg candidate_sha "$candidate_sha" '{
     ok:false,
+    candidate_sha:$candidate_sha,
     status:"failed",
     error:"Quality review unavailable.",
     highest_severity:"none",
@@ -356,24 +358,31 @@ _agent_task_quality_review_default_json() {
 }
 
 _agent_task_validate_quality_review() {
-  local output_file="$1"
+  local output_file="$1" profile="${2:-medium}" expected_candidate_sha="${3:-}" output_bytes
   if [[ ! -s "$output_file" ]]; then
-    _agent_task_quality_review_default_json
+    _agent_task_quality_review_default_json "$expected_candidate_sha"
+    return 0
+  fi
+  output_bytes="$(wc -c < "$output_file" 2>/dev/null || printf '0')"
+  if [[ ! "$output_bytes" =~ ^[0-9]+$ || "$output_bytes" -gt 65536 ]]; then
+    _agent_task_quality_review_default_json "$expected_candidate_sha"
     return 0
   fi
   if ! jq -e '
     type == "object"
     and ((.ok // false) | type == "boolean")
     and (
-      (.ok == false and ((.error // "") | type == "string"))
+      (.ok == false and ((.error // "") | type == "string" and length > 0 and length <= 2000))
       or
       (.ok == true
+       and ((.candidate_sha // "") | type == "string" and length > 0)
        and ((.status // "") as $status | ($status == "passed" or $status == "failed" or $status == "blocked"))
        and ((.highest_severity // "none") as $severity | (
           $severity == "none" or $severity == "critical" or $severity == "high" or
           $severity == "medium" or $severity == "low" or $severity == "nit"
        ))
        and ((.findings // []) | type == "array")
+       and ((.findings // []) | length <= 5)
        and all(.findings[]?;
           type == "object"
           and ((.severity // "") as $severity | (
@@ -382,15 +391,16 @@ _agent_task_validate_quality_review() {
           ))
           and ((.category // "") as $category | (
             $category == "security" or $category == "correctness" or $category == "verification" or
-            $category == "tests" or $category == "cleanup" or $category == "docs" or
+            $category == "tests" or $category == "integration" or $category == "cleanup" or $category == "docs" or
             $category == "maintainability"
           ))
-          and ((.evidence // "") | type == "string")
-          and ((.impact // "") | type == "string")
-          and ((.fix // "") | type == "string")
+          and ((.evidence // "") | type == "string" and length > 0 and length <= 4000)
+          and ((.impact // "") | type == "string" and length > 0 and length <= 2000)
+          and ((.fix // "") | type == "string" and length > 0 and length <= 2000)
+          and ((.closure_condition // "") | type == "string" and length > 0 and length <= 2000)
        )
-       and ((.summary // "") | type == "string")
-       and ((.cap_reason // "") | type == "string")
+       and ((.summary // "") | type == "string" and length > 0 and length <= 2000)
+       and ((.cap_reason // "") | type == "string" and length <= 500)
        and ((.recommended_next_step // "") as $next | (
           $next == "integrate" or $next == "retry_continue" or $next == "retry_fresh" or
           $next == "await_target_runtime" or $next == "await_approval" or
@@ -399,16 +409,143 @@ _agent_task_validate_quality_review() {
        )))
     )
   ' "$output_file" > /dev/null 2>&1; then
-    _agent_task_quality_review_default_json
+    _agent_task_quality_review_default_json "$expected_candidate_sha"
+    return 0
+  fi
+  jq -c --arg profile "$profile" --arg expected_candidate_sha "$expected_candidate_sha" '
+    def severity_rank:
+      if . == "critical" then 5
+      elif . == "high" then 4
+      elif . == "medium" then 3
+      elif . == "low" then 2
+      elif . == "nit" then 1
+      else 0 end;
+    def severity_name:
+      if . == 5 then "critical"
+      elif . == 4 then "high"
+      elif . == 3 then "medium"
+      elif . == 2 then "low"
+      elif . == 1 then "nit"
+      else "none" end;
+    ([.findings[]?.severity | severity_rank] | max // 0) as $max_rank
+    | ($max_rank | severity_name) as $derived_severity
+    | (($profile == "low" and $max_rank >= 4)
+       or ($profile == "medium" and $max_rank >= 3)
+       or ($profile == "heavy" and $max_rank >= 2)) as $blocking
+    | (((.ok // false) == true) and ((.candidate_sha // "") != $expected_candidate_sha)) as $candidate_mismatch
+    | (((.ok // false) == true) and ((.highest_severity // "none") != $derived_severity)) as $severity_mismatch
+    | .reported_status = (.status // "failed")
+    | .reported_highest_severity = (.highest_severity // "none")
+    | .highest_severity = $derived_severity
+    | .status = (if $candidate_mismatch or $severity_mismatch or ((.ok // false) == false) then "failed"
+                 elif (.status // "failed") == "blocked" then "blocked"
+                 elif $blocking then "failed"
+                 else "passed" end)
+    | .ok = (if $candidate_mismatch or $severity_mismatch then false else (.ok // false) end)
+    | .error = (if $candidate_mismatch then "Quality review candidate SHA did not match the requested candidate."
+                elif $severity_mismatch then "Quality review highest_severity did not match its findings."
+                else (.error // "") end)
+    | .recommended_next_step = (if .status == "passed" then "integrate"
+                                elif (.recommended_next_step // "") == "integrate" then "retry_fresh"
+                                else (.recommended_next_step // "retry_fresh") end)
+    | . + {
+    findings: (.findings // []),
+    summary: (if ((.summary // "") | length) > 0 then .summary else (.error // "") end),
+    cap_reason: (.cap_reason // ""),
+    candidate_sha: (.candidate_sha // $expected_candidate_sha)
+  }' "$output_file"
+}
+
+# ── Independent Verification Validation ──────────────────────────────────────
+_agent_task_independent_verify_default_json() {
+  local candidate_sha="${1:-}" error="${2:-Independent verification did not produce a usable result.}"
+  jq -nc --arg candidate_sha "$candidate_sha" --arg error "$error" '{
+    ok:false,
+    candidate_sha:$candidate_sha,
+    status:"failed",
+    checks:[{
+      claim:"Independent verification produced a valid, immutable-candidate verdict.",
+      status:"failed",
+      evidence:$error
+    }],
+    findings:[],
+    summary:$error,
+    error:$error,
+    recommended_next_step:"retry_fresh"
+  }'
+}
+
+_agent_task_validate_independent_verify() {
+  local output_file="$1" expected_candidate_sha="$2" output_bytes
+  if [[ ! -s "$output_file" ]]; then
+    _agent_task_independent_verify_default_json "$expected_candidate_sha"
+    return 0
+  fi
+  output_bytes="$(wc -c < "$output_file" 2>/dev/null || printf '0')"
+  if [[ ! "$output_bytes" =~ ^[0-9]+$ || "$output_bytes" -gt 65536 ]]; then
+    _agent_task_independent_verify_default_json "$expected_candidate_sha" 'Independent verification output exceeded the 65536-byte contract limit.'
+    return 0
+  fi
+  if jq -e --arg expected_candidate_sha "$expected_candidate_sha" '
+    type == "object"
+    and .ok == false
+    and .candidate_sha == $expected_candidate_sha
+    and ((.error // "") | type == "string" and length > 0 and length <= 2000)
+  ' "$output_file" > /dev/null 2>&1; then
+    _agent_task_independent_verify_default_json "$expected_candidate_sha" "$(jq -r '.error' "$output_file")"
+    return 0
+  fi
+  if ! jq -e --arg expected_candidate_sha "$expected_candidate_sha" '
+    type == "object"
+    and ((.ok // false) == true)
+    and (.candidate_sha == $expected_candidate_sha)
+    and ((.status // "") as $status | ($status == "passed" or $status == "failed" or $status == "blocked"))
+    and ((.checks // []) | type == "array" and length <= 20)
+    and all(.checks[]?;
+      type == "object"
+      and ((.claim // "") | type == "string" and length > 0 and length <= 1000)
+      and ((.status // "") as $status | ($status == "passed" or $status == "failed" or $status == "not_run"))
+      and ((.evidence // "") | type == "string" and length > 0 and length <= 4000))
+    and ((.findings // []) | type == "array" and length <= 20)
+    and all(.findings[]?;
+      type == "object"
+      and ((.severity // "") as $severity | (
+        $severity == "critical" or $severity == "high" or $severity == "medium" or
+        $severity == "low" or $severity == "nit"))
+      and ((.category // "") as $category | (
+        $category == "security" or $category == "correctness" or $category == "verification" or
+        $category == "tests" or $category == "integration" or $category == "cleanup" or
+        $category == "docs" or $category == "maintainability"))
+      and ((.evidence // "") | type == "string" and length > 0 and length <= 4000)
+      and ((.impact // "") | type == "string" and length > 0 and length <= 2000)
+      and ((.fix // "") | type == "string" and length > 0 and length <= 2000)
+      and ((.closure_condition // "") | type == "string" and length > 0 and length <= 2000))
+    and ((.summary // "") | type == "string" and length > 0 and length <= 2000)
+    and ((.recommended_next_step // "") as $next | (
+      $next == "integrate" or $next == "retry_continue" or $next == "retry_fresh" or
+      $next == "await_target_runtime" or $next == "manual_review"))
+    and (if .status == "passed" then
+      ((.checks | length) > 0)
+      and all(.checks[]; .status == "passed")
+      and all(.findings[]?; .severity == "low" or .severity == "nit")
+      and .recommended_next_step == "integrate"
+    elif .status == "blocked" then
+      any(.checks[]?; .status == "not_run")
+      and .recommended_next_step != "integrate"
+    else
+      (any(.checks[]?; .status == "failed") or any(.findings[]?; .severity == "critical" or .severity == "high" or .severity == "medium"))
+      and .recommended_next_step != "integrate"
+    end)
+  ' "$output_file" > /dev/null 2>&1; then
+    _agent_task_independent_verify_default_json "$expected_candidate_sha"
     return 0
   fi
   jq -c '. + {
-    status: (.status // "failed"),
-    highest_severity: (.highest_severity // "none"),
-    findings: (.findings // []),
-    summary: (.summary // ""),
-    cap_reason: (.cap_reason // ""),
-    recommended_next_step: (.recommended_next_step // "retry_fresh")
+    checks:(.checks // []),
+    findings:(.findings // []),
+    summary:(.summary // ""),
+    error:(.error // ""),
+    recommended_next_step:(.recommended_next_step // "retry_fresh")
   }' "$output_file"
 }
 
@@ -467,7 +604,13 @@ _agent_task_orchestrator_brief_default_json() {
     ok:false,
     error:"Orchestrator brief unavailable.",
     summary:"Normal worker prompt context will be used.",
+    development_role:"Development Specialist",
     brief_markdown:"",
+    binding_requirements:[],
+    implementation_assumptions:[],
+    architecture_constraints:[],
+    owner_decisions:[],
+    owner_questions:[],
     read_first:[],
     implementation_focus:[],
     verification_focus:[],
@@ -490,9 +633,20 @@ _agent_task_validate_orchestrator_brief() {
       (.ok == true
        and ((.summary // "") | type == "string")
        and ((.summary // "") | length <= 500)
+       and ((.development_role // "") | type == "string" and length > 0 and length <= 200)
        and ((.brief_markdown // "") | type == "string")
        and ((.brief_markdown // "") | length > 0)
        and ((.brief_markdown // "") | length <= 4000)
+       and ((.binding_requirements // []) | type == "array" and length <= 12)
+       and all(.binding_requirements[]?; type == "string" and length <= 500)
+       and ((.implementation_assumptions // []) | type == "array" and length <= 12)
+       and all(.implementation_assumptions[]?; type == "string" and length <= 500)
+       and ((.architecture_constraints // []) | type == "array" and length <= 12)
+       and all(.architecture_constraints[]?; type == "string" and length <= 500)
+       and ((.owner_decisions // []) | type == "array" and length <= 12)
+       and all(.owner_decisions[]?; type == "string" and length <= 500)
+       and ((.owner_questions // []) | type == "array" and length <= 12)
+       and all(.owner_questions[]?; type == "string" and length <= 500)
        and ((.read_first // []) | type == "array")
        and ((.read_first // []) | length <= 12)
        and all(.read_first[]?; type == "string" and length <= 500)
@@ -512,7 +666,13 @@ _agent_task_validate_orchestrator_brief() {
   fi
   jq -c '. + {
     summary: (.summary // ""),
+    development_role: (.development_role // "Development Specialist"),
     brief_markdown: (.brief_markdown // ""),
+    binding_requirements: (.binding_requirements // []),
+    implementation_assumptions: (.implementation_assumptions // []),
+    architecture_constraints: (.architecture_constraints // []),
+    owner_decisions: (.owner_decisions // []),
+    owner_questions: (.owner_questions // []),
     read_first: (.read_first // []),
     implementation_focus: (.implementation_focus // []),
     verification_focus: (.verification_focus // []),

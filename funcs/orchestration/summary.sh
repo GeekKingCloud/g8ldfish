@@ -497,6 +497,7 @@ _summary_issue_detail_for_id() {
             completion_report_file: ($result.completion_report_file // $ticket.completion_report_file // null),
             verification_level: ($result.verification_level // $ticket.verification_level // null),
             quality_review: ($result.quality_review // $ticket.quality_review // null),
+            independent_verification: ($result.independent_verification // $ticket.independent_verification // null),
             branch: ($result.branch // $ticket.worker.branch // null),
             worktree: ($result.worktree // $ticket.worker.worktree // null),
             evidence: ($result.evidence // {})
@@ -530,6 +531,7 @@ _summary_issue_detail_for_id() {
             completion_report_file: ($ticket.completion_report_file // null),
             verification_level: ($ticket.verification_level // null),
             quality_review: ($ticket.quality_review // null),
+            independent_verification: ($ticket.independent_verification // null),
             branch: ($ticket.worker.branch // null),
             worktree: ($ticket.worker.worktree // null),
             evidence: {}

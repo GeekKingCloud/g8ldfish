@@ -74,7 +74,7 @@ Run lifecycle defaults:
 
 - `g8ldfish run` creates the next fresh run id.
 - `g8ldfish resume`, `g8ldfish resume latest`, and `g8ldfish resume <id>` resume an existing run; unknown bare positionals on `run` fail with guidance to use `resume`.
-- `VERIFICATION_LEVEL` defaults to `medium`; `low` skips extra post-worker review, `medium` reviews and independently verifies higher-risk non-Research successes before integration, and `heavy` reviews and independently verifies every non-Research success before integration.
+- `VERIFICATION_LEVEL` defaults to `medium`; `low` skips extra post-worker review, `medium` uses one result-aware risk decision to require both quality review and independent verification for higher-risk non-Research successes, and `heavy` requires both gates for every non-Research success before integration.
 - A run is finalized only after the backlog is complete.
 - The integration branch is run-scoped. `G8LDFISH_BRANCH` is the branch prefix, defaults to `g8ldfish`, and produces branches such as `g8ldfish_001` and `g8ldfish_002` as durable PR source branches for integrated ticket commits.
 - Successful runs remove their own run-scoped `tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written.
@@ -111,6 +111,15 @@ Run lifecycle defaults:
 - Process registry and command-lock records bind their PID to a launch identity. Cleanup and cancellation must revalidate that identity before signaling; PID reuse removes only the stale record, while missing or unverifiable identity fails closed.
 
 ## Worker environment
+
+g8ldfish uses development-specific responsibilities without requiring a role registry or a particular coding-agent product:
+
+- The run-level orchestrator brief acts as Technical Product Owner and Chief Architect. It translates existing product and architecture context into binding requirements, explicit assumptions, constraints, resolved authoritative owner decisions, unresolved owner questions that require escalation, and the appropriate development specialty. It must not invent requirements or reprioritize the ticket.
+- The ticket worker acts as the assigned Development Specialist, such as a frontend, backend, platform, design-system, database, or test engineer. Ticket disciplines guide the specialty; they do not grant product or architecture authority.
+- Post-worker quality review acts as the QA Lead. It reports a bounded set of material, evidence-backed findings with closure conditions. Core derives the pass/block result from the configured verification level and the actual findings rather than trusting a contradictory self-reported verdict.
+- Independent verification acts as the Verification Engineer. It receives the exact candidate SHA in a fresh inspection worktree, must not repair the candidate or create any worktree-local state, and must return a bounded structured verdict with checks and findings. When `VERIFY_CMD` is configured, Goldfish runs it in a second fresh worktree at the same SHA so agent-created ignored artifacts cannot contaminate shell-owned proof. A malformed verdict, SHA mismatch, mutation, failed check, or blocking finding fails closed.
+
+These are authority and review boundaries, not extra permanent agents. Existing adapter/model routing remains independent of the role assigned to a turn.
 
 Every g8ldfish-launched coding agent prompt must tell the agent to read every project-owned `AGENTS.md` file before changing files, running verification, or making workflow decisions. The prompt must cover both the active worktree and the project root, include root and nested `AGENTS.md` files, require re-checking for nested files under paths the agent will inspect or edit, and require following pointer files or shared instruction entry points referenced by those files.
 

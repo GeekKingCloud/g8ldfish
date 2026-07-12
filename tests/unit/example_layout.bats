@@ -164,6 +164,11 @@ setup() {
           (.evidence.coding_agent | type == \"string\") and
           (.evidence.coding_agent_model | type == \"string\") and
           (.evidence.coding_agent_route.adapter == .evidence.coding_agent) and
+          (.candidate_sha == .commit_sha) and
+          (.post_worker_gate_decision.review_required == .post_worker_gate_decision.verify_required) and
+          (.post_worker_gate_decision.candidate_range.candidate_sha == .candidate_sha) and
+          (.quality_review.candidate_sha == .candidate_sha) and
+          ((.independent_verification // {candidate_sha:.candidate_sha}).candidate_sha == .candidate_sha) and
           (.retry_mode | type == \"string\") and
           (.verification_contract.completion_mode | type == \"string\") and
           (.completion_report.verdict == \"complete\")
@@ -173,6 +178,11 @@ setup() {
           [[ -n "$artifact_path" ]] || continue
           test -f ".g8ldfish.example/${artifact_path#.g8ldfish/}"
         done
+        verifier_artifact="$(jq -r ".evidence.independent_verify_report // empty" "$result_file")"
+        if [[ -n "$verifier_artifact" ]]; then
+          test -f ".g8ldfish.example/${verifier_artifact#.g8ldfish/}"
+          jq -e --arg candidate_sha "$(jq -r ".candidate_sha" "$result_file")" ".candidate_sha == \$candidate_sha and .status == \"passed\"" ".g8ldfish.example/${verifier_artifact#.g8ldfish/}" >/dev/null
+        fi
       done
   '
   [ "$status" -eq 0 ]

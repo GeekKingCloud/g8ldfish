@@ -196,7 +196,13 @@ JSON
 {
   "ok": true,
   "summary": "Keep the canvas shell small and verifiable.",
+  "development_role": "Frontend Engineer",
   "brief_markdown": "Read the canvas shell first, keep the implementation narrow, and prove keyboard control locally.",
+  "binding_requirements": ["Keep the ticket bounded to the canvas shell."],
+  "implementation_assumptions": ["The current canvas entry point is reusable."],
+  "architecture_constraints": ["Preserve the existing canvas loop."],
+  "owner_decisions": ["Scoring remains out of scope."],
+  "owner_questions": ["Should remapping be planned separately?"],
   "read_first": ["src/game.js"],
   "implementation_focus": ["Build only the static shell requested by this ticket."],
   "verification_focus": ["Run the existing smoke command."],
@@ -246,7 +252,13 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "orchestrator_brief" ]]; then
 {
   "ok": true,
   "summary": "Focus the worker on the shell.",
+  "development_role": "Frontend Engineer",
   "brief_markdown": "Keep the canvas shell narrow and prove the local smoke path.",
+  "binding_requirements": ["Deliver only the requested shell."],
+  "implementation_assumptions": ["The local smoke path remains available."],
+  "architecture_constraints": ["Preserve the existing canvas boundary."],
+  "owner_decisions": [],
+  "owner_questions": [],
   "read_first": ["README.md"],
   "implementation_focus": ["Build the shell only."],
   "verification_focus": ["Run the configured local verification."],
@@ -448,6 +460,7 @@ JSON
   cat > "$TEST_ROOT/quality-review.json" <<'JSON'
 {
   "ok": true,
+  "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "status": "failed",
   "highest_severity": "medium",
   "findings": [
@@ -456,7 +469,8 @@ JSON
       "category": "verification",
       "evidence": "results/1.json lacks proof for changed behavior.",
       "impact": "The ticket could integrate without real evidence.",
-      "fix": "Add and run a focused verification command."
+      "fix": "Add and run a focused verification command.",
+      "closure_condition": "The focused command exercises the changed behavior and passes."
     }
   ],
   "summary": "Verification evidence is incomplete.",
@@ -465,16 +479,89 @@ JSON
 }
 JSON
 
-  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json"'
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.findings[0].category')" = "verification" ]
 
-  printf '{"ok":true,"status":"passed","highest_severity":"critical","findings":[],"summary":"bad","recommended_next_step":"ship"}\n' > "$TEST_ROOT/quality-review.json"
-  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json"'
+  cat > "$TEST_ROOT/quality-review.json" <<'JSON'
+{"ok":true,"candidate_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"passed","highest_severity":"medium","findings":[{"severity":"medium","category":"correctness","evidence":"A material defect remains.","impact":"The candidate is wrong.","fix":"Repair it.","closure_condition":"The failing case passes."}],"summary":"Contradictory pass.","cap_reason":"","recommended_next_step":"integrate"}
+JSON
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "failed" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.recommended_next_step')" = "retry_fresh" ]
+
+  cat > "$TEST_ROOT/quality-review.json" <<'JSON'
+{"ok":true,"candidate_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"failed","highest_severity":"low","findings":[{"severity":"low","category":"maintainability","evidence":"A small cleanup opportunity remains.","impact":"It is nonblocking under medium review.","fix":"Tidy it in a later bounded change.","closure_condition":"The helper is simplified without behavior change."}],"summary":"Over-strict reviewer verdict.","cap_reason":"","recommended_next_step":"retry_fresh"}
+JSON
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "passed" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.recommended_next_step')" = "integrate" ]
+
+  jq '.findings = [.findings[0],.findings[0],.findings[0],.findings[0],.findings[0],.findings[0]]' "$TEST_ROOT/quality-review.json" > "$TEST_ROOT/quality-review-too-many.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review-too-many.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
-  [[ "$output" == *"Quality review did not produce a usable result."* ]]
+
+  printf '{"ok":true,"candidate_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"passed","highest_severity":"critical","findings":[],"summary":"bad","cap_reason":"","recommended_next_step":"integrate"}\n' > "$TEST_ROOT/quality-review.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [[ "$output" == *"highest_severity did not match"* ]]
+
+  printf '{"ok":false,"error":""}\n' > "$TEST_ROOT/quality-review.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.error')" = "Quality review unavailable." ]
+
+  {
+    printf '{"ok":true,"candidate_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"passed","highest_severity":"none","findings":[],"summary":"'
+    head -c 66000 /dev/zero | tr '\0' x
+    printf '","cap_reason":"","recommended_next_step":"integrate"}\n'
+  } > "$TEST_ROOT/quality-review.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+}
+
+@test "independent verification validator binds candidate and enforces verdict semantics" {
+  cat > "$TEST_ROOT/independent-verify.json" <<'JSON'
+{"ok":true,"candidate_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"passed","checks":[{"claim":"Behavior works.","status":"passed","evidence":"Focused command passed."}],"findings":[],"summary":"Verified.","recommended_next_step":"integrate"}
+JSON
+  run_agent_task_helper '_agent_task_validate_independent_verify "$TEST_ROOT/independent-verify.json" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "passed" ]
+
+  cat > "$TEST_ROOT/independent-verify.json" <<'JSON'
+{"ok":true,"candidate_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"failed","checks":[{"claim":"Behavior works.","status":"failed","evidence":"Focused command failed."}],"findings":[{"severity":"high","category":"correctness","evidence":"The failure reproduces.","impact":"The ticket is not complete.","fix":"Repair the behavior.","closure_condition":"The same command passes."}],"summary":"Contradicted.","recommended_next_step":"retry_fresh"}
+JSON
+  run_agent_task_helper '_agent_task_validate_independent_verify "$TEST_ROOT/independent-verify.json" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "failed" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.findings[0].closure_condition')" = "The same command passes." ]
+
+  jq '.candidate_sha = "cccccccccccccccccccccccccccccccccccccccc"' "$TEST_ROOT/independent-verify.json" > "$TEST_ROOT/independent-verify-wrong-sha.json"
+  run_agent_task_helper '_agent_task_validate_independent_verify "$TEST_ROOT/independent-verify-wrong-sha.json" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "failed" ]
+
+  printf '{"ok":false,"candidate_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","error":"Target runtime was unavailable."}\n' > "$TEST_ROOT/independent-verify.json"
+  run_agent_task_helper '_agent_task_validate_independent_verify "$TEST_ROOT/independent-verify.json" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.error')" = "Target runtime was unavailable." ]
+
+  {
+    printf '{"ok":true,"candidate_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"passed","checks":[{"claim":"Behavior works.","status":"passed","evidence":"Focused command passed."}],"findings":[],"summary":"'
+    head -c 66000 /dev/zero | tr '\0' x
+    printf '","recommended_next_step":"integrate"}\n'
+  } > "$TEST_ROOT/independent-verify.json"
+  run_agent_task_helper '_agent_task_validate_independent_verify "$TEST_ROOT/independent-verify.json" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  [ "$status" -eq 0 ]
+  [[ "$(printf '%s\n' "$output" | jq -r '.error')" == *"65536-byte contract limit"* ]]
 }
 
 @test "scan sufficiency validator accepts bounded review schema" {

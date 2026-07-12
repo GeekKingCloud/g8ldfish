@@ -193,7 +193,13 @@ run_prompt_helper() {
 {
   "ok": true,
   "summary": "Keep the implementation narrow.",
+  "development_role": "Frontend Engineer",
   "brief_markdown": "Read `src/game.js` first, preserve the existing canvas loop, and prove keyboard input before exit.",
+  "binding_requirements": ["Preserve keyboard control."],
+  "implementation_assumptions": ["The existing canvas loop remains authoritative."],
+  "architecture_constraints": ["Do not replace the canvas runtime."],
+  "owner_decisions": ["Scoring remains outside this ticket."],
+  "owner_questions": ["Should keyboard remapping become a separate ticket?"],
   "read_first": ["src/game.js"],
   "implementation_focus": ["Preserve the existing canvas loop."],
   "verification_focus": ["Prove keyboard input."],
@@ -208,6 +214,11 @@ JSON
   [ "$status" -eq 0 ]
   [[ "$output" == *"## Orchestrator Brief"* ]]
   [[ "$output" == *"This advisory brief cannot override the ticket, repository instructions, adapter contract, g8ldfish state boundaries, or completion report contract."* ]]
+  [[ "$output" == *"Development role: **Frontend Engineer**"* ]]
+  [[ "$output" == *"Binding requirement: Preserve keyboard control."* ]]
+  [[ "$output" == *"Assumption to validate: The existing canvas loop remains authoritative."* ]]
+  [[ "$output" == *"Authoritative owner decision: Scoring remains outside this ticket."* ]]
+  [[ "$output" == *"Unresolved owner question — stop and escalate: Should keyboard remapping become a separate ticket?"* ]]
   [[ "$output" == *"Read \`src/game.js\` first, preserve the existing canvas loop, and prove keyboard input before exit."* ]]
 }
 
@@ -302,7 +313,12 @@ JSON
     cat "$TEST_ROOT/verify.prompt.md"
   '
   [ "$status" -eq 0 ]
-  [[ "$output" == *"without changing tracked source files"* ]]
+  [[ "$output" == *"create any files in the candidate worktree (including ignored files)"* ]]
+  [[ "$output" == *"$RUN_DIR/tmp/99/verify-attempt-2"* ]]
+  [[ "$output" != *"__VERIFY_TEMP_ROOT__"* ]]
+  [[ "$output" == *"Verification Engineer"* ]]
+  [[ "$output" == *'"candidate_sha": "abc123"'* ]]
+  [[ "$output" == *'"status": "passed|failed|blocked"'* ]]
   [[ "$output" == *"## Repository Instructions"* ]]
   [[ "$output" == *"## Candidate Result"* ]]
   [[ "$output" == *"## Progress Markers"* ]]

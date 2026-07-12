@@ -689,11 +689,11 @@ _prepare_worker_worktree() {
 }
 
 _prepare_verifier_worktree() {
-  local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}"
+  local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}" purpose="${6:-verify}"
   local slug safe_ticket_id suffix branch dir existing_dir
   slug="$(_ticket_slug "$title")"
   safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
-  suffix="-verify"
+  suffix="-${purpose}"
   if [[ "$attempt" -gt 1 ]]; then
     suffix="${suffix}-r${attempt}"
   fi

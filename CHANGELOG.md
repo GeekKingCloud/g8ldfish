@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clarified development responsibilities across orchestration: the run-level brief now acts as Technical Product Owner and Chief Architect, workers receive discipline-specific Development Specialist guidance, quality review acts as a bounded QA Lead, and independent verification acts as an immutable-candidate Verification Engineer.
+- Bound medium-risk quality review and independent verification to one shared full-candidate-range decision, added exact candidate-SHA and bounded structured verdict validation, isolated shell-owned proof from verifier inspection state, rejected verifier mutations, and preserved actionable findings and closure conditions for retries.
 - Added bounded autonomous repair for diagnosed acceptance and product-behavior failures, carrying validated repair context into a preserved-candidate retry before a fresh-candidate retry.
 - Preserved verified integrated work when the ticket-manager completion mutation fails; `resume` now retries only adapter synchronization instead of rerunning the implementation worker.
 - Hardened capability recovery by rejecting unsupported request types, capping repeated grants, and allowing tickets unaffected by a missing preflight capability to continue.

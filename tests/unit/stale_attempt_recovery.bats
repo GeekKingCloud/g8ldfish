@@ -573,11 +573,13 @@ EOF
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
     printf 'quality\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
-    printf '{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Recovered candidate quality passed.","cap_reason":"","recommended_next_step":"integrate"}\n' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",highest_severity:"none",findings:[],summary:"Recovered candidate quality passed.",cap_reason:"",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
     ;;
   verify)
     printf 'independent\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
-    printf 'Recovered candidate independent verification passed.\n' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    candidate_sha="$(git rev-parse HEAD)"
+    jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",checks:[{claim:"The recovered candidate is integration-ready.",status:"passed",evidence:"The exact recovered candidate was inspected."}],findings:[],summary:"Recovered candidate independent verification passed.",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
     ;;
   *)
     printf 'unexpected:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
@@ -589,6 +591,14 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
 
   [ "$status" -eq 0 ]
+  if [[ "$(printf '%s\n' "$output" | jq -r '.status')" != "completed" ]]; then
+    printf 'Recovered gate phases:\n'
+    cat "$PROJECT_ROOT/recovered-gates.log" 2>/dev/null || true
+    printf 'Recovered attempt 1 result:\n'
+    jq '.' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-1.json" 2>/dev/null || true
+    printf 'Recovered attempt 2 result:\n'
+    jq '.' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-2.json" 2>/dev/null || true
+  fi
   [ "$(printf '%s\n' "$output" | jq -r '.status')" = "completed" ]
   [ "$(cat "$PROJECT_ROOT/recovered-gates.log")" = $'quality\nindependent' ]
   [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:candidate.txt)" = "candidate" ]

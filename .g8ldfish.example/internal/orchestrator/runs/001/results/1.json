@@ -7,6 +7,7 @@
   "branch": "worker/1-add-notes-list-contract",
   "worktree": ".g8ldfish/internal/orchestrator/worktrees/001/1-add-notes-list-contract",
   "commit_sha": "1111111111111111111111111111111111111111",
+  "candidate_sha": "1111111111111111111111111111111111111111",
   "log_file": ".g8ldfish/internal/orchestrator/runs/001/logs/1.attempt-1.log",
   "agent_changelog_file": ".g8ldfish/internal/worker/temp/001-1_CHANGELOG.md",
   "agent_lessons_file": ".g8ldfish/internal/worker/temp/001-1_LESSONS_LEARNED.md",
@@ -20,6 +21,7 @@
     "agent_changelog_file": ".g8ldfish/internal/worker/temp/001-1_CHANGELOG.md",
     "agent_lessons_file": ".g8ldfish/internal/worker/temp/001-1_LESSONS_LEARNED.md",
     "completion_report_file": ".g8ldfish/internal/orchestrator/runs/001/notes/1.attempt-1.completion.json",
+    "independent_verify_report": ".g8ldfish/internal/orchestrator/runs/001/notes/1.verify.json",
     "worker_exit_code": 0,
     "worker_base_timeout_seconds": 600,
     "worker_timeout_fail_buffer_seconds": 0,
@@ -36,6 +38,39 @@
     }
   },
   "recommended_next_step": "integrate",
+  "verification_level": "medium",
+  "post_worker_gate_decision": {
+    "profile": "medium",
+    "review_required": true,
+    "verify_required": true,
+    "reasons": ["ui_surface"],
+    "candidate_range": {
+      "base_sha": "0000000000000000000000000000000000000000",
+      "candidate_sha": "1111111111111111111111111111111111111111"
+    }
+  },
+  "quality_review": {
+    "ok": true,
+    "candidate_sha": "1111111111111111111111111111111111111111",
+    "status": "passed",
+    "highest_severity": "none",
+    "findings": [],
+    "profile": "medium",
+    "required": true,
+    "reasons": ["ui_surface"],
+    "summary": "The notes contract is integration-ready.",
+    "cap_reason": "",
+    "recommended_next_step": "integrate"
+  },
+  "independent_verification": {
+    "ok": true,
+    "candidate_sha": "1111111111111111111111111111111111111111",
+    "status": "passed",
+    "checks": [{"claim":"The sample notes contract loads.","status":"passed","evidence":"node src/check.js printed sample-project-ok."}],
+    "findings": [],
+    "summary": "The exact notes-contract candidate passed independent verification.",
+    "recommended_next_step": "integrate"
+  },
   "retry_mode": "fresh",
   "completion_verdict": "complete",
   "unmet_acceptance": [],

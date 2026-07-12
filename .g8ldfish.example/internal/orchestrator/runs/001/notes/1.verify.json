@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "candidate_sha": "1111111111111111111111111111111111111111",
+  "status": "passed",
+  "checks": [
+    {
+      "claim": "The sample notes contract loads.",
+      "status": "passed",
+      "evidence": "node src/check.js printed sample-project-ok."
+    }
+  ],
+  "findings": [],
+  "summary": "The exact notes-contract candidate passed independent verification.",
+  "recommended_next_step": "integrate"
+}

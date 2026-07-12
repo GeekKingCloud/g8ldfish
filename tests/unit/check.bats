@@ -23,6 +23,15 @@ write_checked_run() {
   "recommended_next_step": "retry_continue",
   "log_file": "run-log-14.log",
   "completion_report_file": "completion-14.json",
+  "independent_verification": {
+    "ok": true,
+    "candidate_sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "status": "failed",
+    "checks": [{"claim":"The interaction works.","status":"failed","evidence":"The focused interaction check failed."}],
+    "findings": [{"severity":"medium","category":"correctness","evidence":"The interaction check failed.","impact":"The behavior is incomplete.","fix":"Repair the interaction.","closure_condition":"The focused check passes."}],
+    "summary": "Independent verification failed.",
+    "recommended_next_step": "retry_fresh"
+  },
   "evidence": {
     "worker_exit_code": 124,
     "worker_timeout_seconds": 1200
@@ -365,9 +374,47 @@ SCRIPT
   [ "$(jq -r '.ticket_id' <<< "$output")" = "14" ]
   [ "$(jq -r '.issues | length' <<< "$output")" -eq 1 ]
   [ "$(jq -r '.issues[0].reason' <<< "$output")" = "agent_timed_out" ]
+  [ "$(jq -r '.issues[0].independent_verification.candidate_sha' <<< "$output")" = "dddddddddddddddddddddddddddddddddddddddd" ]
+  [ "$(jq -r '.issues[0].independent_verification.findings[0].closure_condition' <<< "$output")" = "The focused check passes." ]
   [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
+}
+
+@test "check ticket preserves state-only independent verification evidence" {
+  write_checked_run
+  rm -f "$ORCHESTRATOR_ROOT/runs/001/summary.json" "$ORCHESTRATOR_ROOT/runs/001/results/14.json"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/state.json" <<'JSON'
+{
+  "run_id":"001",
+  "status":"partial_failure",
+  "tickets":{
+    "14":{
+      "id":"14",
+      "title":"Create Shot Management Interactions",
+      "phase":"failed",
+      "next_action":"retry_fresh",
+      "history":[{"reason":"independent_verify_failed","summary":"Independent verification failed."}],
+      "independent_verification":{
+        "ok":true,
+        "candidate_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "status":"failed",
+        "checks":[{"claim":"The interaction works.","status":"failed","evidence":"The focused check failed."}],
+        "findings":[{"severity":"medium","category":"correctness","evidence":"The focused check failed.","impact":"The behavior is incomplete.","fix":"Repair the interaction.","closure_condition":"The focused check passes."}],
+        "summary":"Independent verification failed.",
+        "recommended_next_step":"retry_fresh"
+      }
+    }
+  }
+}
+JSON
+  write_check_worker
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --ticket 14 --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.issues[0].independent_verification.candidate_sha' <<< "$output")" = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ]
+  [ "$(jq -r '.issues[0].independent_verification.findings[0].closure_condition' <<< "$output")" = "The focused check passes." ]
 }
 
 @test "check fix reuses existing report and writes fix report" {

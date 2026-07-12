@@ -393,6 +393,7 @@ _check_ticket_report_json() {
       completion_report_file:$completion_report_file,
       verification_level: ($result.verification_level // $state.verification_level // null),
       quality_review: ($result.quality_review // $state.quality_review // null),
+      independent_verification: ($result.independent_verification // $state.independent_verification // null),
       evidence: ($result.evidence // {})
     }')"
   next_steps_json="$(jq -nc --argjson issue "$issue_json" --arg command "$(_check_issue_next_step "$run_id" "$issue_json")" '[{
@@ -753,6 +754,16 @@ _print_check_issues() {
               + (if (((.quality_review.findings // []) | length) > 0) then
                   "\n    Findings:"
                   + ((.quality_review.findings // [])
+                    | map("\n      - [" + (.severity // "unknown") + "/" + (.category // "unknown") + "] " + (.evidence // ""))
+                    | join(""))
+                else "" end)
+            else "" end)
+          + (if ((.independent_verification.status // "") != "") then
+              "\n    Independent verification: " + (.independent_verification.status // "unknown")
+              + (if ((.independent_verification.candidate_sha // "") != "") then "\n    Verified candidate: " + .independent_verification.candidate_sha else "" end)
+              + (if (((.independent_verification.findings // []) | length) > 0) then
+                  "\n    Verification findings:"
+                  + ((.independent_verification.findings // [])
                     | map("\n      - [" + (.severity // "unknown") + "/" + (.category // "unknown") + "] " + (.evidence // ""))
                     | join(""))
                 else "" end)

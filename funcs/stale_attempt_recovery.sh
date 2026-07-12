@@ -525,6 +525,7 @@ _stale_attempt_recover_record_json() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      candidate_sha:$commit_sha,
       assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:"",

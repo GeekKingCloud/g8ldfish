@@ -158,6 +158,7 @@ _quality_review_add_reason_json() {
 _quality_review_medium_reasons_json() {
   local ticket_file="$1" result_file="$2"
   local size priority labels disciplines combined_text attempt verification_contract_json reasons_json='[]'
+  local assigned_base_sha candidate_sha changed_paths='' changed_range_available='true'
 
   size="$(jq -r '.size // "M"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
   priority="$(jq -r '.priority // "P2"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
@@ -167,6 +168,15 @@ _quality_review_medium_reasons_json() {
   attempt="$(jq -r '.attempt // 1' "$result_file")"
   [[ "$attempt" =~ ^[0-9]+$ ]] || attempt=1
   verification_contract_json="$(jq -c '.verification_contract // {}' "$result_file" 2>/dev/null || printf '{}')"
+  assigned_base_sha="$(jq -r '.assigned_base_sha // empty' "$result_file")"
+  candidate_sha="$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")"
+  if [[ -n "$assigned_base_sha" && -n "$candidate_sha" ]]; then
+    if ! changed_paths="$(git -C "$PROJECT_ROOT" diff --name-only "$assigned_base_sha" "$candidate_sha" 2>/dev/null)"; then
+      changed_range_available='false'
+    fi
+  else
+    changed_range_available='false'
+  fi
 
   if [[ "$attempt" -gt 1 ]]; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'retry_attempt')"
@@ -198,25 +208,34 @@ _quality_review_medium_reasons_json() {
   if printf '%s\n' "$combined_text" | grep -Eqi '(browser|device|server|runtime|android|ios|windows|macos|linux|daemon|service|background|desktop|mobile|electron|chrome|firefox)'; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'runtime_surface')"
   fi
+  if [[ -n "$changed_paths" ]] && printf '%s\n' "$changed_paths" | grep -Eqi '(^|/)(auth|security|permissions?|config|scripts?|install|update|uninstall|cleanup|runtime)(/|\.|$)|\.(sh|bash|ps1|cmd|bat)$|(^|/)(package(-lock)?\.json|[^/]*lock[^/]*|\.github/workflows/)'; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'changed_surface_risk')"
+  fi
+  if [[ "$changed_range_available" != 'true' ]]; then
+    reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'changed_surface_range_unavailable')"
+  fi
 
   printf '%s\n' "$reasons_json"
 }
 
-_quality_review_decision_json() {
+_post_worker_gate_decision_json() {
   local ticket_file="$1" result_file="$2"
-  local profile reasons_json required='false'
+  local profile reasons_json required='false' assigned_base_sha candidate_sha
+
+  assigned_base_sha="$(jq -r '.assigned_base_sha // empty' "$result_file")"
+  candidate_sha="$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")"
 
   profile="$(_normalize_verification_level "${VERIFICATION_LEVEL:-medium}" 2>/dev/null || printf 'medium')"
   if [[ "$profile" == 'low' ]]; then
-    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["verification_level:low"]}'
+    jq -nc --arg profile "$profile" --arg assigned_base_sha "$assigned_base_sha" --arg candidate_sha "$candidate_sha" '{profile:$profile,review_required:false,verify_required:false,reasons:["verification_level:low"],candidate_range:{base_sha:$assigned_base_sha,candidate_sha:$candidate_sha}}'
     return 0
   fi
   if [[ "$(_ticket_is_research "$ticket_file")" == 'true' ]]; then
-    jq -nc --arg profile "$profile" '{profile:$profile,required:false,reasons:["research_ticket"]}'
+    jq -nc --arg profile "$profile" --arg assigned_base_sha "$assigned_base_sha" --arg candidate_sha "$candidate_sha" '{profile:$profile,review_required:false,verify_required:false,reasons:["research_ticket"],candidate_range:{base_sha:$assigned_base_sha,candidate_sha:$candidate_sha}}'
     return 0
   fi
   if [[ "$profile" == 'heavy' ]]; then
-    jq -nc --arg profile "$profile" '{profile:$profile,required:true,reasons:["verification_level:heavy"]}'
+    jq -nc --arg profile "$profile" --arg assigned_base_sha "$assigned_base_sha" --arg candidate_sha "$candidate_sha" '{profile:$profile,review_required:true,verify_required:true,reasons:["verification_level:heavy"],candidate_range:{base_sha:$assigned_base_sha,candidate_sha:$candidate_sha}}'
     return 0
   fi
 
@@ -224,25 +243,33 @@ _quality_review_decision_json() {
   if [[ "$(printf '%s\n' "$reasons_json" | jq 'length')" -gt 0 ]]; then
     required='true'
   fi
-  jq -nc --arg profile "$profile" --argjson required "$required" --argjson reasons "$reasons_json" \
-    '{profile:$profile,required:$required,reasons:$reasons}'
+  jq -nc --arg profile "$profile" --arg assigned_base_sha "$assigned_base_sha" --arg candidate_sha "$candidate_sha" --argjson required "$required" --argjson reasons "$reasons_json" \
+    '{profile:$profile,review_required:$required,verify_required:$required,reasons:$reasons,candidate_range:{base_sha:$assigned_base_sha,candidate_sha:$candidate_sha}}'
+}
+
+# Compatibility wrapper for focused helpers and older internal callers.
+_quality_review_decision_json() {
+  _post_worker_gate_decision_json "$1" "$2" \
+    | jq -c '{profile,required:.review_required,reasons,candidate_range}'
 }
 
 _run_quality_review() {
   local ticket_file="$1" result_file="$2"
-  local decision_json profile required reasons_json review_worktree completion_report_file completion_report_json verification_contract_json
-  local report_dir request_file output_file prompt_file log_file task_root review_json review_rc=0 reason
+  local decision_json="${3:-}" profile required reasons_json review_worktree completion_report_file completion_report_json verification_contract_json
+  local report_dir request_file output_file prompt_file log_file task_root review_json review_rc=0 reason candidate_sha integrity_error
 
-  decision_json="$(_quality_review_decision_json "$ticket_file" "$result_file")"
+  [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
   profile="$(printf '%s\n' "$decision_json" | jq -r '.profile')"
-  required="$(printf '%s\n' "$decision_json" | jq -r '.required')"
+  required="$(printf '%s\n' "$decision_json" | jq -r '.review_required')"
   reasons_json="$(printf '%s\n' "$decision_json" | jq -c '.reasons // []')"
+  candidate_sha="$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")"
 
   if [[ "$required" != 'true' ]]; then
     jq -nc \
       --arg profile "$profile" \
       --argjson reasons "$reasons_json" \
-      '{ok:true,status:"skipped",profile:$profile,required:false,reasons:$reasons,summary:"Quality review was not required for this ticket."}'
+      --arg candidate_sha "$candidate_sha" \
+      '{ok:true,candidate_sha:$candidate_sha,status:"skipped",profile:$profile,required:false,reasons:$reasons,summary:"Quality review was not required for this ticket."}'
     return 0
   fi
 
@@ -298,16 +325,27 @@ _run_quality_review() {
       completion_report:$completion_report
     }' > "$request_file"
 
-  if _agent_task_run \
-    'quality_review' \
-    "$(_agent_task_quality_review_prompt_asset)" \
-    "$request_file" "$output_file" "$prompt_file" "$log_file" "$review_worktree" "${SYNTHESIS_TIMEOUT:-300}" "$ticket_file"; then
-    review_rc=0
+  integrity_error="$(_candidate_worktree_integrity_error "$review_worktree" "$candidate_sha")"
+  if [[ -n "$integrity_error" ]]; then
+    review_rc=1
+    _agent_task_quality_review_default_json "$candidate_sha" \
+      | jq -c --arg error "$integrity_error" '.error=$error | .summary=$error | .cap_reason="candidate_integrity_failed"' > "$output_file"
   else
-    review_rc=$?
+    if _agent_task_run \
+      'quality_review' \
+      "$(_agent_task_quality_review_prompt_asset)" \
+      "$request_file" "$output_file" "$prompt_file" "$log_file" "$review_worktree" "${SYNTHESIS_TIMEOUT:-300}" "$ticket_file"; then
+      review_rc=0
+    else
+      review_rc=$?
+    fi
   fi
 
-  review_json="$(_agent_task_validate_quality_review "$output_file")"
+  review_json="$(_agent_task_validate_quality_review "$output_file" "$profile" "$candidate_sha")"
+  integrity_error="$(_candidate_worktree_integrity_error "$review_worktree" "$candidate_sha")"
+  if [[ -n "$integrity_error" ]]; then
+    review_json="$(printf '%s\n' "$review_json" | jq -c --arg error "$integrity_error" '.ok=false | .status="failed" | .error=$error | .summary=$error | .cap_reason="candidate_integrity_failed" | .recommended_next_step="retry_fresh"')"
+  fi
   reason='quality_review_failed'
   if [[ "$review_rc" -eq 124 ]]; then
     reason='quality_review_timed_out'
@@ -348,42 +386,59 @@ _run_quality_review() {
 
 # ── Independent Verification ──────────────────────────────────────────────────
 _should_run_independent_verify() {
-  local ticket_file="$1" attempt="$2"
-  local size priority labels level
+  local ticket_file="$1" result_file="$2" decision_json="${3:-}"
+  [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
+  [[ "$(printf '%s\n' "$decision_json" | jq -r '.verify_required // false')" == 'true' ]]
+}
 
-  level="$(_normalize_verification_level "${VERIFICATION_LEVEL:-medium}" 2>/dev/null || printf 'medium')"
-  [[ "$level" != 'low' ]] || return 1
-  [[ "$(_ticket_is_research "$ticket_file")" == "false" ]] || return 1
-
-  [[ "$level" != 'heavy' ]] || return 0
-
-  if [[ "$attempt" -gt 1 ]]; then
+_candidate_worktree_integrity_error() {
+  local worktree="$1" candidate_sha="$2" mode="${3:-full}" head_sha status_output
+  if ! head_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)"; then
+    printf 'Could not read candidate worktree HEAD.'
     return 0
   fi
-
-  size="$(jq -r '.size // "M"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
-  priority="$(jq -r '.priority // "P2"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
-  labels="$(jq -r '((.labels // []) | map(tostring | ascii_downcase) | join(" "))' "$ticket_file")"
-
-  [[ "$size" == "L" || "$size" == "XL" || "$priority" == "P0" || "$labels" == *'risk:high'* || "$labels" == *'verify:independent'* ]]
+  if [[ "$head_sha" != "$candidate_sha" ]]; then
+    printf 'Candidate worktree HEAD changed from candidate %s to %s.' "$candidate_sha" "$head_sha"
+    return 0
+  fi
+  if [[ "$mode" == 'tracked_only' ]]; then
+    status_output="$(git -C "$worktree" status --porcelain --untracked-files=no 2>/dev/null)" || {
+      printf 'Could not inspect candidate worktree status.'
+      return 0
+    }
+  elif ! status_output="$(git -C "$worktree" status --porcelain --untracked-files=all --ignored 2>/dev/null)"; then
+    printf 'Could not inspect candidate worktree status.'
+    return 0
+  fi
+  if [[ -n "$status_output" ]]; then
+    printf 'Candidate worktree contains disallowed tracked, staged, untracked, or ignored changes.'
+    return 0
+  fi
+  printf ''
 }
 
 _run_independent_verify() {
   local ticket_file="$1" result_file="$2"
-  local ticket_id ticket_title commit_sha attempt prompt_file log_file report_file verifier_agent_id verifier_branch verifier_worktree
-  local verifier_timeout_meta_file verifier_timeout_meta_json verifier_timeout_meta_input_file
+  local decision_json="${3:-}" ticket_id ticket_title candidate_sha attempt prompt_file log_file report_file verifier_agent_id verifier_branch verifier_worktree proof_branch proof_worktree
+  local verifier_timeout_meta_file verifier_timeout_meta_json verifier_timeout_meta_input_file verifier_json integrity_error
 
   ticket_id=$(jq -r '.id' "$result_file")
   ticket_title=$(jq -r '.title' "$result_file")
-  commit_sha=$(jq -r '.commit_sha // empty' "$result_file")
+  candidate_sha=$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")
   attempt=$(jq -r '.attempt // 1' "$result_file")
 
-  if ! _should_run_independent_verify "$ticket_file" "$attempt"; then
-    jq -n '{status:"skipped"}'
+  [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
+  if ! _should_run_independent_verify "$ticket_file" "$result_file" "$decision_json"; then
+    jq -n --arg candidate_sha "$candidate_sha" --argjson decision "$decision_json" '{status:"skipped",candidate_sha:$candidate_sha,gate_decision:$decision}'
     return 0
   fi
+  if [[ -z "$candidate_sha" ]]; then
+    jq -n --argjson verification "$(_agent_task_independent_verify_default_json '' 'Candidate SHA was unavailable for independent verification.')" \
+      '{status:"failed",reason:"independent_verify_failed",verification:$verification}'
+    return 1
+  fi
 
-  mapfile -t verifier_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$commit_sha" "$attempt")
+  mapfile -t verifier_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt")
   [[ "${#verifier_data[@]}" -ge 2 ]] || _error "Failed to prepare verifier worktree for ticket $ticket_id."
   verifier_branch="${verifier_data[0]}"
   verifier_worktree="${verifier_data[1]}"
@@ -391,54 +446,121 @@ _run_independent_verify() {
   verifier_timeout_meta_file="$(_agent_timeout_meta_file "$verifier_agent_id")"
   prompt_file="$RUN_DIR/tickets/${ticket_id}.verify.prompt.md"
   log_file="$RUN_DIR/logs/${ticket_id}.verify.log"
-  report_file="$RUN_DIR/notes/${ticket_id}.verify.md"
+  report_file="$RUN_DIR/notes/${ticket_id}.verify.json"
   : > "$report_file"
   rm -f "$verifier_timeout_meta_file"
   _write_verify_prompt "$result_file" "$prompt_file" "$report_file"
 
   local verifier_rc verifier_reason verify_cmd_rc verify_cmd_timeout_seconds
 
+  integrity_error="$(_candidate_worktree_integrity_error "$verifier_worktree" "$candidate_sha")"
+  if [[ -n "$integrity_error" ]]; then
+    verifier_json="$(_agent_task_independent_verify_default_json "$candidate_sha" "$integrity_error")"
+    jq -n \
+      --arg status 'failed' \
+      --arg reason 'independent_verify_failed' \
+      --arg report_file "$report_file" \
+      --arg log_file "$log_file" \
+      --arg branch "$verifier_branch" \
+      --arg worktree "$verifier_worktree" \
+      --arg candidate_sha "$candidate_sha" \
+      --argjson verification "$verifier_json" \
+      '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,candidate_sha:$candidate_sha,verification:$verification,evidence:{integrity_error:$verification.error}}'
+    return 1
+  fi
+
   if _run_verifier_agent "$verifier_worktree" "$ticket_file" "$prompt_file" "$log_file" "$verifier_agent_id" "$report_file" "$attempt"; then
     verifier_rc=0
   else
     verifier_rc=$?
   fi
-  if [[ "$verifier_rc" -ne 0 ]]; then
-    verifier_reason='independent_verify_failed'
-    if [[ "$verifier_rc" -eq 124 ]]; then
-      verifier_reason='independent_verify_timed_out'
-    fi
-    verifier_timeout_meta_json="$(_read_timeout_meta_file "$verifier_timeout_meta_file")"
-    verifier_timeout_meta_input_file="$(_g8ldfish_temp_file verifier-timeout-meta)"
-    printf '%s\n' "$verifier_timeout_meta_json" > "$verifier_timeout_meta_input_file"
+  verifier_json="$(_agent_task_validate_independent_verify "$report_file" "$candidate_sha")"
+  integrity_error="$(_candidate_worktree_integrity_error "$verifier_worktree" "$candidate_sha")"
+  verifier_timeout_meta_json="$(_read_timeout_meta_file "$verifier_timeout_meta_file")"
+  verifier_timeout_meta_input_file="$(_g8ldfish_temp_file verifier-timeout-meta)"
+  printf '%s\n' "$verifier_timeout_meta_json" > "$verifier_timeout_meta_input_file"
+
+  verifier_reason='independent_verify_failed'
+  if [[ "$verifier_rc" -eq 124 ]]; then
+    verifier_reason='independent_verify_timed_out'
+  elif [[ -z "$integrity_error" && "$verifier_rc" -eq 0 && "$(printf '%s\n' "$verifier_json" | jq -r '.status // "failed"')" == 'blocked' ]]; then
+    verifier_reason='independent_verify_blocked'
+  fi
+  if [[ -n "$integrity_error" ]]; then
+    verifier_json="$(printf '%s\n' "$verifier_json" | jq -c --arg error "$integrity_error" '.ok=false | .status="failed" | .error=$error | .summary=$error | .recommended_next_step="retry_fresh"')"
+  elif [[ "$verifier_rc" -ne 0 && "$(printf '%s\n' "$verifier_json" | jq -r '.status // "failed"')" == 'passed' ]]; then
+    verifier_json="$(printf '%s\n' "$verifier_json" | jq -c --arg error "Verification Engineer exited with code $verifier_rc after writing a passing verdict." '.ok=false | .status="failed" | .error=$error | .summary=$error | .recommended_next_step="retry_fresh"')"
+  fi
+
+  if [[ "$verifier_rc" -ne 0 || -n "$integrity_error" || "$(printf '%s\n' "$verifier_json" | jq -r '.status // "failed"')" != 'passed' ]]; then
     jq -n \
-      --arg status 'failed' \
+      --arg status "$(if [[ "$verifier_reason" == 'independent_verify_blocked' ]]; then printf 'blocked'; else printf 'failed'; fi)" \
       --arg reason "$verifier_reason" \
       --arg report_file "$report_file" \
       --arg log_file "$log_file" \
       --arg branch "$verifier_branch" \
       --arg worktree "$verifier_worktree" \
+      --arg candidate_sha "$candidate_sha" \
+      --argjson agent_exit_code "$verifier_rc" \
+      --argjson verification "$verifier_json" \
       --slurpfile evidence "$verifier_timeout_meta_input_file" \
-      '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,evidence:($evidence[0] // {})}'
+      '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,candidate_sha:$candidate_sha,agent_exit_code:$agent_exit_code,verification:$verification,evidence:(($evidence[0] // {}) + (if ($verification.error // "") == "" then {} else {integrity_or_contract_error:$verification.error} end))}'
     rm -f "$verifier_timeout_meta_input_file"
     return 1
   fi
 
+  # The agent verdict and the shell-owned project check are independent proof.
+  # Neither can override the other, and both remain bound to the same commit.
   if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
+    mapfile -t proof_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt" 'verify-proof')
+    [[ "${#proof_data[@]}" -ge 2 ]] || _error "Failed to prepare shell verification worktree for ticket $ticket_id."
+    proof_branch="${proof_data[0]}"
+    proof_worktree="${proof_data[1]}"
+    integrity_error="$(_candidate_worktree_integrity_error "$proof_worktree" "$candidate_sha")"
+    if [[ -n "$integrity_error" ]]; then
+      verifier_json="$(printf '%s\n' "$verifier_json" | jq -c --arg error "$integrity_error" '
+        .ok=false | .status="failed" | .error=$error | .summary=$error | .recommended_next_step="retry_fresh"
+        | .checks += [{claim:"The shell-owned verification worktree starts at the exact clean candidate.",status:"failed",evidence:$error}]')"
+      jq -n \
+        --arg status 'failed' \
+        --arg reason 'independent_verify_failed' \
+        --arg report_file "$report_file" \
+        --arg log_file "$log_file" \
+        --arg branch "$verifier_branch" \
+        --arg worktree "$verifier_worktree" \
+        --arg proof_branch "$proof_branch" \
+        --arg proof_worktree "$proof_worktree" \
+        --arg candidate_sha "$candidate_sha" \
+        --argjson verification "$verifier_json" \
+        '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,proof_branch:$proof_branch,proof_worktree:$proof_worktree,candidate_sha:$candidate_sha,verification:$verification,evidence:{verify_stage:"independent_verify_cmd",integrity_error:$verification.error}}'
+      return 1
+    fi
     verify_cmd_timeout_seconds="$(_verify_cmd_timeout_seconds)"
     if (
-      cd "$verifier_worktree"
+      cd "$proof_worktree"
       _timeout_wrap "$verify_cmd_timeout_seconds" "${BASH:-bash}" -c "$VERIFY_CMD"
     ) >> "$log_file" 2>&1; then
       verify_cmd_rc=0
     else
       verify_cmd_rc=$?
     fi
-    if [[ "$verify_cmd_rc" -ne 0 ]]; then
+    integrity_error="$(_candidate_worktree_integrity_error "$proof_worktree" "$candidate_sha" 'tracked_only')"
+    if [[ "$verify_cmd_rc" -ne 0 || -n "$integrity_error" ]]; then
       verifier_reason='independent_verify_failed'
       if [[ "$verify_cmd_rc" -eq 124 ]]; then
         verifier_reason='independent_verify_timed_out'
         _append_timeout_note "$log_file" 'Independent VERIFY_CMD' "$verify_cmd_timeout_seconds"
+      fi
+      if [[ -n "$integrity_error" ]]; then
+        verifier_json="$(printf '%s\n' "$verifier_json" | jq -c --arg error "$integrity_error" '
+          .ok=false | .status="failed" | .error=$error | .summary=$error | .recommended_next_step="retry_fresh"
+          | .checks += [{claim:"The shell-owned verification command preserved the exact candidate.",status:"failed",evidence:$error}]')"
+      else
+        verifier_json="$(printf '%s\n' "$verifier_json" | jq -c --argjson rc "$verify_cmd_rc" '
+          .ok=false | .status="failed"
+          | .error=("Independent VERIFY_CMD exited with code " + ($rc | tostring) + ".")
+          | .summary=.error | .recommended_next_step="retry_fresh"
+          | .checks += [{claim:"The shell-owned project verification command passes.",status:"failed",evidence:.error}]')"
       fi
       jq -n \
         --arg status 'failed' \
@@ -447,24 +569,32 @@ _run_independent_verify() {
         --arg log_file "$log_file" \
         --arg branch "$verifier_branch" \
         --arg worktree "$verifier_worktree" \
-        --arg verify_cmd_exit_code "$verify_cmd_rc" \
-        --arg verify_cmd_timeout_seconds "$verify_cmd_timeout_seconds" \
-        '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,evidence:{timeout_harvest_source:"none",verify_stage:"independent_verify_cmd",verify_cmd_exit_code:($verify_cmd_exit_code|tonumber),verify_cmd_timeout_seconds:(if ($verify_cmd_timeout_seconds | test("^[0-9]+$")) then ($verify_cmd_timeout_seconds | tonumber) else null end),verify_cmd_timed_out:($verify_cmd_exit_code == "124")}}'
+        --arg proof_branch "$proof_branch" \
+        --arg proof_worktree "$proof_worktree" \
+        --arg candidate_sha "$candidate_sha" \
+        --argjson agent_exit_code "$verifier_rc" \
+        --argjson verify_cmd_exit_code "$verify_cmd_rc" \
+        --argjson verify_cmd_timeout_seconds "$verify_cmd_timeout_seconds" \
+        --argjson verification "$verifier_json" \
+        --slurpfile evidence "$verifier_timeout_meta_input_file" \
+        '{status:$status,reason:$reason,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,proof_branch:$proof_branch,proof_worktree:$proof_worktree,candidate_sha:$candidate_sha,agent_exit_code:$agent_exit_code,verification:$verification,evidence:(($evidence[0] // {}) + {verify_stage:"independent_verify_cmd",proof_branch:$proof_branch,proof_worktree:$proof_worktree,verify_cmd_exit_code:$verify_cmd_exit_code,verify_cmd_timeout_seconds:$verify_cmd_timeout_seconds,verify_cmd_timed_out:($verify_cmd_exit_code == 124)})}'
+      rm -f "$verifier_timeout_meta_input_file"
       return 1
     fi
   fi
 
-  verifier_timeout_meta_json="$(_read_timeout_meta_file "$verifier_timeout_meta_file")"
-  verifier_timeout_meta_input_file="$(_g8ldfish_temp_file verifier-timeout-meta)"
-  printf '%s\n' "$verifier_timeout_meta_json" > "$verifier_timeout_meta_input_file"
   jq -n \
     --arg status 'passed' \
     --arg report_file "$report_file" \
     --arg log_file "$log_file" \
     --arg branch "$verifier_branch" \
     --arg worktree "$verifier_worktree" \
+    --arg proof_branch "${proof_branch:-}" \
+    --arg proof_worktree "${proof_worktree:-}" \
+    --arg candidate_sha "$candidate_sha" \
+    --argjson verification "$verifier_json" \
     --slurpfile evidence "$verifier_timeout_meta_input_file" \
-    '{status:$status,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,evidence:($evidence[0] // {})}'
+    '{status:$status,report_file:$report_file,log_file:$log_file,branch:$branch,worktree:$worktree,proof_branch:(if $proof_branch == "" then null else $proof_branch end),proof_worktree:(if $proof_worktree == "" then null else $proof_worktree end),candidate_sha:$candidate_sha,verification:$verification,evidence:(($evidence[0] // {}) + (if $proof_worktree == "" then {} else {proof_branch:$proof_branch,proof_worktree:$proof_worktree} end))}'
   rm -f "$verifier_timeout_meta_input_file"
 }
 

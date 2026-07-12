@@ -311,10 +311,12 @@ elif [[ "\$phase" == "completion_assessment" && "\${ORCHESTRATOR_TEST_RUN_COMPLE
   printf '{"ok":false,"error":"No test agent-task body configured for %s."}\n' "\$phase" > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
   worker_status=0
 elif [[ "\$phase" == "quality_review" && "\${ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
-  printf '{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Default test quality review passed.","cap_reason":"","recommended_next_step":"integrate"}\n' > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+  candidate_sha="\$(jq -r '.result.candidate_sha // .result.commit_sha // .result.assigned_base_sha // empty' "\$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+  jq -nc --arg candidate_sha "\$candidate_sha" '{ok:true,candidate_sha:\$candidate_sha,status:"passed",highest_severity:"none",findings:[],summary:"Default test quality review passed.",cap_reason:"",recommended_next_step:"integrate"}' > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
   worker_status=0
 elif [[ "\$phase" == "verify" && "\${ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_VERIFY_REPORT_FILE:-}" ]]; then
-  printf 'Default test independent verification passed.\n' > "\$ORCHESTRATOR_VERIFY_REPORT_FILE"
+  candidate_sha="\$(git rev-parse HEAD)"
+  jq -nc --arg candidate_sha "\$candidate_sha" '{ok:true,candidate_sha:\$candidate_sha,status:"passed",checks:[{claim:"The candidate satisfies the focused test fixture contract.",status:"passed",evidence:"Default test verifier inspected the exact candidate."}],findings:[],summary:"Default test independent verification passed.",recommended_next_step:"integrate"}' > "\$ORCHESTRATOR_VERIFY_REPORT_FILE"
   worker_status=0
 elif [[ "\$phase" == "orchestrator_brief" && "\${ORCHESTRATOR_TEST_RUN_ORCHESTRATOR_BRIEF_BODY:-0}" != "1" && -n "\${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]; then
   printf '{"ok":false,"error":"No test agent-task body configured for %s."}\n' "\$phase" > "\$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"

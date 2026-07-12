@@ -414,6 +414,7 @@ _state_sync_result_metadata() {
         | .verification_contract = ($result.verification_contract // null)
         | .verification_level = ($result.verification_level // null)
         | .quality_review = ($result.quality_review // null)
+        | .independent_verification = ($result.independent_verification // null)
         | .updated_at = $timestamp
       )
     ' "$(_run_state_file)" > "$(_run_state_file).tmp"

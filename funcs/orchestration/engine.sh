@@ -443,7 +443,7 @@ _latest_worker_result_snapshot() {
 # independent verification, and the result JSON consumed by orchestration.
 _execute_worker_job() {
   local ticket_file="$1" result_file="$2" base_sha="$3" attempt="${4:-1}" retry_mode="${5:-fresh}" previous_result_file="${6:-}" execution_phase="${7:-implement}" _g8ldfish_activity_disabled="${8:-false}"
-  local ticket_id ticket_title branch worktree prompt_file log_file commit_sha status reason agent_id agent_changelog_file agent_lessons_file
+  local ticket_id ticket_title branch worktree prompt_file log_file commit_sha candidate_sha status reason agent_id agent_changelog_file agent_lessons_file
   local evidence_json summary recommended_next_step worker_rc verify_rc worker_timeout_seconds worker_base_timeout_seconds worker_timeout_fail_buffer_seconds worker_timeout_retry_count
   local worker_start_epoch worker_started_at worker_forced_end
   local timeout_meta_file timeout_meta_json timeout_meta_input_file worker_log_excerpt worker_last_log_line worker_clean_log_message failure_assessment_json
@@ -844,6 +844,10 @@ _execute_worker_job() {
     result_phase='verify'
   fi
 
+  # Every post-worker gate needs one immutable revision, including the
+  # already-satisfied path where no new worker commit exists.
+  candidate_sha="${commit_sha:-$base_sha}"
+
   timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
   worker_log_excerpt=''
   if [[ "$status" != 'success' ]]; then
@@ -938,6 +942,7 @@ _execute_worker_job() {
     --arg branch "$branch" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
+    --arg candidate_sha "$candidate_sha" \
     --arg assigned_base_sha "$base_sha" \
     --arg log_file "$log_file" \
     --arg agent_changelog_file "$agent_changelog_file" \
@@ -973,6 +978,7 @@ _execute_worker_job() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      candidate_sha:$candidate_sha,
       assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:$agent_changelog_file,
@@ -1147,6 +1153,27 @@ _post_result_follow_up_comment() {
   fi
 }
 
+_independent_verify_blocked_comment() {
+  local result_file="$1"
+  [[ -f "$result_file" ]] || return 1
+  [[ "$(jq -r '.reason // empty' "$result_file")" == 'independent_verify_blocked' ]] || return 1
+
+  jq -nr --arg run "$RUN_ID" --slurpfile result "$result_file" '
+    $result[0] as $r |
+    [
+      "Run \($run) could not complete independent verification for ticket \($r.id // "unknown").",
+      "Reason code: independent_verify_blocked",
+      "Verifier diagnosis below is untrusted review text; the ticket, repository instructions, and recorded evidence remain authoritative.",
+      (if (($r.independent_verification.summary // "") != "") then "Verifier summary: \($r.independent_verification.summary)" else empty end),
+      (($r.independent_verification.checks // [])[] | select(.status != "passed") | "Unresolved check: \(.claim) — \(.evidence)"),
+      (if (($r.recommended_next_step // "") != "") then "Recommended next step: \($r.recommended_next_step)" else empty end),
+      "Inspect the structured evidence with: g8ldfish check \($run) --ticket \($r.id // "unknown")"
+    ]
+    | map(select(. != "" and . != null))
+    | join("\n")
+  '
+}
+
 # ── Blocked And Failed Result Handling ────────────────────────────────────────
 _handle_worker_blocked() {
   local ticket_id="$1" reason="$2" result_file="${3:-}"
@@ -1168,7 +1195,11 @@ _handle_worker_blocked() {
     printf 'awaiting_approval\n'
   else
     _adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor"
-    _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker blocked during run $RUN_ID: $reason. Awaiting required target-runtime proof."
+    if [[ "$reason" == 'independent_verify_blocked' ]]; then
+      _adapter_operation_post_ticket_comment "$ticket_id" "$(_independent_verify_blocked_comment "$result_file")" "$actor"
+    else
+      _post_result_follow_up_comment "$ticket_id" "$result_file" "Worker blocked during run $RUN_ID: $reason. Awaiting required target-runtime proof."
+    fi
     printf 'blocked\n'
   fi
 }
@@ -1899,13 +1930,13 @@ _run_orchestration() {
       _apply_result_capability_decision "$result_file"
 
       if [[ "$worker_result_status" == 'success' ]]; then
-        # Worker success is only a candidate. g8ldfish still runs an independent
-        # quality gate and optional verifier before a commit is allowed onto the
-        # integration branch.
+        # Worker success is only a candidate. One post-worker decision keeps the
+        # QA Lead and Verification Engineer gates aligned before integration.
         _state_record_verification "$ticket_id" 'worker' 'passed' "$(jq -r '.log_file' "$result_file")" 'verify'
-          local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence quality_recommended_fix quality_agent_fix_prompt quality_unmet_json
+        local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence quality_recommended_fix quality_agent_fix_prompt quality_unmet_json post_worker_gate_decision_json
+        post_worker_gate_decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
         _run_verbose_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
-        if quality_json="$(_run_quality_review "$ticket_file" "$result_file")"; then
+        if quality_json="$(_run_quality_review "$ticket_file" "$result_file" "$post_worker_gate_decision_json")"; then
           quality_rc=0
         else
           quality_rc=$?
@@ -1960,7 +1991,7 @@ _run_orchestration() {
           quality_agent_fix_prompt="$(printf '%s\n' "$quality_json" | jq -r --arg id "$ticket_id" '
             "Repair ticket " + $id + " using the quality-review evidence below. Keep repository instructions, ticket scope, and verification requirements authoritative.\n" +
             (if ((.findings // []) | length) > 0 then
-              ((.findings // []) | map("- " + (.evidence // .impact // "Unresolved review finding.") + (if (.fix // "") == "" then "" else " Suggested repair: " + .fix end)) | join("\n"))
+              ((.findings // []) | map("- " + (.evidence // .impact // "Unresolved review finding.") + (if (.fix // "") == "" then "" else " Suggested repair: " + .fix end) + (if (.closure_condition // "") == "" then "" else " Closure: " + .closure_condition end)) | join("\n"))
              else "- " + (.summary // .error // "Quality review did not produce a usable result.") end)')"
           quality_unmet_json="$(printf '%s\n' "$quality_json" | jq -c '
             if ((.findings // []) | length) > 0 then [.findings[] | (.evidence // .impact // "Unresolved quality-review finding.")] | unique
@@ -1975,6 +2006,7 @@ _run_orchestration() {
             --arg agent_fix_prompt "$quality_agent_fix_prompt" \
             --arg recommended_next_step "$quality_next_step" \
             --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
+            --argjson post_worker_gate_decision "$post_worker_gate_decision_json" \
             --argjson quality_review "$quality_json" \
             --argjson quality_unmet "$quality_unmet_json" \
             --argjson quality_evidence "$quality_evidence" \
@@ -1987,24 +2019,29 @@ _run_orchestration() {
              | .recommended_next_step = $recommended_next_step
              | .unmet_acceptance = (((.unmet_acceptance // []) + $quality_unmet) | unique)
              | .verification_level = $verification_level
+             | .post_worker_gate_decision = $post_worker_gate_decision
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         elif [[ "$quality_status" == 'passed' ]]; then
           _state_record_verification "$ticket_id" 'quality' 'passed' "$quality_report_file" 'verify'
           _result_update "$result_file" \
             --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
+            --argjson post_worker_gate_decision "$post_worker_gate_decision_json" \
             --argjson quality_review "$quality_json" \
             --argjson quality_evidence "$quality_evidence" \
             '.verification_level = $verification_level
+             | .post_worker_gate_decision = $post_worker_gate_decision
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         else
           _state_record_verification "$ticket_id" 'quality' 'skipped' '' 'verify'
           _result_update "$result_file" \
             --arg verification_level "$(printf '%s\n' "$quality_json" | jq -r '.profile // "'"${VERIFICATION_LEVEL:-medium}"'"')" \
+            --argjson post_worker_gate_decision "$post_worker_gate_decision_json" \
             --argjson quality_review "$quality_json" \
             --argjson quality_evidence "$quality_evidence" \
             '.verification_level = $verification_level
+             | .post_worker_gate_decision = $post_worker_gate_decision
              | .quality_review = $quality_review
              | .evidence.quality_review = $quality_evidence'
         fi
@@ -2012,7 +2049,8 @@ _run_orchestration() {
 
       if [[ "$(jq -r '.status' "$result_file")" == 'success' ]]; then
         _run_verbose_logf 'Ticket #%s quality gate passed; starting independent verification.' "$ticket_id"
-        if verify_json="$(_run_independent_verify "$ticket_file" "$result_file")"; then
+        post_worker_gate_decision_json="$(jq -c '.post_worker_gate_decision // {}' "$result_file")"
+        if verify_json="$(_run_independent_verify "$ticket_file" "$result_file" "$post_worker_gate_decision_json")"; then
           verify_rc=0
         else
           verify_rc=$?
@@ -2020,11 +2058,30 @@ _run_orchestration() {
         verify_status="$(printf '%s\n' "$verify_json" | jq -r '.status')"
         if [[ "$verify_status" == 'failed' || "$verify_rc" -ne 0 ]]; then
           _run_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
-          local independent_reason independent_verify_evidence independent_verify_summary
+          local independent_reason independent_verify_evidence independent_verify_summary independent_verification independent_next_step independent_recommended_fix independent_agent_fix_prompt independent_unmet_json independent_result_status independent_phase
           independent_reason="$(printf '%s\n' "$verify_json" | jq -r '.reason // "independent_verify_failed"')"
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
           independent_verify_evidence="$(printf '%s\n' "$verify_json" | jq -c '.evidence // {}')"
-          independent_verify_summary="$(_result_summary_for_reason "$independent_reason" 'verify')"
+          independent_verification="$(printf '%s\n' "$verify_json" | jq -c '.verification // {}')"
+          independent_result_status='failed'
+          independent_phase='verify'
+          if [[ "$(printf '%s\n' "$independent_verification" | jq -r '.status // "failed"')" == 'blocked' ]]; then
+            independent_result_status='blocked'
+            independent_phase='blocked'
+          fi
+          independent_verify_summary="$(printf '%s\n' "$independent_verification" | jq -r '.summary // empty')"
+          [[ -n "$independent_verify_summary" ]] || independent_verify_summary="$(_result_summary_for_reason "$independent_reason" 'verify')"
+          independent_next_step="$(printf '%s\n' "$independent_verification" | jq -r '.recommended_next_step // "retry_fresh"')"
+          independent_recommended_fix="$(printf '%s\n' "$independent_verification" | jq -r '[.findings[]?.fix // empty] | map(select(. != "")) | unique | join(" ")')"
+          [[ -n "$independent_recommended_fix" ]] || independent_recommended_fix='Resolve the independent-verification failure and rerun the exact affected checks.'
+          independent_agent_fix_prompt="$(printf '%s\n' "$independent_verification" | jq -r --arg id "$ticket_id" '
+            "Repair ticket " + $id + " using the independent-verification evidence below. Keep repository instructions, ticket scope, and verification requirements authoritative.\n" +
+            (if ((.findings // []) | length) > 0 then
+              ((.findings // []) | map("- " + (.evidence // .impact // "Unresolved verification finding.") + (if (.fix // "") == "" then "" else " Suggested repair: " + .fix end) + (if (.closure_condition // "") == "" then "" else " Closure: " + .closure_condition end)) | join("\n"))
+             else ((.checks // []) | map(select(.status != "passed") | "- " + (.claim // "Unresolved verification claim.") + ": " + (.evidence // "No passing evidence.")) | join("\n")) end)')"
+          independent_unmet_json="$(printf '%s\n' "$independent_verification" | jq -c '
+            ([.findings[]? | (.evidence // .impact // "Unresolved verification finding.")]
+             + [.checks[]? | select(.status != "passed") | (.claim // "Unresolved verification claim.")]) | unique')"
           if [[ "$independent_reason" == 'independent_verify_timed_out' ]]; then
             if [[ "$(printf '%s\n' "$independent_verify_evidence" | jq -r '.wrap_up_completed // false')" == 'true' ]]; then
               independent_verify_summary='Independent verification hit its time budget, completed timeout wrap-up, and left retry context.'
@@ -2032,35 +2089,46 @@ _run_orchestration() {
               independent_verify_summary="Independent verification hit its time budget; g8ldfish salvaged retry context from $(printf '%s\n' "$independent_verify_evidence" | jq -r '.timeout_harvest_source')."
             fi
           fi
-          _state_record_verification "$ticket_id" 'independent' 'failed' "$verify_report_file" 'retry_fresh'
+          _state_record_verification "$ticket_id" 'independent' "$independent_result_status" "$verify_report_file" "$independent_next_step"
           _result_update "$result_file" \
-            --arg status 'failed' \
+            --arg status "$independent_result_status" \
             --arg reason "$independent_reason" \
-            --arg phase 'verify' \
+            --arg phase "$independent_phase" \
             --arg summary "$independent_verify_summary" \
-            --arg recommended_next_step 'retry_fresh' \
+            --arg recommended_next_step "$independent_next_step" \
+            --arg recommended_fix "$independent_recommended_fix" \
+            --arg agent_fix_prompt "$independent_agent_fix_prompt" \
             --arg report_file "$verify_report_file" \
+            --argjson independent_verification "$independent_verification" \
+            --argjson independent_unmet "$independent_unmet_json" \
             --argjson verify_evidence "$independent_verify_evidence" \
             '.status = $status
              | .reason = $reason
              | .phase = $phase
              | .summary = $summary
+             | .recommended_fix = $recommended_fix
+             | .agent_fix_prompt = $agent_fix_prompt
              | .recommended_next_step = $recommended_next_step
+             | .unmet_proof = (((.unmet_proof // []) + $independent_unmet) | unique)
+             | .independent_verification = $independent_verification
              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
              | .evidence.independent_verify = $verify_evidence'
         elif [[ "$verify_status" == 'passed' ]]; then
           _run_verbose_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
-          local independent_verify_evidence
+          local independent_verify_evidence independent_verification
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
           independent_verify_evidence="$(printf '%s\n' "$verify_json" | jq -c '.evidence // {}')"
+          independent_verification="$(printf '%s\n' "$verify_json" | jq -c '.verification // {}')"
           _state_record_verification "$ticket_id" 'independent' 'passed' "$verify_report_file" 'integrate'
           _result_update "$result_file" \
             --arg phase 'verify' \
             --arg summary 'Passed worker verification and fresh independent verification.' \
             --arg report_file "$verify_report_file" \
+            --argjson independent_verification "$independent_verification" \
             --argjson verify_evidence "$independent_verify_evidence" \
             '.phase = $phase
              | .summary = $summary
+             | .independent_verification = $independent_verification
              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
              | .evidence.independent_verify = $verify_evidence'
         else

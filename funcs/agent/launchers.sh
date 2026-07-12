@@ -1194,11 +1194,12 @@ _run_synthesis_agent() {
 
 _run_verifier_agent() {
   local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" verify_report_file="$6" attempt="${7:-1}"
-  local ticket_id ticket_title timeout_seconds
+  local ticket_id ticket_title timeout_seconds verifier_temp_root
 
   ticket_id=$(_jq_text '.id' "$ticket_file")
   ticket_title=$(_jq_text '.title' "$ticket_file")
   timeout_seconds="$(_ticket_worker_timeout_seconds "$ticket_file")"
+  verifier_temp_root="$(_bootstrap_temp_root "$ticket_id")/verify-attempt-${attempt}"
 
   [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
@@ -1220,9 +1221,16 @@ _run_verifier_agent() {
     export ORCHESTRATOR_AGENT_ID="$agent_id"
     export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_VERIFY_REPORT_FILE="$verify_report_file"
+    export ORCHESTRATOR_TEMP_ROOT="$verifier_temp_root"
     export ORCHESTRATOR_EXECUTION_PHASE="verify"
     export ORCHESTRATOR_ATTEMPT="$attempt"
     export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
+    mkdir -p "$verifier_temp_root/gradle-home" "$verifier_temp_root/android-home"
+    export TMPDIR="$verifier_temp_root"
+    export TMP="$verifier_temp_root"
+    export TEMP="$verifier_temp_root"
+    export GRADLE_USER_HOME="$verifier_temp_root/gradle-home"
+    export ANDROID_USER_HOME="$verifier_temp_root/android-home"
     cd "$worktree"
     _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" 'verify' "$verify_report_file" '' 'Independent verification worker'
   )

@@ -122,6 +122,19 @@ bats.cmd --print-output-on-failure --filter "quality review|runtime|summary|time
 git diff --check
 ```
 
+For development-role or post-worker gate changes, keep the expensive orchestration pass focused until the end:
+
+```bash
+bats.cmd --print-output-on-failure tests/unit/agent_prompts.bats
+bats.cmd --print-output-on-failure tests/unit/agent_tasks.bats
+bats.cmd --print-output-on-failure --filter "verification level policy|quality review|quality reviewer|independent verifier|independent verification|immutable verifier candidate|ignored verifier|shell-owned verification|already satisfied" tests/unit/run.bats
+bats.cmd --print-output-on-failure --filter "resume sends a recovered candidate" tests/unit/stale_attempt_recovery.bats
+bats.cmd --print-output-on-failure --filter "check ticket diagnoses one ticket|state-only independent verification" tests/unit/check.bats
+bats.cmd --print-output-on-failure --filter "example worker results use the current result" tests/unit/example_layout.bats
+```
+
+These tests cover role prompt contracts, shared medium-risk gating, candidate-SHA binding, structured verdict semantics, verifier immutability, retry handoff evidence, and recovered candidates. They intentionally avoid unrelated run orchestration groups.
+
 Treat local release confidence as the combination of focused local evidence plus GitHub Actions unit shards, package smoke, and OS smoke jobs. The filtered `run.bats` command is a representative local orchestration check, not a substitute for CI shard coverage. On Windows, do not block release only because a broad Bats command times out before producing a useful assertion; block on a reproducible failing assertion, broken package smoke, broken OS smoke, or missing workflow coverage for a Bats file.
 
 ## Fixture Rules

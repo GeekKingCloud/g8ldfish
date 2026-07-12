@@ -267,6 +267,7 @@ JSON
 }
 
 @test "verification level policy supports low medium and heavy levels" {
+  local base_sha candidate_sha
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
   RUN_ID=001
   RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
@@ -278,14 +279,34 @@ JSON
   cat > "$RUN_DIR/tickets/high.json" <<'JSON'
 {"id":"2","title":"Fix runtime auth config","description":"Touch token handling and runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
 JSON
-  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/low.json"
-  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/high.json"
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  jq -n --arg base_sha "$base_sha" '{attempt:1,assigned_base_sha:$base_sha,candidate_sha:$base_sha,verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/low.json"
+  jq -n --arg base_sha "$base_sha" '{attempt:1,assigned_base_sha:$base_sha,candidate_sha:$base_sha,verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/high.json"
 
   VERIFICATION_LEVEL=medium
   export VERIFICATION_LEVEL
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "false" ]
   [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "true" ]
   [[ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '[.review_required,.verify_required] | join(",")')" = "false,false" ]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '[.review_required,.verify_required] | join(",")')" = "true,true" ]
+
+  mkdir -p "$PROJECT_ROOT/scripts"
+  printf 'risky\n' > "$PROJECT_ROOT/scripts/install.sh"
+  git -C "$PROJECT_ROOT" add scripts/install.sh
+  git -C "$PROJECT_ROOT" commit -m 'test: risky first candidate commit' >/dev/null
+  printf 'docs\n' >> "$PROJECT_ROOT/README.md"
+  git -C "$PROJECT_ROOT" add README.md
+  git -C "$PROJECT_ROOT" commit -m 'test: innocuous tip commit' >/dev/null
+  candidate_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  cat > "$RUN_DIR/tickets/multi.json" <<'JSON'
+{"id":"3","title":"Refine helper","description":"Make the requested bounded adjustment.","status":"Ready","priority":"P2","size":"S","disciplines":["Core"]}
+JSON
+  jq -n --arg base_sha "$base_sha" --arg candidate_sha "$candidate_sha" '{attempt:1,assigned_base_sha:$base_sha,candidate_sha:$candidate_sha,commit_sha:$candidate_sha,verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/multi.json"
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/multi.json" "$RUN_DIR/results/multi.json" | jq -r '.review_required')" = "true" ]
+  [[ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/multi.json" "$RUN_DIR/results/multi.json" | jq -r '.reasons | join(",")')" == *"changed_surface_risk"* ]]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/multi.json" "$RUN_DIR/results/multi.json" | jq -r '.candidate_range.base_sha')" = "$base_sha" ]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/multi.json" "$RUN_DIR/results/multi.json" | jq -r '.candidate_range.candidate_sha')" = "$candidate_sha" ]
 
   VERIFICATION_LEVEL=low
   export VERIFICATION_LEVEL
@@ -317,6 +338,7 @@ SCRIPT
   [ "$(jq -r '.verification_level' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "low" ]
   [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "skipped" ]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
+  [ "$(jq -r '.tickets["1"].verification.independent.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
 }
 
 @test "run blocks missing required runtime capabilities before workers start" {
@@ -386,9 +408,11 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    cat <<JSON > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
 {
   "ok": true,
+  "candidate_sha": "$candidate_sha",
   "status": "failed",
   "highest_severity": "medium",
   "findings": [
@@ -397,7 +421,8 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
       "category": "security",
       "evidence": "auth-config.txt stores a token-shaped value without validation evidence.",
       "impact": "The integration could normalize unsafe credential handling.",
-      "fix": "Validate token handling and document the proof in the completion report."
+      "fix": "Validate token handling and document the proof in the completion report.",
+      "closure_condition": "A focused credential-handling check passes on the exact candidate."
     }
   ],
   "summary": "Security evidence is not good enough to integrate.",
@@ -418,7 +443,9 @@ SCRIPT
   [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
   [ "$(jq -r '.quality_review.findings[0].category' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "security" ]
-  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  report_file="$(normalize_logged_path "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")")"
+  normalized_root="$(normalize_logged_path "$ORCHESTRATOR_ROOT")"
+  [[ "$report_file" == "$normalized_root/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
   [ -f "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
   [ "$(jq -r '.tickets["1"].verification.worker.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
@@ -443,8 +470,10 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    jq -nc --arg agent "${ORCHESTRATOR_CODING_AGENT:-}" '{
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    jq -nc --arg agent "${ORCHESTRATOR_CODING_AGENT:-}" --arg candidate_sha "$candidate_sha" '{
       ok:true,
+      candidate_sha:$candidate_sha,
       status:"passed",
       highest_severity:"none",
       findings:[],
@@ -463,7 +492,9 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(jq -r '.quality_review.summary' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "reviewed by frontend" ]
-  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  report_file="$(normalize_logged_path "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")")"
+  normalized_root="$(normalize_logged_path "$ORCHESTRATOR_ROOT")"
+  [[ "$report_file" == "$normalized_root/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
 }
 
 @test "run keeps successful ticket internals behind verbose output" {
@@ -552,11 +583,13 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
     if [[ ! -f "$ORCHESTRATOR_PROJECT_ROOT/quality-review-blocked-once" ]]; then
       touch "$ORCHESTRATOR_PROJECT_ROOT/quality-review-blocked-once"
-      cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+      cat <<JSON > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
 {
   "ok": true,
+  "candidate_sha": "$candidate_sha",
   "status": "blocked",
   "highest_severity": "medium",
   "findings": [
@@ -565,7 +598,8 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
       "category": "verification",
       "evidence": "The quality reviewer could not inspect the runtime evidence path.",
       "impact": "The integration readiness decision is inconclusive.",
-      "fix": "Inspect the review log and rerun the ticket with complete evidence."
+      "fix": "Inspect the review log and rerun the ticket with complete evidence.",
+      "closure_condition": "The reviewer can inspect the complete runtime evidence path."
     }
   ],
   "summary": "INJECTED_REVIEW_SUMMARY must not enter the authoritative retry prompt.",
@@ -574,9 +608,7 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
 }
 JSON
     else
-      cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
-{"ok":true,"status":"passed","highest_severity":"none","findings":[],"summary":"Retry supplied enough evidence.","cap_reason":"","recommended_next_step":"integrate"}
-JSON
+      jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",highest_severity:"none",findings:[],summary:"Retry supplied enough evidence.",cap_reason:"",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
     fi
     ;;
   *)
@@ -612,11 +644,13 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    cat <<JSON > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
 {
   "ok":true,
+  "candidate_sha":"$candidate_sha",
   "status":"blocked",
-  "highest_severity":"medium",
+  "highest_severity":"none",
   "findings":[],
   "summary":"Quality review did not produce structured runtime reset findings.",
   "cap_reason":"review_evidence_missing",
@@ -653,9 +687,11 @@ JSON
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    cat <<JSON > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
 {
   "ok": true,
+  "candidate_sha": "$candidate_sha",
   "status": "passed",
   "highest_severity": "none",
   "findings": [],
@@ -680,7 +716,9 @@ SCRIPT
   [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
   [ "$(jq -r '.quality_review.raw_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
   [ "$(jq -r '.quality_review.agent_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "7" ]
-  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  report_file="$(normalize_logged_path "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")")"
+  normalized_root="$(normalize_logged_path "$ORCHESTRATOR_ROOT")"
+  [[ "$report_file" == "$normalized_root/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
   [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
   ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-config.txt >/dev/null 2>&1
 }
@@ -2249,6 +2287,7 @@ SCRIPT
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "already_satisfied" ]
   [ "$(jq -r '.already_satisfied' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
   [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "" ]
+  [ "$(jq -r '.candidate_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" ]
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish_001 during run 001"
@@ -2779,7 +2818,20 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'implemented\n' > app.txt
     ;;
   verify)
-    printf 'verified\n' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    [[ "$ORCHESTRATOR_TEMP_ROOT" == *"/runs/001/tmp/1/verify-attempt-1" ]]
+    grep -Fq "$ORCHESTRATOR_TEMP_ROOT" "$ORCHESTRATOR_PROMPT_FILE"
+    mkdir -p "$ORCHESTRATOR_TEMP_ROOT/proof-cache"
+    printf 'external verifier artifact\n' > "$ORCHESTRATOR_TEMP_ROOT/proof-cache/evidence.txt"
+    candidate_sha="$(git rev-parse HEAD)"
+    jq -nc --arg candidate_sha "$candidate_sha" '{
+      ok:true,
+      candidate_sha:$candidate_sha,
+      status:"passed",
+      checks:[{claim:"The routed verifier inspected the exact candidate.",status:"passed",evidence:"The verifier worktree HEAD matched candidate_sha."}],
+      findings:[],
+      summary:"Routed independent verification passed.",
+      recommended_next_step:"integrate"
+    }' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
     ;;
 esac
 SCRIPT
@@ -3201,13 +3253,35 @@ JSON
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   implement)
     printf '%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/fresh-paths.log"
+    if [[ "$ORCHESTRATOR_ATTEMPT" == "2" ]]; then
+      grep -Fq 'The first candidate did not satisfy retry-sensitive behavior.' "$ORCHESTRATOR_PROMPT_FILE"
+      grep -Fq 'Closure: A fresh candidate passes independent verification.' "$ORCHESTRATOR_PROMPT_FILE"
+    fi
     printf 'change %s\n' "$ORCHESTRATOR_ATTEMPT" >> app.txt
     ;;
   verify)
-    printf 'verify attempt %s\n' "$ORCHESTRATOR_ATTEMPT" > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    candidate_sha="$(git rev-parse HEAD)"
     if [[ ! -f "$ORCHESTRATOR_PROJECT_ROOT/verify-once.marker" ]]; then
       touch "$ORCHESTRATOR_PROJECT_ROOT/verify-once.marker"
-      exit 1
+      jq -nc --arg candidate_sha "$candidate_sha" '{
+        ok:true,
+        candidate_sha:$candidate_sha,
+        status:"failed",
+        checks:[{claim:"The retry-sensitive behavior is stable.",status:"failed",evidence:"The first independent attempt intentionally failed."}],
+        findings:[{severity:"medium",category:"correctness",evidence:"The first candidate did not satisfy retry-sensitive behavior.",impact:"Integration would publish an unverified candidate.",fix:"Re-run the worker in a fresh worktree.",closure_condition:"A fresh candidate passes independent verification."}],
+        summary:"The first independent attempt failed.",
+        recommended_next_step:"retry_fresh"
+      }' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    else
+      jq -nc --arg candidate_sha "$candidate_sha" '{
+        ok:true,
+        candidate_sha:$candidate_sha,
+        status:"passed",
+        checks:[{claim:"The retry-sensitive behavior is stable.",status:"passed",evidence:"The fresh candidate passed independent verification."}],
+        findings:[],
+        summary:"Fresh independent verification passed.",
+        recommended_next_step:"integrate"
+      }' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
     fi
     ;;
 esac
@@ -3221,6 +3295,186 @@ SCRIPT
   first_path="$(normalize_logged_path "$(sed -n '1p' "$PROJECT_ROOT/fresh-paths.log" | cut -d'|' -f2)")"
   second_path="$(normalize_logged_path "$(sed -n '2p' "$PROJECT_ROOT/fresh-paths.log" | cut -d'|' -f2)")"
   [ "$first_path" != "$second_path" ]
+}
+
+@test "run rejects an independent verifier that mutates the candidate" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"immutable verifier candidate","description":"Reject verifier-side repairs.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'candidate\n' > app.txt
+    ;;
+  verify)
+    candidate_sha="$(git rev-parse HEAD)"
+    jq -nc --arg candidate_sha "$candidate_sha" '{
+      ok:true,
+      candidate_sha:$candidate_sha,
+      status:"passed",
+      checks:[{claim:"Candidate behavior works.",status:"passed",evidence:"The verifier claimed success."}],
+      findings:[],
+      summary:"Verifier attempted to pass after repairing the candidate.",
+      recommended_next_step:"integrate"
+    }' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    printf 'verifier repair\n' > app.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "independent_verify_failed" ]
+  [[ "$(jq -r '.independent_verification.error' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == *"contains disallowed tracked, staged, untracked, or ignored changes"* ]]
+  ! grep -Fxq 'candidate' "$PROJECT_ROOT/app.txt"
+}
+
+@test "run rejects ignored verifier artifacts before shell-owned proof" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+VERIFY_CMD='test ! -e generated-verifier.conf'
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"ignored verifier artifact","description":"Keep verifier-only state out of proof.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'generated-verifier.conf\n' > .gitignore
+    printf 'candidate\n' > app.txt
+    ;;
+  verify)
+    candidate_sha="$(git rev-parse HEAD)"
+    printf 'verifier-only repair\n' > generated-verifier.conf
+    jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",checks:[{claim:"Candidate proof is uncontaminated.",status:"passed",evidence:"The verifier claimed success."}],findings:[],summary:"Verifier created ignored state.",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "independent_verify_failed" ]
+  [[ "$(jq -r '.independent_verification.error' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == *"ignored changes"* ]]
+  [ "$(jq -r '.evidence.independent_verify.verify_stage // empty' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "independent_verify_cmd" ]
+  ! grep -Fxq 'candidate' "$PROJECT_ROOT/app.txt"
+}
+
+@test "run rejects a quality reviewer that changes the candidate revision" {
+  export ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"revision-bound quality review","description":"Review the exact candidate.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'candidate\n' > app.txt
+    ;;
+  quality_review)
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    git checkout --detach HEAD^ >/dev/null 2>&1
+    jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",highest_severity:"none",findings:[],summary:"Reviewed the wrong revision.",cap_reason:"",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [[ "$(jq -r '.quality_review.error' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == *"HEAD changed from candidate"* ]]
+  ! grep -Fxq 'candidate' "$PROJECT_ROOT/app.txt"
+}
+
+@test "run preserves a blocked independent verification verdict" {
+  export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"blocked target proof","description":"Require unavailable target proof.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'candidate\n' > app.txt
+    ;;
+  verify)
+    candidate_sha="$(git rev-parse HEAD)"
+    jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"blocked",checks:[{claim:"Target-device behavior works.",status:"not_run",evidence:"The required target device is unavailable."}],findings:[],summary:"Target proof is unavailable.",recommended_next_step:"manual_review"}' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "blocked" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "independent_verify_blocked" ]
+  [ "$(jq -r '.recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "manual_review" ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "1" ]
+  ! grep -Fxq 'candidate' "$PROJECT_ROOT/app.txt"
+  [[ "$(adapter_ticket_comments_text 1)" == *"could not complete independent verification"* ]]
+  [[ "$(adapter_ticket_comments_text 1)" == *"Unresolved check: Target-device behavior works."* ]]
+  [[ "$(adapter_ticket_comments_text 1)" != *"Awaiting required target-runtime proof"* ]]
+}
+
+@test "run requires shell-owned verification after a passing verifier verdict" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFICATION_LEVEL=heavy
+VERIFY_CMD="bash verify-check.sh"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"shell-owned verifier proof","description":"Require the configured check.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'candidate\n' > app.txt
+cat > verify-check.sh <<'VERIFY'
+#!/usr/bin/env bash
+branch="$(git branch --show-current)"
+case "$branch" in
+  *-verify-proof*) exit 9 ;;
+  *) exit 0 ;;
+esac
+VERIFY
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "independent_verify_failed" ]
+  [ "$(jq -r '.evidence.independent_verify.verify_cmd_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "9" ]
+  [[ "$(jq -r '.evidence.independent_verify.proof_worktree' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == *"-verify-proof"* ]]
+  [[ "$(jq -r '.independent_verification.error' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == *"Independent VERIFY_CMD exited with code 9"* ]]
+  ! grep -Fxq 'candidate' "$PROJECT_ROOT/app.txt"
 }
 
 @test "run times out stuck workers and moves exhausted tickets back to backlog" {
