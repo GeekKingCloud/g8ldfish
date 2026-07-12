@@ -422,7 +422,7 @@ g8ldfish check --json
 | `--json`    | `-j`     |            | Emit the check summary as JSON                           |
 | `--quiet`   | `-q`     |            | Suppress human-readable output                           |
 
-The command asks the selected coding agent to turn the run artifacts into a human-readable report under `.g8ldfish/internal/orchestrator/runs/<id>/check_reports/<report-number>/report.md`. It also includes processed, failed, blocked, and approval-pending ticket ids, issue summaries with log and completion-report paths, and concrete next-step commands such as `g8ldfish retry 009 --tickets 14 --scale`.
+The command asks the selected coding agent to turn the run artifacts into a human-readable report under `.g8ldfish/internal/orchestrator/runs/<id>/check_reports/<report-number>/report.md`. Normal output explains each root problem, recommends a fix, provides a reusable agent prompt when repair work is needed, and collapses dependency-only blockers into one waiting count. `--json` and `VERBOSE_OUTPUT=true` retain machine reason codes, evidence paths, and detailed ticket artifacts. Concrete next-step commands remain visible in every mode.
 
 `--ticket` scopes the deterministic check JSON and coding-agent report to one ticket. It can diagnose a ticket from `state.json`, `results/<ticket>.json`, ticket artifacts, completion reports, and attempt logs even before the run has written a final summary.
 

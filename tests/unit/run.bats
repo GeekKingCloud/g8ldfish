@@ -612,11 +612,10 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" != *"launching stub agent"* ]]
   [[ "$output" == *"Issues"* ]]
-  [[ "$output" == *"Ticket 1 (failed)"* ]]
-  [[ "$output" == *"Reason: agent_failed"* ]]
+  [[ "$output" == *"Ticket 1 needs attention"* ]]
+  [[ "$output" == *"What happened: Agent execution failed with exit code 42 before verification."* ]]
   [[ "$output" == *"Agent execution failed with exit code 42 before verification. Last log line: fatal worker setup missing token"* ]]
-  [[ "$output" == *"Exit: 42"* ]]
-  [[ "$output" == *"Log: "*"/logs/1.attempt-1.log"* ]]
+  [[ "$output" != *"Log: "*"/logs/1.attempt-1.log"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
   [ "$(jq -r '.issues[0].evidence.worker_exit_code' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "42" ]
   [ "$(jq -r '.issues[0].evidence.failure_log_excerpt' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "fatal worker setup missing token" ]
@@ -646,7 +645,8 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Reason: coding_agent_unavailable"* ]]
+  [[ "$output" == *"Ticket 1 needs attention"* ]]
+  [[ "$output" == *"What happened:"* ]]
   [[ "$output" == *"Recommended fix:"* ]]
   [[ "$output" == *"Agent fix prompt:"* ]]
   [[ "$output" != *"api_error_status"* ]]
@@ -679,8 +679,8 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Reason: agent_failed"* ]]
-  [[ "$output" != *"Reason: coding_agent_unavailable"* ]]
+  [[ "$output" == *"Ticket 1 needs attention"* ]]
+  [[ "$output" != *"coding_agent_unavailable"* ]]
   [[ "$output" == *"Last log line: product quota validation failed"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
   [ "$(jq -r '.issues[0].recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "retry_continue" ]
@@ -709,8 +709,8 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/run.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Reason: agent_failed"* ]]
-  [[ "$output" != *"Reason: coding_agent_unavailable"* ]]
+  [[ "$output" == *"Ticket 1 needs attention"* ]]
+  [[ "$output" != *"coding_agent_unavailable"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
   [ "$(jq -r '.issues[0].recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "retry_continue" ]
 }
@@ -1463,6 +1463,8 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "product_behavior_failed" ]
+  [ "$(jq -r '.recommended_fix' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "null" ]
+  [ "$(jq -r '.agent_fix_prompt' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" != "null" ]
   [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
 }

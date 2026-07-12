@@ -835,6 +835,8 @@ _completion_contract_gate_json() {
   local status=''
   local reason=''
   local summary=''
+  local recommended_fix=''
+  local agent_fix_prompt=''
   local recommended_next_step=''
   local deterministic_gate_json=''
   local completion_assessment_json=''
@@ -1020,13 +1022,15 @@ _completion_contract_gate_json() {
     completion_assessment_json="$(_agent_task_completion_default_json)"
   fi
   if [[ "$(printf '%s\n' "$completion_assessment_json" | jq -r '.ok // false')" == 'true' ]]; then
-    local assessed_status assessed_reason_code assessed_reason assessed_summary assessed_next_step assessed_proof_status
+    local assessed_status assessed_reason_code assessed_reason assessed_summary assessed_recommended_fix assessed_agent_fix_prompt assessed_next_step assessed_proof_status
     local assessed_acceptance_unmet assessed_proof_unmet
 
     assessed_status="$(printf '%s\n' "$completion_assessment_json" | jq -r '.status')"
     assessed_reason_code="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason_code // empty')"
     assessed_reason="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason // empty')"
     assessed_summary="$(printf '%s\n' "$completion_assessment_json" | jq -r '.summary // empty')"
+    assessed_recommended_fix="$(printf '%s\n' "$completion_assessment_json" | jq -r '.recommended_fix // empty')"
+    assessed_agent_fix_prompt="$(printf '%s\n' "$completion_assessment_json" | jq -r '.agent_fix_prompt // empty')"
     assessed_next_step="$(printf '%s\n' "$completion_assessment_json" | jq -r '.recommended_next_step // empty')"
     assessed_proof_status="$(printf '%s\n' "$completion_assessment_json" | jq -r '.proof_status // empty')"
     assessed_acceptance_unmet="$(printf '%s\n' "$completion_assessment_json" | jq -c '.unmet_acceptance // []')"
@@ -1038,6 +1042,8 @@ _completion_contract_gate_json() {
       status="$assessed_status"
       reason="$assessed_reason_code"
       summary="${assessed_summary:-${assessed_reason:-Completion assessment found unresolved acceptance or proof risk.}}"
+      recommended_fix="$assessed_recommended_fix"
+      agent_fix_prompt="$assessed_agent_fix_prompt"
       recommended_next_step="${assessed_next_step:-manual_review}"
       if [[ -n "$assessed_proof_status" ]]; then
         proof_status="$assessed_proof_status"
@@ -1045,11 +1051,40 @@ _completion_contract_gate_json() {
     fi
   fi
 
+  if [[ "$status" != 'success' && -z "$recommended_fix" ]]; then
+    case "$reason" in
+      product_behavior_failed)
+        recommended_fix='Correct the product behavior described below, add a regression check for the uncovered case, and retry the ticket.'
+        ;;
+      acceptance_incomplete)
+        recommended_fix='Complete the unmet acceptance requirements, record concrete verification evidence, and retry the ticket.'
+        ;;
+      proof_harness_failure|proof_inconclusive)
+        recommended_fix='Repair or strengthen the proof path, then rerun verification without replacing real runtime evidence with a stub or replay.'
+        ;;
+      *)
+        recommended_fix='Resolve the reported blocker, verify the affected behavior, and retry the ticket.'
+        ;;
+    esac
+  fi
+  if [[ "$status" != 'success' && -z "$agent_fix_prompt" ]]; then
+    local ticket_id ticket_title assessment_detail unmet_acceptance_text unmet_proof_text
+    ticket_id="$(jq -r '.id // "unknown"' "$ticket_file")"
+    ticket_title="$(jq -r '.title // "Untitled ticket"' "$ticket_file")"
+    assessment_detail="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason // empty')"
+    unmet_acceptance_text="$(printf '%s\n' "$acceptance_unmet" | jq -r 'if length == 0 then "None recorded." else map("- " + .) | join("\n") end')"
+    unmet_proof_text="$(printf '%s\n' "$proof_unmet" | jq -r 'if length == 0 then "None recorded." else map("- " + .) | join("\n") end')"
+    agent_fix_prompt="$(printf 'Fix g8ldfish ticket %s: %s.\n\nWhat happened:\n%s\n\nDetailed assessment:\n%s\n\nUnmet acceptance:\n%s\n\nUnmet proof:\n%s\n\nMake the smallest product or proof-harness correction that resolves this failure. Add a durable regression check for the uncovered case, rerun the required verification, and report only evidence you actually observed.' \
+      "$ticket_id" "$ticket_title" "$summary" "${assessment_detail:-No additional assessment detail was recorded.}" "$unmet_acceptance_text" "$unmet_proof_text")"
+  fi
+
   jq -n \
     --arg status "$status" \
     --arg reason "$reason" \
     --arg phase "$(if [[ "$status" == 'blocked' ]]; then printf 'blocked'; else printf 'verify'; fi)" \
     --arg summary "$summary" \
+    --arg recommended_fix "$recommended_fix" \
+    --arg agent_fix_prompt "$agent_fix_prompt" \
     --arg recommended_next_step "$recommended_next_step" \
     --arg completion_verdict "${completion_verdict:-incomplete}" \
     --arg proof_status "$proof_status" \
@@ -1070,6 +1105,8 @@ _completion_contract_gate_json() {
       reason:$reason,
       phase:$phase,
       summary:$summary,
+      recommended_fix:(if $recommended_fix == "" then null else $recommended_fix end),
+      agent_fix_prompt:(if $agent_fix_prompt == "" then null else $agent_fix_prompt end),
       recommended_next_step:$recommended_next_step,
       completion_verdict:$completion_verdict,
       proof_status:$proof_status,

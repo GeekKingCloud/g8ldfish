@@ -62,7 +62,7 @@ _check_issue_next_step() {
       printf 'Grant or attach the required target runtime, then g8ldfish resume %s' "$run_id"
       ;;
     manual_review:*:*|*:manual_review:*)
-      printf 'Inspect the ticket log and completion report, then retry or edit manually'
+      printf 'Fix the issue described above, then run g8ldfish retry %s --backlog' "$run_id"
       ;;
     *)
       if [[ "$category" == 'blocked' ]]; then
@@ -79,10 +79,16 @@ _check_issue_next_step() {
 # ── Run Report Assembly ───────────────────────────────────────────────────────
 _check_next_steps_json() {
   local run_id="$1" summary_json="$2"
-  local steps_json='[]' issue_json step
+  local steps_json='[]' issue_json step root_issue_count issue_reason
+
+  root_issue_count="$(printf '%s\n' "$summary_json" | jq '[.issues[]? | select((.reason // "") != "await_dependencies")] | length')"
 
   while IFS= read -r issue_json; do
     [[ -n "$issue_json" ]] || continue
+    issue_reason="$(printf '%s\n' "$issue_json" | jq -r '.reason // empty')"
+    if [[ "$root_issue_count" -gt 0 && "$issue_reason" == 'await_dependencies' ]]; then
+      continue
+    fi
     step="$(_check_issue_next_step "$run_id" "$issue_json")"
     steps_json="$(jq -nc \
       --argjson existing "$steps_json" \
@@ -674,39 +680,58 @@ _print_check_recovery_guidance() {
 
 _print_check_issues() {
   local report_json="$1"
-  local issue_count
+  local issue_count dependency_count
 
   issue_count="$(printf '%s\n' "$report_json" | jq '.issues | length')"
   if [[ "$issue_count" -gt 0 ]]; then
     _out ''
     print_section 'Issues'
-    printf '%s\n' "$report_json" | jq -r '
-      .issues[]
-        | "  " + (if (.id // null) == null then "Run" else "Ticket " + (.id | tostring) end) + " (" + (.category // "issue") + ")"
-        + "\n    Reason: " + ((.reason // "") | if . == "" then "unknown" else . end)
-        + "\n    Summary: " + ((.summary // "") | if . == "" then "No summary captured." else . end)
-        + (if ((.error // "") != "") then "\n    Error: " + .error else "" end)
-        + (if ((.recommended_fix // "") != "") then "\n    Recommended fix: " + .recommended_fix else "" end)
-        + (if ((.agent_fix_prompt // "") != "") then "\n    Agent fix prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
-        + (if ((.recommended_next_step // "") != "") then "\n    Next: " + .recommended_next_step else "" end)
-        + (if ((.quality_review.status // "") != "") then
-            "\n    Quality: " + (.quality_review.status // "unknown")
-            + (if ((.quality_review.highest_severity // "") != "") then " (" + (.quality_review.highest_severity // "") + ")" else "" end)
-            + (if ((.quality_review.report_file // "") != "") then "\n    Quality report: " + .quality_review.report_file else "" end)
-            + (if (((.quality_review.findings // []) | length) > 0) then
-                "\n    Findings:"
-                + ((.quality_review.findings // [])
-                  | map("\n      - [" + (.severity // "unknown") + "/" + (.category // "unknown") + "] " + (.evidence // ""))
-                  | join(""))
-              else "" end)
-          else "" end)
-        + (if ((.log_file // "") != "") then "\n    Log: " + .log_file else "" end)
-        + (if (.evidence.worker_exit_code? != null) then "\n    Exit: " + (.evidence.worker_exit_code | tostring) else "" end)
-        + (if ((.completion_report_file // "") != "") then "\n    Completion: " + .completion_report_file else "" end)
-        + "\n"
-    ' | while IFS= read -r line; do
-      _out "$line"
-    done
+    if [[ "${VERBOSE_OUTPUT:-false}" == 'true' ]]; then
+      printf '%s\n' "$report_json" | jq -r '
+        .issues[]
+          | "  " + (if (.id // null) == null then "Run" else "Ticket " + (.id | tostring) end) + " (" + (.category // "issue") + ")"
+          + "\n    Reason: " + ((.reason // "") | if . == "" then "unknown" else . end)
+          + "\n    Summary: " + ((.summary // "") | if . == "" then "No summary captured." else . end)
+          + (if ((.error // "") != "") then "\n    Error: " + .error else "" end)
+          + (if ((.recommended_fix // "") != "") then "\n    Recommended fix: " + .recommended_fix else "" end)
+          + (if ((.agent_fix_prompt // "") != "") then "\n    Agent fix prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
+          + (if ((.recommended_next_step // "") != "") then "\n    Next: " + .recommended_next_step else "" end)
+          + (if ((.quality_review.status // "") != "") then
+              "\n    Quality: " + (.quality_review.status // "unknown")
+              + (if ((.quality_review.highest_severity // "") != "") then " (" + (.quality_review.highest_severity // "") + ")" else "" end)
+              + (if ((.quality_review.report_file // "") != "") then "\n    Quality report: " + .quality_review.report_file else "" end)
+              + (if (((.quality_review.findings // []) | length) > 0) then
+                  "\n    Findings:"
+                  + ((.quality_review.findings // [])
+                    | map("\n      - [" + (.severity // "unknown") + "/" + (.category // "unknown") + "] " + (.evidence // ""))
+                    | join(""))
+                else "" end)
+            else "" end)
+          + (if ((.log_file // "") != "") then "\n    Log: " + .log_file else "" end)
+          + (if (.evidence.worker_exit_code? != null) then "\n    Exit: " + (.evidence.worker_exit_code | tostring) else "" end)
+          + (if ((.completion_report_file // "") != "") then "\n    Completion: " + .completion_report_file else "" end)
+          + "\n"
+      ' | while IFS= read -r line; do
+        _out "$line"
+      done
+    else
+      printf '%s\n' "$report_json" | jq -r '
+        .issues[]
+          | select((.reason // "") != "await_dependencies")
+          | "  " + (if (.id // null) == null then "Run needs attention" else "Ticket " + (.id | tostring) + " needs attention" end)
+          + "\n    What happened: " + ((.summary // "") | if . == "" then "No summary was captured." else . end)
+          + (if ((.error // "") != "") then "\n    Error: " + .error else "" end)
+          + (if ((.recommended_fix // "") != "") then "\n    Recommended fix: " + .recommended_fix else "" end)
+          + (if ((.agent_fix_prompt // "") != "") then "\n\n    Agent fix prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      ")) else "" end)
+          + "\n"
+      ' | while IFS= read -r line; do
+        _out "$line"
+      done
+      dependency_count="$(printf '%s\n' "$report_json" | jq '[.issues[] | select((.reason // "") == "await_dependencies")] | length')"
+      if [[ "$dependency_count" -gt 0 ]]; then
+        _outf '  Waiting: %s ticket(s) will continue after the issue above is fixed.\n' "$dependency_count"
+      fi
+    fi
   fi
 }
 

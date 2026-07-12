@@ -187,6 +187,8 @@ Emit markers at task start, step changes, blockers, before verification, before 
 
 g8ldfish streams those markers back to the human operator as progress logs while preserving the full worker output in the run log file. Core orchestration should also log major lifecycle movement unless `--quiet` is set: queue load, stale-ticket recovery, batch start/finish, ticket selection, worker start/finish, verification, integration, retry, blocked/approval states, and final summary. Gate high-volume coordinator details behind `VERBOSE_OUTPUT=true` instead of printing them during normal runs. In `--json` mode, machine-readable JSON stays on stdout and human progress logs go to stderr.
 
+Failed-run summaries must be usable by non-technical operators. Normal output shows root failures as `What happened`, `Recommended fix`, and `Agent fix prompt`, collapses dependency-only blockers into one waiting count, and prints a concrete recovery command. Machine reason codes, log paths, completion-report paths, and per-dependent-ticket repetition belong in JSON or `VERBOSE_OUTPUT=true` output.
+
 ## Completion report
 
 Workers must write a structured JSON completion report to `ORCHESTRATOR_COMPLETION_REPORT_FILE`:

@@ -475,6 +475,9 @@ _execute_worker_job() {
   block_classification=''
   commit_candidate='false'
   worker_commit_failure_reason=''
+  failure_error=''
+  failure_recommended_fix=''
+  failure_agent_fix_prompt=''
   result_phase="$execution_phase"
   previous_completion_report_json='{}'
   previous_implementation_status='incomplete'
@@ -680,6 +683,8 @@ _execute_worker_job() {
       status="$(printf '%s\n' "$contract_gate_json" | jq -r '.status')"
       reason="$(printf '%s\n' "$contract_gate_json" | jq -r '.reason // ""')"
       summary="$(printf '%s\n' "$contract_gate_json" | jq -r '.summary // ""')"
+      failure_recommended_fix="$(printf '%s\n' "$contract_gate_json" | jq -r '.recommended_fix // empty')"
+      failure_agent_fix_prompt="$(printf '%s\n' "$contract_gate_json" | jq -r '.agent_fix_prompt // empty')"
       recommended_next_step="$(printf '%s\n' "$contract_gate_json" | jq -r '.recommended_next_step // "manual_review"')"
       completion_report_json="$(printf '%s\n' "$contract_gate_json" | jq -c '.completion_report // {}')"
       completion_verdict="$(printf '%s\n' "$contract_gate_json" | jq -r '.completion_verdict // "incomplete"')"
@@ -801,9 +806,6 @@ _execute_worker_job() {
 
   timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
   worker_log_excerpt=''
-  failure_error=''
-  failure_recommended_fix=''
-  failure_agent_fix_prompt=''
   if [[ "$status" != 'success' ]]; then
     worker_log_excerpt="$(_bounded_log_excerpt "$log_file" 12)"
   fi

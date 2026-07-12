@@ -50,6 +50,8 @@ JSON
       "phase": "implement",
       "reason": "agent_timed_out",
       "summary": "Agent execution hit its time budget.",
+      "recommended_fix": "Give the worker more time and retry the ticket.",
+      "agent_fix_prompt": "Finish ticket 14 and verify the incomplete behavior.",
       "recommended_next_step": "retry_continue",
       "log_file": "run-log-14.log",
       "completion_report_file": "completion-14.json",
@@ -221,16 +223,13 @@ SCRIPT
   [[ "$output" == *"Run                 001"* ]]
   [[ "$output" == *"Status              partial_failure"* ]]
   [[ "$output" == *"Check report"* ]]
-  [[ "$output" == *"Ticket 14 (failed)"* ]]
-  [[ "$output" == *"Reason: agent_timed_out"* ]]
-  [[ "$output" == *"Quality: failed (medium)"* ]]
-  [[ "$output" == *"Quality report: quality-review-14.json"* ]]
-  [[ "$output" == *"Findings:"* ]]
-  [[ "$output" == *"- [medium/verification] The worker did not leave enough verification evidence."* ]]
-  [[ "$output" == *"- [low/cleanup] The worker left a stale generated artifact note."* ]]
-  [[ "$output" == *"Exit: 124"* ]]
+  [[ "$output" == *"Ticket 14 needs attention"* ]]
+  [[ "$output" == *"What happened: Agent execution hit its time budget."* ]]
+  [[ "$output" == *"Recommended fix: Give the worker more time and retry the ticket."* ]]
+  [[ "$output" == *"Agent fix prompt:"* ]]
+  [[ "$output" == *"Waiting: 1 ticket(s) will continue after the issue above is fixed."* ]]
   [[ "$output" == *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
-  [[ "$output" == *"Ticket 18: Finish or rerun unfinished dependencies, then g8ldfish resume 001"* ]]
+  [[ "$output" != *"Ticket 18: Finish or rerun unfinished dependencies"* ]]
 }
 
 @test "check json reports issues and next steps" {
@@ -288,9 +287,9 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" == *"Status              pre_summary_failure"* ]]
   [[ "$output" == *"Summary             not written"* ]]
-  [[ "$output" == *"Run (failed)"* ]]
-  [[ "$output" == *"Reason: summary_missing"* ]]
-  [[ "$output" == *"inspect_pre_summary_failure"* ]]
+  [[ "$output" == *"Run needs attention"* ]]
+  [[ "$output" == *"What happened: This run stopped before summary.json was written."* ]]
+  [[ "$output" == *"Inspect g8ldfish check 001 --json, then fix the pre-summary error and rerun or resume intentionally."* ]]
   [[ "$output" != *"Ticket null"* ]]
   [[ "$output" != *"has no summary yet"* ]]
 }

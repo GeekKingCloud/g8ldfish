@@ -373,6 +373,8 @@ SCRIPT
   "status": "blocked",
   "reason_code": "proof_inconclusive",
   "reason": "Target runtime proof was inconclusive.",
+  "recommended_fix": "Rerun the target-runtime scenario with stable evidence capture.",
+  "agent_fix_prompt": "Repair the target-runtime proof harness and rerun the scenario.",
   "recommended_next_step": "retry_continue",
   "proof_status": "blocked",
   "unmet_acceptance": [],
@@ -384,6 +386,8 @@ JSON
   run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.json"'
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.recommended_fix')" = "Rerun the target-runtime scenario with stable evidence capture." ]
+  [ "$(printf '%s\n' "$output" | jq -r '.agent_fix_prompt')" = "Repair the target-runtime proof harness and rerun the scenario." ]
 
   jq '.reason_code = "The proof looked wrong."' "$TEST_ROOT/completion-assessment.json" > "$TEST_ROOT/completion-assessment.invalid.json"
   run_agent_task_helper '_agent_task_validate_completion_assessment "$TEST_ROOT/completion-assessment.invalid.json"'

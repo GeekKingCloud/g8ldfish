@@ -298,6 +298,8 @@ _agent_task_validate_completion_assessment() {
        )
        and ((.reason // "") | type == "string")
        and (if .status == "success" then (.reason // "") == "" else ((.reason // "") | length) > 0 end)
+       and ((.recommended_fix // "") | type == "string")
+       and ((.agent_fix_prompt // "") | type == "string")
        and ((.recommended_next_step // "") as $next | (
           $next == "integrate" or $next == "retry_continue" or $next == "retry_fresh" or
           $next == "await_target_runtime" or $next == "await_approval" or $next == "await_bootstrap" or

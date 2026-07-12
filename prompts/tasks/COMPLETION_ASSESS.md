@@ -12,6 +12,8 @@ Write exactly one JSON object to the requested output file:
   "status": "success",
   "reason_code": "",
   "reason": "",
+  "recommended_fix": "",
+  "agent_fix_prompt": "",
   "recommended_next_step": "integrate",
   "proof_status": "not_required",
   "unmet_acceptance": [],
@@ -21,6 +23,14 @@ Write exactly one JSON object to the requested output file:
 ```
 
 Allowed `status` values are `success`, `blocked`, and `failed`. Allowed `proof_status` values are `not_required`, `passed`, `failed`, `blocked`, and `pending_target_runtime`. Allowed `recommended_next_step` values are `integrate`, `retry_continue`, `retry_fresh`, `await_target_runtime`, `await_approval`, `await_bootstrap`, `await_runtime`, `manual_target_proof`, and `manual_review`. On failure, write `{ "ok": false, "error": "..." }`.
+
+For `success`, write empty `recommended_fix` and `agent_fix_prompt` strings. For
+`blocked` or `failed`, write both fields. `recommended_fix` must explain the
+smallest practical correction in plain language for a non-technical operator.
+`agent_fix_prompt` must be a self-contained repair instruction that an operator
+can give to a coding agent. Include the concrete failure, the behavior that must
+change, and the verification that should prevent the regression. Do not tell the
+operator merely to inspect logs or edit the ticket manually.
 
 `reason_code` is machine-routing state. For `success`, write an empty string. For
 `blocked` or `failed`, use exactly one of: `acceptance_incomplete`,
