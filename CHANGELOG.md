@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added bounded autonomous repair for diagnosed acceptance and product-behavior failures, carrying validated repair context into a preserved-candidate retry before a fresh-candidate retry.
+- Preserved verified integrated work when the ticket-manager completion mutation fails; `resume` now retries only adapter synchronization instead of rerunning the implementation worker.
 - Hardened capability recovery by rejecting unsupported request types, capping repeated grants, and allowing tickets unaffected by a missing preflight capability to continue.
 - Expanded normal failure output with plain-language statuses, automatic-attempt history, remaining obligations, reusable agent prompts, exact ticket-scoped retry commands, and collapsed dependency-only blockers while retaining technical artifacts in JSON and verbose output.
 - Added `g8ldfish clean --keep latest|RUN_ID` to preserve one active run as a complete retry source while cleaning other run state, including overlap-safe protection for its ticket cohort.

@@ -1528,7 +1528,7 @@ _run_orchestration() {
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase
-  local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json
+  local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json adapter_sync_recovered_count
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
@@ -1551,6 +1551,13 @@ _run_orchestration() {
   if ! integrated_success_status="$(_adapter_operation_integrated_success_status)"; then
     [[ -z "$integrated_success_status" ]] || printf '%s\n' "$integrated_success_status"
     return 1
+  fi
+  if ! adapter_sync_recovered_count="$(_recover_pending_adapter_sync_results)"; then
+    [[ -z "$adapter_sync_recovered_count" ]] || printf '%s\n' "$adapter_sync_recovered_count"
+    return 1
+  fi
+  if [[ "$adapter_sync_recovered_count" -gt 0 ]]; then
+    _run_logf 'Recovered %s completed ticket-manager status synchronization(s).' "$adapter_sync_recovered_count"
   fi
   _run_logf 'Checking adapter for stale %s tickets...' "$in_progress_status"
   if ! recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"; then
@@ -2126,10 +2133,35 @@ _run_orchestration() {
           _run_verbose_logf 'Ticket #%s integration verification passed.' "$ticket_id"
           _handle_worker_success "$ticket_id"
           _collect_worker_reports "$result_file" true
+          local adapter_sync_error
+          if ! adapter_sync_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$integrated_success_status" "$worker_actor" 2>&1)"; then
+            _result_update "$result_file" \
+              --arg phase 'adapter_sync' \
+              --arg reason 'adapter_status_sync_failed' \
+              --arg summary 'Implementation and integration passed, but the ticket manager could not record completion.' \
+              --arg error "$adapter_sync_error" \
+              --arg recommended_fix 'Restore the selected ticket-manager adapter, then resume this run. Goldfish will synchronize the completed ticket without rerunning implementation.' \
+              --arg agent_fix_prompt "Inspect the adapter operation artifacts for run $RUN_ID ticket $ticket_id, repair the selected ticket-manager command or state failure, then run g8ldfish resume $RUN_ID." \
+              --arg recommended_next_step 'resume_adapter_sync' \
+              '.phase = $phase
+               | .reason = $reason
+               | .summary = $summary
+               | .error = $error
+               | .recommended_fix = $recommended_fix
+               | .agent_fix_prompt = $agent_fix_prompt
+               | .recommended_next_step = $recommended_next_step'
+            _state_record_worker "$ticket_id" 'adapter_sync' 'resume_adapter_sync' "$result_file"
+            _state_record_verification "$ticket_id" 'integration' 'passed' '' 'resume_adapter_sync'
+            _state_mark_ticket_phase "$ticket_id" 'blocked' 'resume_adapter_sync'
+            blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
+            _run_logf 'Ticket #%s integrated successfully, but ticket-manager status synchronization failed. Resume run %s after repairing the adapter.' "$ticket_id" "$RUN_ID"
+            continue
+          fi
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
           implementation_ready_json=$(printf '%s\n' "$implementation_ready_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
-          _adapter_operation_set_ticket_status "$ticket_id" "$integrated_success_status" "$worker_actor"
-          _adapter_operation_post_ticket_comment "$ticket_id" "Integrated into $INTEGRATION_BRANCH during run $RUN_ID." "$worker_actor"
+          if ! adapter_sync_error="$(_adapter_operation_post_ticket_comment "$ticket_id" "Integrated into $INTEGRATION_BRANCH during run $RUN_ID." "$worker_actor" 2>&1)"; then
+            _run_logf 'Ticket #%s completed, but its integration comment could not be posted.' "$ticket_id"
+          fi
           _state_mark_ticket_phase "$ticket_id" 'completed' 'done'
           _result_update "$result_file" \
             --arg phase 'completed' \

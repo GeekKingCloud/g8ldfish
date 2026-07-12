@@ -121,6 +121,69 @@ _stale_attempt_result_is_success() {
   _stale_attempt_result_commits_are_proven "$result_file"
 }
 
+_result_is_pending_adapter_sync() {
+  local result_file="$1"
+  [[ -s "$result_file" ]] || return 1
+  jq -e '
+    type == "object"
+    and (.status // "") == "success"
+    and ((.id // .ticket_id // "") != "")
+    and ((.phase // "") != "completed")
+    and ((.integrated_commit_sha // "") != "")
+    and ((.completion_verdict // "complete") == "complete")
+    and ((.implementation_status // "complete") == "complete")
+    and ((.local_verification_status // "passed") == "passed")
+    and ((.cleanup_status // "complete") == "complete")
+    and (((.proof_status // "not_required") == "passed") or ((.proof_status // "not_required") == "not_required"))
+    and ((.provisional_integration // false) == false)
+    and ((.pending_proof // false) == false)
+    and ((.unmet_acceptance // []) | length == 0)
+    and ((.unmet_proof // []) | length == 0)
+  ' "$result_file" >/dev/null 2>&1 || return 1
+  _stale_attempt_result_commits_are_proven "$result_file"
+}
+
+_recover_pending_adapter_sync_results() {
+  local result_file ticket_id actor sync_output recovered_count=0
+  local result_dir="${RUN_DIR:-}/results"
+
+  [[ -d "$result_dir" ]] || { printf '0\n'; return 0; }
+
+  while IFS= read -r result_file; do
+    _result_is_pending_adapter_sync "$result_file" || continue
+    ticket_id="$(_jq_text '.id // .ticket_id // empty' "$result_file")"
+    [[ -n "$ticket_id" ]] || continue
+    actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
+
+    _adapter_operation_clear_ticket_failures "$ticket_id"
+    if ! sync_output="$(_adapter_operation_set_ticket_status "$ticket_id" "$(_adapter_operation_integrated_success_status)" "$actor" 2>&1)"; then
+      [[ -z "$sync_output" ]] || printf '%s\n' "$sync_output" >&2
+      return 1
+    fi
+    if ! sync_output="$(_adapter_operation_post_ticket_comment "$ticket_id" "Recovered the completed integration and synchronized ticket status during run $RUN_ID." "$actor" 2>&1)"; then
+      _run_logf 'Ticket #%s status synchronized, but its recovery comment could not be posted.' "$ticket_id"
+    fi
+
+    _result_update "$result_file" \
+      --arg phase 'completed' \
+      --arg summary 'Recovered completed integration after ticket-manager synchronization failed.' \
+      --arg recommended_next_step 'done' \
+      '.phase = $phase
+       | .summary = $summary
+       | .recommended_next_step = $recommended_next_step
+       | .error = null
+       | .adapter_sync_recovered = true'
+    _state_record_worker "$ticket_id" 'completed' 'done' "$result_file"
+    _state_record_verification "$ticket_id" 'integration' 'passed' '' 'done'
+    _state_mark_ticket_phase "$ticket_id" 'completed' 'done'
+    _state_record_recovery "$ticket_id" 'success' 'adapter_status_sync_recovered' 'Recovered completed integration after ticket-manager synchronization failed.' "$(_jq_text '.commit_sha // empty' "$result_file")" "$(_jq_text '.integrated_commit_sha // empty' "$result_file")"
+    _state_sync_result_metadata "$ticket_id" "$result_file"
+    ((recovered_count += 1))
+  done < <(find "$result_dir" -maxdepth 1 -type f -name '*.json' -print | sort)
+
+  printf '%s\n' "$recovered_count"
+}
+
 _stale_attempt_result_has_post_worker_failure() {
   local result_file="$1" attempt="$2"
   [[ -s "$result_file" && "$attempt" =~ ^[0-9]+$ ]] || return 1

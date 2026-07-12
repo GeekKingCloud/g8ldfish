@@ -685,6 +685,47 @@ SCRIPT
   ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-config.txt >/dev/null 2>&1
 }
 
+@test "resume synchronizes an integrated ticket after the completion status mutation fails" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"adapter completion sync","description":"Integrate once and synchronize completion safely.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'launch\n' >> "$ORCHESTRATOR_PROJECT_ROOT/worker-launches.log"
+printf 'integrated\n' > adapter-sync.txt
+SCRIPT
+
+  run env \
+    ORCHESTRATOR_TEST_ADAPTER_FAIL_OPERATION=set_ticket_status \
+    ORCHESTRATOR_TEST_ADAPTER_FAIL_OCCURRENCES=2 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "adapter_status_sync_failed" ]
+  [ "$(jq -r '.phase' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "adapter_sync" ]
+  [ -n "$(jq -r '.integrated_commit_sha // empty' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ "$(wc -l < "$PROJECT_ROOT/worker-launches.log")" -eq 1 ]
+
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 001 --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq -r '.adapter_sync_recovered' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.phase' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "completed" ]
+  [ "$(wc -l < "$PROJECT_ROOT/worker-launches.log")" -eq 1 ]
+  git -C "$PROJECT_ROOT" show g8ldfish_001:adapter-sync.txt >/dev/null
+}
+
 @test "run prints actionable issue details for agent failures" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"
