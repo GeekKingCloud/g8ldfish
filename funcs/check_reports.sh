@@ -245,15 +245,14 @@ _check_normalize_issue_json() {
     ')"
   fi
 
-  jq -nc \
-    --argjson issue "$issue_json" \
+  printf '%s\n' "$issue_json" | jq -c \
     --arg what_happened "$what_happened" \
     --arg what_tried "$what_tried" \
     --arg what_remains "$what_remains" \
     --arg recommended_fix "$recommended_fix" \
     --arg agent_fix_prompt "$agent_fix_prompt" \
     --arg next_command "$next_command" \
-    '$issue + {
+    '. as $issue | $issue + {
       what_happened:$what_happened,
       what_tried:$what_tried,
       what_remains:$what_remains,
@@ -358,14 +357,15 @@ _check_normalize_report_json() {
   while IFS= read -r issue_json; do
     [[ -n "$issue_json" ]] || continue
     normalized_issue="$(_check_normalize_issue_json "$run_id" "$issue_json")"
-    issues_json="$(jq -nc --argjson issues "$issues_json" --argjson issue "$normalized_issue" '$issues + [$issue]')"
+    issues_json="$(printf '%s\n%s\n' "$issues_json" "$normalized_issue" | jq -sc '.[0] + [.[1]]')"
   done < <(printf '%s\n' "$report_json" | jq -c '.issues[]?')
 
-  normalized_report="$(jq -nc --argjson report "$report_json" --argjson issues "$issues_json" '$report + {issues:$issues}')"
+  normalized_report="$(printf '%s\n%s\n' "$report_json" "$issues_json" | jq -sc '.[0] + {issues:.[1]}')"
   next_steps_json="$(_check_next_steps_json "$run_id" "$normalized_report")"
-  normalized_report="$(jq -nc --argjson report "$normalized_report" --argjson next_steps "$next_steps_json" '$report + {next_steps:$next_steps}')"
+  normalized_report="$(printf '%s\n%s\n' "$normalized_report" "$next_steps_json" | jq -sc '.[0] + {next_steps:.[1]}')"
   eligibility_json="$(_check_fix_eligibility_json "$run_id" "$normalized_report")"
-  jq -nc --arg run_id "$run_id" --argjson report "$normalized_report" --argjson next_steps "$next_steps_json" --argjson eligibility "$eligibility_json" '
+  printf '%s\n%s\n%s\n' "$normalized_report" "$next_steps_json" "$eligibility_json" | jq -sc --arg run_id "$run_id" '
+    .[0] as $report | .[1] as $next_steps | .[2] as $eligibility |
     ($report + {next_steps:$next_steps,fix_eligibility:$eligibility})
     | if ($eligibility.auto_fixable != true) then
         .next_steps |= map(
@@ -427,11 +427,9 @@ _check_next_steps_json() {
       continue
     fi
     step="$(_check_issue_next_step "$run_id" "$issue_json")"
-    steps_json="$(jq -nc \
-      --argjson existing "$steps_json" \
-      --argjson issue "$issue_json" \
+    steps_json="$(printf '%s\n%s\n' "$steps_json" "$issue_json" | jq -sc \
       --arg command "$step" \
-      '$existing + [{
+      '.[0] as $existing | .[1] as $issue | $existing + [{
         ticket_id: ($issue.id // null),
         category: ($issue.category // "issue"),
         reason: ($issue.reason // ""),
@@ -713,15 +711,11 @@ _check_pre_summary_report_json() {
     command: ("g8ldfish resume " + $run_id)
   }]')"
 
-  jq -nc \
+  printf '%s\n' "$state_json" "$issue_json" "$next_steps_json" "$adapter_artifacts_json" | jq -sc \
     --arg run_id "$run_id" \
     --arg run_dir "$run_dir" \
     --arg state_file "$state_file" \
-    --argjson state "$state_json" \
-    --argjson issue "$issue_json" \
-    --argjson next_steps "$next_steps_json" \
-    --argjson adapter_artifacts "$adapter_artifacts_json" \
-    '{
+    '.[0] as $state | .[1] as $issue | .[2] as $next_steps | .[3] as $adapter_artifacts | {
       ok: true,
       run_id: $run_id,
       run_dir: $run_dir,
@@ -767,14 +761,12 @@ _check_report_json() {
   summary_json="$(jq -c '.' "$summary_file")"
   next_steps_json="$(_check_next_steps_json "$run_id" "$summary_json")"
 
-  jq -nc \
+  printf '%s\n%s\n' "$summary_json" "$next_steps_json" | jq -sc \
     --arg run_id "$run_id" \
     --arg run_dir "$run_dir" \
     --arg summary_file "$summary_file" \
     --arg state_file "$state_file" \
-    --argjson summary "$summary_json" \
-    --argjson next_steps "$next_steps_json" \
-    '{
+    '.[0] as $summary | .[1] as $next_steps | {
       ok: true,
       run_id: $run_id,
       run_dir: $run_dir,
@@ -913,11 +905,11 @@ _check_ticket_report_json() {
     _error "Ticket $ticket_id was not found in run $run_id."
   fi
 
-  status="$(jq -nr --argjson result "$result_json" --argjson state "$state_ticket_json" '$result.status // $state.phase // "unknown"')"
-  reason="$(jq -nr --argjson result "$result_json" --argjson state "$state_ticket_json" '$result.reason // $state.history[-1].reason // ""')"
-  summary="$(jq -nr --argjson result "$result_json" --argjson state "$state_ticket_json" '$result.summary // $state.history[-1].summary // ""')"
-  recommended="$(jq -nr --argjson result "$result_json" --argjson state "$state_ticket_json" '$result.recommended_next_step // $state.next_action // ""')"
-  pending_proof="$(jq -nr --argjson result "$result_json" --argjson state "$state_ticket_json" '($result.pending_proof // $state.pending_proof // false)')"
+  status="$(printf '%s\n%s\n' "$result_json" "$state_ticket_json" | jq -sr '.[0].status // .[1].phase // "unknown"')"
+  reason="$(printf '%s\n%s\n' "$result_json" "$state_ticket_json" | jq -sr '.[0].reason // .[1].history[-1].reason // ""')"
+  summary="$(printf '%s\n%s\n' "$result_json" "$state_ticket_json" | jq -sr '.[0].summary // .[1].history[-1].summary // ""')"
+  recommended="$(printf '%s\n%s\n' "$result_json" "$state_ticket_json" | jq -sr '.[0].recommended_next_step // .[1].next_action // ""')"
+  pending_proof="$(printf '%s\n%s\n' "$result_json" "$state_ticket_json" | jq -sr '.[0].pending_proof // .[1].pending_proof // false')"
   category='ticket'
   case "$status:$reason:$pending_proof" in
     failed:*:*) category='failed' ;;
@@ -926,7 +918,7 @@ _check_ticket_report_json() {
     completed:*:*) category='completed' ;;
   esac
 
-  issue_json="$(jq -nc \
+  issue_json="$(printf '%s\n%s\n%s\n%s\n' "$result_json" "$ticket_json" "$state_ticket_json" "$completion_report_json" | jq -sc \
     --arg id "$ticket_id" \
     --arg category "$category" \
     --arg status "$status" \
@@ -935,11 +927,7 @@ _check_ticket_report_json() {
     --arg recommended_next_step "$recommended" \
     --arg log_file "$latest_log_file" \
     --arg completion_report_file "$completion_report_file" \
-    --argjson result "$result_json" \
-    --argjson ticket "$ticket_json" \
-    --argjson state "$state_ticket_json" \
-    --argjson completion_report "$completion_report_json" \
-    '{
+    '.[0] as $result | .[1] as $ticket | .[2] as $state | .[3] as $completion_report | {
       id:$id,
       title: ($result.title // $ticket.title // $state.title // ""),
       category:$category,
@@ -971,7 +959,7 @@ _check_ticket_report_json() {
       independent_verification: ($result.independent_verification // $state.independent_verification // null),
       evidence: ($result.evidence // {})
     }')"
-  next_steps_json="$(jq -nc --argjson issue "$issue_json" --arg command "$(_check_issue_next_step "$run_id" "$issue_json")" '[{
+  next_steps_json="$(printf '%s\n' "$issue_json" | jq -c --arg command "$(_check_issue_next_step "$run_id" "$issue_json")" '. as $issue | [{
     ticket_id: ($issue.id // null),
     category: ($issue.category // "ticket"),
     reason: ($issue.reason // ""),
@@ -979,7 +967,7 @@ _check_ticket_report_json() {
     command: $command
   }]')"
 
-  jq -nc \
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$summary_json" "$state_ticket_json" "$ticket_json" "$result_json" "$completion_report_json" "$log_files_json" "$issue_json" "$next_steps_json" | jq -sc \
     --arg run_id "$run_id" \
     --arg ticket_id "$ticket_id" \
     --arg run_dir "$run_dir" \
@@ -988,15 +976,7 @@ _check_ticket_report_json() {
     --arg ticket_file "$ticket_file" \
     --arg result_file "$result_file" \
     --arg completion_report_file "$completion_report_file" \
-    --argjson summary "$summary_json" \
-    --argjson state_ticket "$state_ticket_json" \
-    --argjson ticket "$ticket_json" \
-    --argjson result "$result_json" \
-    --argjson completion_report "$completion_report_json" \
-    --argjson log_files "$log_files_json" \
-    --argjson issue "$issue_json" \
-    --argjson next_steps "$next_steps_json" \
-    '{
+    '.[0] as $summary | .[1] as $state_ticket | .[2] as $ticket | .[3] as $result | .[4] as $completion_report | .[5] as $log_files | .[6] as $issue | .[7] as $next_steps | {
       ok: true,
       scope: "ticket",
       run_id: $run_id,
@@ -1134,18 +1114,17 @@ _check_artifact_manifest_json() {
       relative_path="$file"
     fi
     oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$file")"
-    artifacts_json="$(jq -nc --argjson artifacts "$artifacts_json" --arg path "$relative_path" --arg oid "$oid" '$artifacts + [{path:$path,oid:$oid}]')"
+    artifacts_json="$(printf '%s\n' "$artifacts_json" | jq -c --arg path "$relative_path" --arg oid "$oid" '. + [{path:$path,oid:$oid}]')"
   done < <(_check_authoritative_artifact_paths "$run_id" "$ticket_id" | LC_ALL=C sort -u)
 
   # Ticket diagnosis exposes log locations, not mutable log bytes. Stabilize the
   # selected path set so new attempts are visible without racing active appends.
   if [[ -n "$ticket_id" ]]; then
     log_set_oid="$(_check_ticket_log_files_json "$run_id" "$ticket_id" | git -C "$PROJECT_ROOT" hash-object --stdin)"
-    artifacts_json="$(jq -nc \
-      --argjson artifacts "$artifacts_json" \
+    artifacts_json="$(printf '%s\n' "$artifacts_json" | jq -c \
       --arg path "logs/${ticket_id}.attempt-*.log" \
       --arg oid "$log_set_oid" \
-      '$artifacts + [{path:$path,oid:$oid,kind:"path_set"}]')"
+      '. + [{path:$path,oid:$oid,kind:"path_set"}]')"
   fi
 
   if _check_json_object_file_is_safe "$run_dir/summary.json" "$run_dir" summary; then
@@ -1176,7 +1155,7 @@ _check_artifact_manifest_json() {
     fi
   fi
 
-  jq -nc \
+  printf '%s\n' "$artifacts_json" | jq -c \
     --arg run_id "$run_id" \
     --arg trust_status "$trust_status" \
     --arg trust_oid "$trust_oid" \
@@ -1185,8 +1164,7 @@ _check_artifact_manifest_json() {
     --arg worktree_path "$worktree_path" \
     --arg worktree_head "$worktree_head" \
     --argjson worktree_clean "$worktree_clean" \
-    --argjson artifacts "$artifacts_json" \
-    '{
+    '. as $artifacts | {
       run_id:$run_id,
       trust:{status:$trust_status,oid:(if $trust_oid == "" then null else $trust_oid end)},
       git:{
@@ -1205,13 +1183,12 @@ _check_report_input_identity_json() {
   local report_oid
 
   report_oid="$(printf '%s\n' "$report_json" | jq -S -c '.' | git -C "$PROJECT_ROOT" hash-object --stdin)"
-  jq -nc \
+  printf '%s\n' "$artifact_manifest_json" | jq -c \
     --arg run_id "$run_id" \
     --arg scope "$(printf '%s\n' "$report_json" | jq -r '.scope // "run"')" \
     --arg ticket_id "$(printf '%s\n' "$report_json" | jq -r '.ticket_id // empty')" \
     --arg report_oid "$report_oid" \
-    --argjson manifest "$artifact_manifest_json" \
-    '{schema:3,input_set:"authoritative_diagnostic_inputs_v1",run_id:$run_id,scope:$scope,ticket_id:(if $ticket_id == "" then null else $ticket_id end),report_oid:$report_oid,trust:$manifest.trust,git:$manifest.git,artifacts:$manifest.artifacts}'
+    '. as $manifest | {schema:3,input_set:"authoritative_diagnostic_inputs_v1",run_id:$run_id,scope:$scope,ticket_id:(if $ticket_id == "" then null else $ticket_id end),report_oid:$report_oid,trust:$manifest.trust,git:$manifest.git,artifacts:$manifest.artifacts}'
 }
 
 _check_capture_report_snapshot_json() {
@@ -1239,8 +1216,8 @@ _check_capture_report_snapshot_json() {
     fi
     if [[ "$(printf '%s\n' "$before_manifest" | jq -S -c '.')" == "$(printf '%s\n' "$after_manifest" | jq -S -c '.')" ]]; then
       identity_json="$(_check_report_input_identity_json "$run_id" "$report_json" "$after_manifest")"
-      jq -nc --argjson report "$report_json" --argjson identity "$identity_json" \
-        '{report:$report,input_identity:$identity}'
+      printf '%s\n%s\n' "$report_json" "$identity_json" | jq -sc \
+        '{report:.[0],input_identity:.[1]}'
       return 0
     fi
   done
@@ -1356,14 +1333,13 @@ _check_generate_deterministic_report_json() {
   printf '%s\n' "$input_identity_json" | _atomic_replace_canonical_file "$identity_file" 'check report input identity'
   _check_write_deterministic_report "$report_json" "$report_file"
 
-  jq -nc \
+  printf '%s\n' "$input_identity_json" | jq -c \
     --arg dir "$report_dir" \
     --arg report_file "$report_file" \
     --arg input_file "$input_file" \
     --arg identity_file "$identity_file" \
     --arg ticket_id "$ticket_id" \
-    --argjson input_identity "$input_identity_json" \
-    '{
+    '. as $input_identity | {
       status:"deterministic",
       available:true,
       dir:$dir,
@@ -1394,14 +1370,13 @@ _check_ensure_deterministic_report_json() {
   report_file="$report_dir/report.md"
   input_file="$report_dir/input.json"
   identity_file="$report_dir/input-identity.json"
-  jq -nc \
+  printf '%s\n' "$input_identity_json" | jq -c \
     --arg dir "$report_dir" \
     --arg report_file "$report_file" \
     --arg input_file "$input_file" \
     --arg identity_file "$identity_file" \
     --arg ticket_id "$ticket_id" \
-    --argjson input_identity "$input_identity_json" \
-    '{
+    '. as $input_identity | {
       status:"reused",
       available:true,
       dir:$dir,
@@ -1727,18 +1702,12 @@ _check_run_bounded_fix_json() {
     fi
   fi
 
-  jq -nc \
-    --argjson report "$after_report_json" \
-    --argjson input_identity "$after_identity_json" \
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$after_report_json" "$after_identity_json" "$action_json" "$before_json" "$after_json" "$evidence_json" | jq -sc \
     --arg status "$status" \
     --arg error "$action_error" \
     --argjson attempted "$attempted" \
     --argjson changed "$changed" \
-    --argjson action "$action_json" \
-    --argjson before "$before_json" \
-    --argjson after "$after_json" \
-    --argjson action_evidence "$evidence_json" \
-    '{
+    '.[0] as $report | .[1] as $input_identity | .[2] as $action | .[3] as $before | .[4] as $after | .[5] as $action_evidence | {
       report:$report,
       input_identity:$input_identity,
       fix:{
@@ -1795,7 +1764,7 @@ _print_check_report() {
   print_field 'Status' "$(_terminal_safe_line "$(_check_human_run_status "$raw_status")")"
   print_field 'Final review' "$(_terminal_safe_line "$(_check_human_review_status "$raw_review")")"
   print_field 'PR readiness' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if .ready_for_pr == true then "ready" elif .ready_for_pr == false then "not ready" else "-" end')")"
-  print_field 'Completed' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')")"
+  print_field 'Integrated' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')")"
   print_field 'Failed' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')")"
   print_field 'Blocked' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')")"
   print_field 'Pending proof' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')")"

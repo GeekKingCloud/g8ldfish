@@ -256,7 +256,7 @@ _quality_review_decision_json() {
 _run_quality_review() {
   local ticket_file="$1" result_file="$2"
   local decision_json="${3:-}" profile required reasons_json review_worktree completion_report_file completion_report_json verification_contract_json
-  local report_dir request_file output_file prompt_file log_file task_root review_json review_rc=0 reason candidate_sha integrity_error
+  local report_dir request_file output_file prompt_file log_file task_root review_json review_rc=0 reason candidate_sha integrity_error harvested_after_timeout=false
 
   [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
   profile="$(printf '%s\n' "$decision_json" | jq -r '.profile')"
@@ -334,7 +334,7 @@ _run_quality_review() {
     if _agent_task_run \
       'quality_review' \
       "$(_agent_task_quality_review_prompt_asset)" \
-      "$request_file" "$output_file" "$prompt_file" "$log_file" "$review_worktree" "${SYNTHESIS_TIMEOUT:-300}" "$ticket_file"; then
+      "$request_file" "$output_file" "$prompt_file" "$log_file" "$review_worktree" "${QUALITY_REVIEW_TIMEOUT:-600}" "$ticket_file"; then
       review_rc=0
     else
       review_rc=$?
@@ -346,14 +346,17 @@ _run_quality_review() {
   if [[ -n "$integrity_error" ]]; then
     review_json="$(printf '%s\n' "$review_json" | jq -c --arg error "$integrity_error" '.ok=false | .status="failed" | .error=$error | .summary=$error | .cap_reason="candidate_integrity_failed" | .recommended_next_step="retry_fresh"')"
   fi
+  if [[ "$review_rc" -eq 124 && "$(printf '%s\n' "$review_json" | jq -r '.ok // false')" == 'true' ]]; then
+    harvested_after_timeout=true
+  fi
   reason='quality_review_failed'
-  if [[ "$review_rc" -eq 124 ]]; then
+  if [[ "$review_rc" -eq 124 && "$harvested_after_timeout" != 'true' ]]; then
     reason='quality_review_timed_out'
   elif [[ "$(printf '%s\n' "$review_json" | jq -r '.status // "failed"')" == 'blocked' ]]; then
     reason='quality_review_blocked'
   fi
 
-  jq -nc \
+  printf '%s\n' "$review_json" | jq -c \
     --arg profile "$profile" \
     --arg reason "$reason" \
     --arg report_file "$output_file" \
@@ -363,17 +366,19 @@ _run_quality_review() {
     --argjson required true \
     --argjson reasons "$reasons_json" \
     --argjson agent_exit_code "$review_rc" \
-    --argjson review "$review_json" \
-    '$review
+    --argjson harvested_after_timeout "$harvested_after_timeout" \
+    '. as $review
+    | $review
     | .raw_status = ($review.status // "failed")
-    | .status = (if ($agent_exit_code != 0 and (($review.status // "") == "passed")) then "failed" else ($review.status // "failed") end)
-    | .summary = (if ($agent_exit_code != 0 and (($review.status // "") == "passed")) then "Quality review runner exited unsuccessfully after writing a passing result." else (.summary // "") end)
+    | .status = (if ($agent_exit_code != 0 and $harvested_after_timeout != true and (($review.status // "") == "passed")) then "failed" else ($review.status // "failed") end)
+    | .summary = (if ($agent_exit_code != 0 and $harvested_after_timeout != true and (($review.status // "") == "passed")) then "Quality review runner exited unsuccessfully after writing a passing result." else (.summary // "") end)
     | . + {
       profile:$profile,
       required:$required,
       reasons:$reasons,
       agent_exit_code:$agent_exit_code,
-      reason:(if ((.status // "") == "passed" and $agent_exit_code == 0) then "" else $reason end),
+      harvested_after_timeout:$harvested_after_timeout,
+      reason:(if ((.status // "") == "passed" and ($agent_exit_code == 0 or $harvested_after_timeout == true)) then "" else $reason end),
       report_file:$report_file,
       json_file:$json_file,
       prompt_file:$prompt_file,
@@ -381,6 +386,9 @@ _run_quality_review() {
     }'
   local emit_rc=$?
   [[ "$emit_rc" -eq 0 ]] || return "$emit_rc"
+  if [[ "$harvested_after_timeout" == 'true' ]]; then
+    return 0
+  fi
   return "$review_rc"
 }
 

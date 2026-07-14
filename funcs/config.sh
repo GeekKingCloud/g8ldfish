@@ -995,6 +995,9 @@ VERIFICATION_LEVEL=$(_config_default_value VERIFICATION_LEVEL)
 ADAPTER_TIMEOUT=$(_config_default_value ADAPTER_TIMEOUT)
 # Time budget for synthesis workers, in seconds.
 SYNTHESIS_TIMEOUT=$(_config_default_value SYNTHESIS_TIMEOUT)
+# Time budget for the post-worker quality review, in seconds. This gate reads
+# implementation and proof artifacts and therefore has a separate budget.
+QUALITY_REVIEW_TIMEOUT=$(_config_default_value QUALITY_REVIEW_TIMEOUT)
 # Final reevaluation gets separate attempts because it is the final PR trust gate.
 REEVALUATION_MAX_ATTEMPTS=$(_config_default_value REEVALUATION_MAX_ATTEMPTS)
 REEVALUATION_TIMEOUT_ATTEMPT_1=$(_config_default_value REEVALUATION_TIMEOUT_ATTEMPT_1)
@@ -1310,6 +1313,7 @@ _load_config() {
   VERIFICATION_LEVEL="$(_validate_verification_level "${VERIFICATION_LEVEL:-medium}")"
   MAX_FAILURES="$(_validate_positive_integer_config "${MAX_FAILURES:-3}" 'MAX_FAILURES')"
   MAX_PARALLEL="$(_validate_parallel_config "${MAX_PARALLEL:-1}" 'MAX_PARALLEL')"
+  QUALITY_REVIEW_TIMEOUT="$(_validate_positive_integer_config "${QUALITY_REVIEW_TIMEOUT:-600}" 'QUALITY_REVIEW_TIMEOUT')"
 
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config
@@ -1317,7 +1321,7 @@ _load_config() {
   export ADAPTER BASE_BRANCH BASE_REMOTE G8LDFISH_BRANCH TIMEZONE VERIFY_CMD
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
-  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
+  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT QUALITY_REVIEW_TIMEOUT
   export REEVALUATION_MAX_ATTEMPTS REEVALUATION_TIMEOUT_ATTEMPT_1
   export REEVALUATION_TIMEOUT_ATTEMPT_2 REEVALUATION_TIMEOUT_ATTEMPT_3
   export MAX_FAILURES MAX_PARALLEL VERIFICATION_LEVEL

@@ -179,6 +179,45 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].execution_started_at')" = "2026-04-30T11:00:00Z" ]
 }
 
+@test "_state_ticket_elapsed_text sums active attempts without counting paused wall time" {
+  run_state_helper '
+    _state_init
+    jq ".tickets[\"12\"] = {
+      id:\"12\",
+      title:\"Paused ticket\",
+      phase_history:[
+        {phase:\"implement\", next_action:\"running\", timestamp:\"2026-04-30T10:00:00Z\"},
+        {phase:\"failed\", next_action:\"retry_continue\", timestamp:\"2026-04-30T10:02:00Z\"},
+        {phase:\"retrying\", next_action:\"retry_continue\", timestamp:\"2026-04-30T10:02:01Z\"},
+        {phase:\"implement\", next_action:\"running\", timestamp:\"2026-05-01T11:00:00Z\"},
+        {phase:\"failed\", next_action:\"manual_review\", timestamp:\"2026-05-01T11:03:00Z\"}
+      ]
+    }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
+    mv "$RUN_DIR/state.json.tmp" "$RUN_DIR/state.json"
+    _state_ticket_elapsed_text "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "5m 0s" ]
+}
+
+@test "_state_ticket_elapsed_text caps interrupted active stages at their runtime budget" {
+  run_state_helper '
+    _state_init
+    jq ".tickets[\"12\"] = {
+      id:\"12\",
+      title:\"Interrupted review\",
+      phase_history:[
+        {phase:\"verify\", next_action:\"running\", timestamp:\"2026-04-30T10:00:00Z\"},
+        {phase:\"failed\", next_action:\"retry_continue\", timestamp:\"2026-05-01T10:00:00Z\"}
+      ]
+    }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
+    mv "$RUN_DIR/state.json.tmp" "$RUN_DIR/state.json"
+    QUALITY_REVIEW_TIMEOUT=600 _state_ticket_elapsed_text "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "10m 10s" ]
+}
+
 @test "_state_ticket_elapsed_text recovers the running boundary from old or malformed state" {
   run_state_helper '
     _state_init

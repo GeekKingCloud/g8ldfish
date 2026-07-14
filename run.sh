@@ -456,7 +456,7 @@ else
   print_banner 'g8ldfish run'
   print_field 'Run' "$RUN_ID"
   print_field 'Status' "$(_check_human_run_status "$raw_run_status")"
-  print_field 'Completed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
+  print_field 'Integrated' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
   print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
   print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')"
   print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')"
@@ -481,7 +481,7 @@ else
     print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")"
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
-  raw_check_report_json="$(jq -nc --argjson summary "$SUMMARY_JSON" --argjson next_steps "$check_next_steps_json" '$summary + {next_steps:$next_steps, summary:$summary}')"
+  raw_check_report_json="$(printf '%s\n%s\n' "$SUMMARY_JSON" "$check_next_steps_json" | jq -sc '.[0] as $summary | $summary + {next_steps:.[1], summary:$summary}')"
   CHECK_REPORT_JSON="$(_check_normalize_report_json "$RUN_ID" "$raw_check_report_json")"
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
     _print_run_final_review_recovery "$RUN_ID" "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.final_review_attempts // 0')"

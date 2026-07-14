@@ -103,6 +103,7 @@ EOF
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"VERIFICATION_LEVEL=medium"* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
+  [[ "$output" == *"QUALITY_REVIEW_TIMEOUT=600"* ]]
   [[ "$output" == *"REEVALUATION_MAX_ATTEMPTS=3"* ]]
   [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_2=420"* ]]
   [[ "$output" == *"# ── Discipline routing"* ]]
@@ -487,12 +488,13 @@ WORKER_TIMEOUT_FAIL_BUFFER=11
 VERIFY_CMD_TIMEOUT=8
 ADAPTER_TIMEOUT=9
 SYNTHESIS_TIMEOUT=10
+QUALITY_REVIEW_TIMEOUT=12
 VERBOSE_OUTPUT=true
 EOF
 
   run_config_helper '
     _load_config
-    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
+    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\nquality_review=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$QUALITY_REVIEW_TIMEOUT" "$VERBOSE_OUTPUT"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"wrap=7"* ]]
@@ -502,6 +504,7 @@ EOF
   [[ "$output" == *"verify_cmd=8"* ]]
   [[ "$output" == *"adapter=9"* ]]
   [[ "$output" == *"synthesis=10"* ]]
+  [[ "$output" == *"quality_review=12"* ]]
   [[ "$output" == *"verbose=true"* ]]
 }
 

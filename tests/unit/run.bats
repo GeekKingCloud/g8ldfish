@@ -833,6 +833,58 @@ SCRIPT
   ! git -C "$PROJECT_ROOT" show g8ldfish_001:runtime-config.txt >/dev/null 2>&1
 }
 
+@test "quality review timeout preserves a valid candidate-bound failure verdict" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+WORKER_WRAPUP_TIMEOUT=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"late review verdict","description":"Keep a valid review written at the timeout boundary.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
+    cat <<JSON > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": false,
+  "candidate_sha": "$candidate_sha",
+  "status": "failed",
+  "highest_severity": "medium",
+  "findings": [{
+    "severity": "medium",
+    "category": "verification",
+    "evidence": "Live browser proof does not exercise the changed interaction.",
+    "impact": "The candidate behavior remains unconfirmed.",
+    "fix": "Capture the changed interaction on the live application surface.",
+    "closure_condition": "The live browser proof demonstrates the changed interaction."
+  }],
+  "summary": "The candidate needs stronger live proof.",
+  "cap_reason": "live_proof_missing",
+  "recommended_next_step": "retry_continue"
+}
+JSON
+    exit 124
+    ;;
+  *) printf 'candidate\n' > candidate.txt ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [ "$(jq -r '.quality_review.harvested_after_timeout' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.quality_review.agent_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" -eq 124 ]
+  [ "$(jq -r '.quality_review.findings[0].category' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "verification" ]
+  [ "$(jq -r '.quality_review.summary' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "The candidate needs stronger live proof." ]
+}
+
 @test "resume synchronizes an integrated ticket after the completion status mutation fails" {
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"

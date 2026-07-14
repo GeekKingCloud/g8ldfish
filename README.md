@@ -579,7 +579,7 @@ The checked-in `.g8ldfish.example/` folder includes a small static run under `in
 
 ## Config
 
-`.g8ldfish/config.env` is the main project configuration file. It selects the ticket-manager adapter with `ADAPTER`, the default coding-agent adapter with `CODING_AGENT_DEFAULT`, optional discipline-specific coding-agent routes, the run integration branch prefix with `G8LDFISH_BRANCH`, and runtime defaults such as timeouts, verification level, timezone, and verbose output. g8ldfish rejects unsupported config keys instead of silently ignoring them.
+`.g8ldfish/config.env` is the main project configuration file. It selects the ticket-manager adapter with `ADAPTER`, the default coding-agent adapter with `CODING_AGENT_DEFAULT`, optional discipline-specific coding-agent routes, the run integration branch prefix with `G8LDFISH_BRANCH`, and runtime defaults such as timeouts, verification level, timezone, and verbose output. `QUALITY_REVIEW_TIMEOUT` controls the post-worker review separately from `SYNTHESIS_TIMEOUT`; its default is 600 seconds. A valid candidate-bound review written at the timeout boundary remains usable, while missing or malformed output remains a timeout failure. g8ldfish rejects unsupported config keys instead of silently ignoring them.
 
 Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env`. Coding-agent-specific project overrides live in `.g8ldfish/internal/adapters/coding_agents/<adapter>.env`. g8ldfish parses these files as inert `KEY=value` data and only loads documented keys from the selected adapter's template.
 

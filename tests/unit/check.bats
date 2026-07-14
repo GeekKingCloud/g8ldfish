@@ -364,6 +364,20 @@ SCRIPT
   [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
 }
 
+@test "check streams large diagnostic evidence without process argument overflow" {
+  write_checked_run
+  jq '.issues[0].evidence.large = ("LARGE_REPORT_SENTINEL:" + ("x" * 262144))' \
+    "$ORCHESTRATOR_ROOT/runs/001/summary.json" > "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/summary.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "true" ]
+  [ "$(jq -r '.issues[0].evidence.large | startswith("LARGE_REPORT_SENTINEL:")' <<< "$output")" = "true" ]
+  [ "$(jq -r '.issues[0].evidence.large | length' <<< "$output")" -gt 262144 ]
+}
+
 @test "check normalizes missing root guidance with exact executable commands" {
   write_checked_run
   jq 'del(.issues[0].recommended_fix, .issues[0].agent_fix_prompt, .issues[0].unmet_acceptance, .issues[0].unmet_proof)' \

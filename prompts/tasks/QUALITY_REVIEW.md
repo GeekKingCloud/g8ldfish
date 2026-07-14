@@ -9,6 +9,15 @@ Review the request JSON, ticket, worker result, completion report, verification
 contract, project context, spec, and the named worktree. Judge whether the worker
 candidate is safe to integrate under the requested quality profile.
 
+Treat `ok` as the validity of this review report, not the candidate verdict.
+Set `ok` to `true` for valid `passed`, `failed`, and `blocked` verdicts. Use
+`ok:false` only when you cannot produce a review at all.
+
+Stay within the named request and worktree. Do not search conversation history,
+agent memory, unrelated runs, or unrelated tickets. Once the verdict is
+supported, write the output exactly once and exit immediately; do not perform
+post-write checks or additional exploration.
+
 Report at most five material findings. Focus on:
 
 - security risks in shell commands, paths, permissions, secrets, dependencies,

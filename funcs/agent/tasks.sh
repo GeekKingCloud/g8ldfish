@@ -368,14 +368,20 @@ _agent_task_validate_quality_review() {
     _agent_task_quality_review_default_json "$expected_candidate_sha"
     return 0
   fi
+  if jq -e '
+    type == "object"
+    and .ok == false
+    and ((.error // "") | type == "string" and length > 0 and length <= 2000)
+  ' "$output_file" > /dev/null 2>&1; then
+    _agent_task_quality_review_default_json "$expected_candidate_sha" \
+      | jq -c --arg error "$(jq -r '.error' "$output_file")" '.error=$error | .summary=$error'
+    return 0
+  fi
   if ! jq -e '
     type == "object"
     and ((.ok // false) | type == "boolean")
-    and (
-      (.ok == false and ((.error // "") | type == "string" and length > 0 and length <= 2000))
-      or
-      (.ok == true
-       and ((.candidate_sha // "") | type == "string" and length > 0)
+    and ((.error // "") == "")
+    and ((.candidate_sha // "") | type == "string" and length > 0)
        and ((.status // "") as $status | ($status == "passed" or $status == "failed" or $status == "blocked"))
        and ((.highest_severity // "none") as $severity | (
           $severity == "none" or $severity == "critical" or $severity == "high" or
@@ -406,8 +412,7 @@ _agent_task_validate_quality_review() {
           $next == "await_target_runtime" or $next == "await_approval" or
           $next == "await_bootstrap" or $next == "await_runtime" or
           $next == "manual_target_proof" or $next == "manual_review"
-       )))
-    )
+       ))
   ' "$output_file" > /dev/null 2>&1; then
     _agent_task_quality_review_default_json "$expected_candidate_sha"
     return 0
@@ -432,16 +437,17 @@ _agent_task_validate_quality_review() {
     | (($profile == "low" and $max_rank >= 4)
        or ($profile == "medium" and $max_rank >= 3)
        or ($profile == "heavy" and $max_rank >= 2)) as $blocking
-    | (((.ok // false) == true) and ((.candidate_sha // "") != $expected_candidate_sha)) as $candidate_mismatch
-    | (((.ok // false) == true) and ((.highest_severity // "none") != $derived_severity)) as $severity_mismatch
+    | ((.candidate_sha // "") != $expected_candidate_sha) as $candidate_mismatch
+    | ((.highest_severity // "none") != $derived_severity) as $severity_mismatch
+    | .reported_ok = (.ok // false)
     | .reported_status = (.status // "failed")
     | .reported_highest_severity = (.highest_severity // "none")
     | .highest_severity = $derived_severity
-    | .status = (if $candidate_mismatch or $severity_mismatch or ((.ok // false) == false) then "failed"
-                 elif (.status // "failed") == "blocked" then "blocked"
-                 elif $blocking then "failed"
-                 else "passed" end)
-    | .ok = (if $candidate_mismatch or $severity_mismatch then false else (.ok // false) end)
+    | .status = (if $candidate_mismatch or $severity_mismatch then "failed"
+                  elif (.status // "failed") == "blocked" then "blocked"
+                  elif $blocking then "failed"
+                  else "passed" end)
+    | .ok = (if $candidate_mismatch or $severity_mismatch then false else true end)
     | .error = (if $candidate_mismatch then "Quality review candidate SHA did not match the requested candidate."
                 elif $severity_mismatch then "Quality review highest_severity did not match its findings."
                 else (.error // "") end)

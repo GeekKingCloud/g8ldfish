@@ -2089,6 +2089,7 @@ _run_orchestration() {
         local quality_json quality_status quality_rc quality_report_file quality_reason quality_result_status quality_summary quality_next_step quality_evidence quality_recommended_fix quality_agent_fix_prompt quality_unmet_json post_worker_gate_decision_json
         post_worker_gate_decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
         _run_verbose_logf 'Ticket #%s worker passed; starting quality review.' "$ticket_id"
+        _state_mark_ticket_phase "$ticket_id" 'verify' 'running' "$((${QUALITY_REVIEW_TIMEOUT:-600} + 10))"
         if quality_json="$(_run_quality_review "$ticket_file" "$result_file" "$post_worker_gate_decision_json")"; then
           quality_rc=0
         else

@@ -484,6 +484,14 @@ JSON
   [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.findings[0].category')" = "verification" ]
 
+  jq '.ok = false' "$TEST_ROOT/quality-review.json" > "$TEST_ROOT/quality-review-valid-failure.json"
+  run_agent_task_helper '_agent_task_validate_quality_review "$TEST_ROOT/quality-review-valid-failure.json" medium aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.ok')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.reported_ok')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "failed" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.findings[0].category')" = "verification" ]
+
   cat > "$TEST_ROOT/quality-review.json" <<'JSON'
 {"ok":true,"candidate_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"passed","highest_severity":"medium","findings":[{"severity":"medium","category":"correctness","evidence":"A material defect remains.","impact":"The candidate is wrong.","fix":"Repair it.","closure_condition":"The failing case passes."}],"summary":"Contradictory pass.","cap_reason":"","recommended_next_step":"integrate"}
 JSON

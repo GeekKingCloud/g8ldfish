@@ -133,9 +133,14 @@ _format_duration_seconds() {
 }
 
 _state_ticket_elapsed_seconds() {
-  local ticket_id="$1"
+  local ticket_id="$1" worker_interval_cap quality_interval_cap
   [[ -f "$(_run_state_file)" ]] || return 0
-  jq -r --arg id "$ticket_id" '
+  worker_interval_cap="$((${WORKER_TIMEOUT_XL:-2700} + ${WORKER_TIMEOUT_FAIL_BUFFER:-300} + 10))"
+  quality_interval_cap="$((${QUALITY_REVIEW_TIMEOUT:-600} + 10))"
+  jq -r \
+    --arg id "$ticket_id" \
+    --argjson worker_interval_cap "$worker_interval_cap" \
+    --argjson quality_interval_cap "$quality_interval_cap" '
     def parse_ts:
       if type != "string" then
         null
@@ -154,18 +159,35 @@ _state_ticket_elapsed_seconds() {
     | (($ticket.phase_history // [])
       | if type == "array" then . else [] end
       | map(select(type == "object") | {
+          phase: (.phase // ""),
           next_action: (.next_action // ""),
-          timestamp: (.timestamp | parse_ts)
+          timestamp: (.timestamp | parse_ts),
+          max_duration_seconds: (
+            if ((.max_duration_seconds // null) | type) == "number" and .max_duration_seconds > 0
+            then .max_duration_seconds
+            else null end
+          )
         })
       | map(select(.timestamp != null))) as $events
-    | ($ticket.execution_started_at | parse_ts) as $recorded_start
-    | ($events | map(select(.next_action == "running")) | .[0].timestamp) as $history_start
-    | ($recorded_start // $history_start // $events[0].timestamp) as $start
-    | ($events[-1].timestamp) as $end
-    | if $start == null or $end == null then
+    | if ($events | length) < 2 then
         empty
       else
-        (($end - $start) | floor | if . < 0 then 0 else . end)
+        reduce range(0; ($events | length) - 1) as $index (
+          0;
+          . + (
+            if ($events[$index].next_action == "running"
+                or ($events[$index].phase == "implement" and $events[$index].next_action == "")) then
+              (($events[$index + 1].timestamp - $events[$index].timestamp) | floor | if . < 0 then 0 else . end) as $elapsed
+              | if $events[$index].next_action != "running" then
+                  $elapsed
+                else
+                  ($events[$index].max_duration_seconds
+                    // (if $events[$index].phase == "verify" then $quality_interval_cap else $worker_interval_cap end)) as $cap
+                  | if $elapsed > $cap then $cap else $elapsed end
+                end
+            else 0 end
+          )
+        )
       end
   ' "$(_run_state_file)"
 }
@@ -393,6 +415,11 @@ _state_record_verification() {
           }
         | .next_action = (if $next_action == "" then .next_action else $next_action end)
         | .updated_at = $timestamp
+        | .phase_history += [{
+            phase: (.phase // "verify"),
+            next_action: (if $next_action == "" then (.next_action // "") else $next_action end),
+            timestamp: $timestamp
+          }]
       )
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
@@ -487,13 +514,14 @@ _state_record_run_final_outcome() {
 }
 
 _state_mark_ticket_phase() {
-  local ticket_id="$1" phase="$2" next_action="$3"
+  local ticket_id="$1" phase="$2" next_action="$3" max_duration_seconds="${4:-}"
   [[ -f "$(_run_state_file)" ]] || _state_init
 
   jq \
     --arg id "$ticket_id" \
     --arg phase "$phase" \
     --arg next_action "$next_action" \
+    --arg max_duration_seconds "$max_duration_seconds" \
     --arg timestamp "$(_timestamp)" \
     '
       .tickets[$id] = (
@@ -510,7 +538,12 @@ _state_mark_ticket_phase() {
         | .phase_history += [{
             phase: $phase,
             next_action: $next_action,
-            timestamp: $timestamp
+            timestamp: $timestamp,
+            max_duration_seconds: (
+              if ($max_duration_seconds | test("^[0-9]+$")) and ($max_duration_seconds | tonumber) > 0
+              then ($max_duration_seconds | tonumber)
+              else null end
+            )
           }]
       )
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
