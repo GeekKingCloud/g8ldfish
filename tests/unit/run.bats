@@ -2106,6 +2106,74 @@ SCRIPT
   [ -f "$ORCHESTRATOR_ROOT/runs/001/logs/spec-reevaluation.attempt-3.log" ]
 }
 
+@test "run retries a transient final-review project snapshot failure before launching the reviewer" {
+  local fake_bin="$TEST_ROOT/fake-final-review-find" real_find marker
+  real_find="$(command -v find)"
+  marker="$TEST_ROOT/final-review-find-failed-once"
+  mkdir -p "$fake_bin"
+  cat > "$fake_bin/find" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "$PWD" == "$G8LDFISH_TEST_PROJECT_ROOT" && "${1:-}" == "." && ! -e "$G8LDFISH_TEST_FIND_MARKER" ]]; then
+  : > "$G8LDFISH_TEST_FIND_MARKER"
+  exit 91
+fi
+exec "$G8LDFISH_TEST_REAL_FIND" "$@"
+SCRIPT
+  chmod +x "$fake_bin/find"
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{"status":"accomplished","goal_accomplished":true,"summary":"The retry reviewed the stable branch.","why_not":[],"evidence":["done.txt exists."],"pr_summary":"Ready after a stable snapshot retry."}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env \
+    PATH="$fake_bin:$PATH" \
+    G8LDFISH_TEST_PROJECT_ROOT="$PROJECT_ROOT" \
+    G8LDFISH_TEST_FIND_MARKER="$marker" \
+    G8LDFISH_TEST_REAL_FIND="$real_find" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "2" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].prelaunch_snapshot_failed')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].containment.authoritative_mutation_detection')" = "false" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"project files"* ]]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[1].containment.authoritative_mutation_detection')" = "true" ]
+}
+
+@test "final-review project boundary excludes volatile tool storage but detects project file changes" {
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    printf "stable\n" > "$PROJECT_ROOT/product-boundary.txt"
+    before="$(_final_review_project_boundary_fingerprint)"
+    printf "volatile runtime change\n" > "$CONFIG_ROOT/runtime-change.txt"
+    after_runtime="$(_final_review_project_boundary_fingerprint)"
+    [[ "$before" == "$after_runtime" ]]
+    printf "changed\n" > "$PROJECT_ROOT/product-boundary.txt"
+    after_product="$(_final_review_project_boundary_fingerprint)"
+    [[ "$before" != "$after_product" ]]
+  '
+
+  [ "$status" -eq 0 ]
+}
+
 @test "run retries invalid final reevaluation artifacts before accepting a clean review" {
   write_backlog <<'JSON'
 {"tickets":[
@@ -2575,6 +2643,32 @@ SCRIPT
   [ "$status" -eq 0 ]
 }
 
+@test "final-review packet preflight rejects a planted link after packet creation" {
+  local symlink_probe="$TEST_ROOT/symlink-probe"
+  ln -s "$PROJECT_ROOT" "$symlink_probe" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$symlink_probe" ]] || skip "this platform does not represent the test path as a symbolic link"
+  rm "$symlink_probe"
+  export RUN_ID=001
+  export RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  mkdir -p "$RUN_DIR/scratchpad"
+  printf '{}\n' > "$RUN_DIR/state.json"
+  printf 'brief\n' > "$RUN_DIR/scratchpad/implementation-brief.md"
+
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    packet="$(_prepare_final_review_packet 1)"
+    trap '\''_remove_final_review_packet 1 "$packet" >/dev/null 2>&1 || true'\'' EXIT
+    printf "review prompt\n" | _final_review_atomic_replace_artifact "$packet/prompt.md"
+    rm "$packet/input/spec.md"
+    ln -s "$PROJECT_ROOT/README.md" "$packet/input/spec.md"
+    error="$(_final_review_packet_prelaunch_safety_error "$packet")"
+    [[ "$error" == *"symbolic link"* ]]
+  '
+
+  [ "$status" -eq 0 ]
+}
+
 @test "run keeps final review isolated and non-dangerous while preserving operator dirt" {
   printf 'operator work\n' > "$PROJECT_ROOT/operator-dirty.txt"
   write_backlog <<'JSON'
@@ -2871,6 +2965,37 @@ SCRIPT
   [ "$(cat "$PROJECT_ROOT/reviewer-escape.txt")" = "escaped mutation" ]
   [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
   [ ! -e "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-1" ]
+}
+
+@test "run detects canonical review input mutation after reviewer launch" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'reviewer changed canonical input\n' >> "$G8LDFISH_TEST_CANONICAL_SPEC"
+    printf '{"status":"accomplished","goal_accomplished":true,"summary":"untrusted","why_not":[],"evidence":[],"pr_summary":"untrusted"}\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env \
+    G8LDFISH_TEST_CANONICAL_SPEC="$CONFIG_ROOT/spec/spec.md" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_cleanup_unconfirmed" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"canonical spec, context, state, or synthesis"* ]]
+  grep -q 'reviewer changed canonical input' "$CONFIG_ROOT/spec/spec.md"
 }
 
 @test "run keeps the final PR draft honest when the backlog is complete but the spec is still unmet" {

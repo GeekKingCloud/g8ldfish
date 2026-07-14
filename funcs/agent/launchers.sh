@@ -1325,6 +1325,83 @@ _final_review_packet_inputs_content_seal() {
     synthesis "$packet_root/input/synthesis.md"
 }
 
+_final_review_source_inputs_safety_error() {
+  local path
+  local -a paths=(
+    "$(_shared_spec_file)"
+    "$(_shared_project_context_current_file)"
+    "$(_shared_changelog_file)"
+    "$(_shared_research_file)"
+    "$(_run_state_file)"
+    "$(_run_synthesis_file)"
+  )
+
+  for path in "${paths[@]}"; do
+    if _path_has_symlink_component_below_project "$path" || [[ -L "$path" ]]; then
+      printf 'Canonical final-review input crossed or became a symbolic link: %s' "$path"
+      return 0
+    fi
+    if [[ -e "$path" && ! -f "$path" ]]; then
+      printf 'Canonical final-review input became non-regular: %s' "$path"
+      return 0
+    fi
+  done
+  printf ''
+}
+
+_final_review_packet_prelaunch_safety_error() {
+  local packet_root="$1" path symlink_path
+  local -a required_paths=(
+    'prompt.md'
+    'input/spec.md'
+    'input/project-context.md'
+    'input/changelog.md'
+    'input/research.md'
+    'input/state.json'
+    'input/synthesis.md'
+    'output/reevaluation.json'
+    'output/reevaluation.md'
+    'output/reviewer.log'
+  )
+
+  if _path_has_symlink_component_below_project "$packet_root" || [[ -L "$packet_root" || ! -d "$packet_root" ]]; then
+    printf 'Final-review packet root was replaced, linked, or removed.'
+    return 0
+  fi
+  symlink_path="$(find "$packet_root" -type l -print -quit 2>/dev/null)" || {
+    printf 'Final-review packet inventory could not be inspected safely.'
+    return 0
+  }
+  if [[ -n "$symlink_path" ]]; then
+    printf 'Final-review packet contained a symbolic link: %s' "$symlink_path"
+    return 0
+  fi
+  for path in "${required_paths[@]}"; do
+    if [[ ! -f "$packet_root/$path" || -L "$packet_root/$path" ]]; then
+      printf 'Final-review packet file was replaced, linked, or removed: %s' "$path"
+      return 0
+    fi
+  done
+  printf ''
+}
+
+_final_review_capture_prelaunch_value() {
+  local output_name="$1" label="$2" error_file="$3"
+  shift 3
+  local value rc=0 detail=''
+
+  : > "$error_file" || return 1
+  value="$("$@" 2>"$error_file")" || rc=$?
+  if [[ "$rc" -eq 0 && -n "$value" ]]; then
+    printf -v "$output_name" '%s' "$value"
+    return 0
+  fi
+  detail="$(sed -n '1p' "$error_file" 2>/dev/null || true)"
+  detail="$(_terminal_safe_line "$detail")"
+  FINAL_REVIEW_PREFLIGHT_ERROR="$label failed at ${1##*/} (exit $rc${detail:+: $detail})"
+  return 1
+}
+
 _final_review_reserve_canonical_artifact() {
   local target="$1"
 
@@ -1657,22 +1734,66 @@ _reevaluation_timeout_seconds() {
   fi
 }
 
+_final_review_next_attempt_number() {
+  local attempt packet_root review_checkout path occupied
+  local -a paths
+
+  for ((attempt = 1; attempt <= 1000; attempt++)); do
+    packet_root="$(_final_review_packet_path "$attempt")" || return 1
+    review_checkout="$(_final_review_checkout_path "$RUN_ID" "$attempt")" || return 1
+    paths=(
+      "$RUN_DIR/spec-reevaluation.attempt-${attempt}.json"
+      "$RUN_DIR/spec-reevaluation.attempt-${attempt}.md"
+      "$packet_root"
+      "$review_checkout"
+    )
+    if [[ "$attempt" -eq 1 ]]; then
+      paths+=(
+        "$RUN_DIR/notes/spec-reevaluation.prompt.md"
+        "$RUN_DIR/logs/spec-reevaluation.log"
+      )
+    else
+      paths+=(
+        "$RUN_DIR/notes/spec-reevaluation.attempt-${attempt}.prompt.md"
+        "$RUN_DIR/logs/spec-reevaluation.attempt-${attempt}.log"
+      )
+    fi
+
+    occupied='false'
+    for path in "${paths[@]}"; do
+      if [[ -e "$path" || -L "$path" ]]; then
+        occupied='true'
+        break
+      fi
+    done
+    if [[ "$occupied" == 'false' ]]; then
+      printf '%s\n' "$attempt"
+      return 0
+    fi
+  done
+  return 1
+}
+
 _run_spec_reevaluation() {
   local worktree="$1" processed_json="$2" failed_json="$3" blocked_json="$4"
   local prompt_file log_file reevaluation_json_file reevaluation_report_file reevaluation_agent_id
   local attempt_json_file attempt_report_file
   local reevaluation_rc reevaluation_json timeout_meta_file timeout_meta_json summary_text pr_summary infrastructure_error
-  local max_attempts attempt timeout_seconds attempts_json attempt_json attempt_status
+  local max_attempts attempt attempt_sequence attempt_base timeout_seconds attempts_json attempt_json attempt_status
   local packet_root private_prompt_file private_json_file private_report_file private_log_file review_checkout review_head prepare_error_file
-  local checkout_error packet_error authoritative_head authoritative_fingerprint_before authoritative_fingerprint_after
+  local checkout_error packet_error source_safety_error packet_safety_error authoritative_head authoritative_fingerprint_before authoritative_fingerprint_after
+  local repository_fingerprint_before repository_fingerprint_after
   local review_metadata_fingerprint review_tracked_fingerprint review_filesystem_fingerprint packet_seal boundary_fingerprint_before boundary_fingerprint_after timeout_meta_root
-  local source_prompt_file source_seal packet_source_seal adapter_capabilities_json containment_kind canonical_artifacts_safe='true' attempt_artifacts_safe
+  local source_prompt_file source_seal source_seal_after_review packet_source_seal adapter_capabilities_json containment_kind canonical_artifacts_safe='true' attempt_artifacts_safe
+  local probe_error_file
+  local standalone_checkout_ready packet_sealed authoritative_boundary_ready prelaunch_snapshot_failed
+  local -a prelaunch_failures=()
 
-  prompt_file="$RUN_DIR/notes/spec-reevaluation.prompt.md"
-  log_file="$RUN_DIR/logs/spec-reevaluation.log"
   reevaluation_json_file="$(_run_spec_reevaluation_json_file)"
   reevaluation_report_file="$(_run_spec_reevaluation_report_file)"
   attempts_json='[]'
+  attempt_base="$(_final_review_next_attempt_number)" \
+    || _error 'Final review could not allocate a fresh bounded attempt identifier.'
   max_attempts="${REEVALUATION_MAX_ATTEMPTS:-3}"
   if ! _timeout_is_positive_integer "$max_attempts"; then
     max_attempts=3
@@ -1683,13 +1804,17 @@ _run_spec_reevaluation() {
     canonical_artifacts_safe='false'
   fi
 
-  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-    timeout_seconds="$(_reevaluation_timeout_seconds "$attempt")"
+  for ((attempt_sequence = 1; attempt_sequence <= max_attempts; attempt_sequence++)); do
+    attempt=$((attempt_base + attempt_sequence - 1))
+    timeout_seconds="$(_reevaluation_timeout_seconds "$attempt_sequence")"
     reevaluation_agent_id="${RUN_ID}-spec-reevaluation-attempt-${attempt}"
     timeout_meta_file="$(_agent_timeout_meta_file "$reevaluation_agent_id")"
     attempt_json_file="$RUN_DIR/spec-reevaluation.attempt-${attempt}.json"
     attempt_report_file="$RUN_DIR/spec-reevaluation.attempt-${attempt}.md"
-    if [[ "$attempt" -gt 1 ]]; then
+    if [[ "$attempt" -eq 1 ]]; then
+      prompt_file="$RUN_DIR/notes/spec-reevaluation.prompt.md"
+      log_file="$RUN_DIR/logs/spec-reevaluation.log"
+    else
       prompt_file="$RUN_DIR/notes/spec-reevaluation.attempt-${attempt}.prompt.md"
       log_file="$RUN_DIR/logs/spec-reevaluation.attempt-${attempt}.log"
     fi
@@ -1707,14 +1832,32 @@ _run_spec_reevaluation() {
       printf '' | _final_review_atomic_replace_artifact "$attempt_json_file" || attempt_artifacts_safe='false'
       printf '' | _final_review_atomic_replace_artifact "$attempt_report_file" || attempt_artifacts_safe='false'
     fi
-    _run_logf 'Final spec reevaluation attempt %s/%s started (budget=%ss).' "$attempt" "$max_attempts" "$timeout_seconds"
+    _run_logf 'Final spec reevaluation attempt %s/%s started (artifact attempt %s, budget=%ss).' "$attempt_sequence" "$max_attempts" "$attempt" "$timeout_seconds"
 
     reevaluation_rc=89
     infrastructure_error=''
     review_checkout=''
     packet_root=''
+    standalone_checkout_ready='false'
+    packet_sealed='false'
+    authoritative_boundary_ready='false'
+    prelaunch_snapshot_failed='false'
+    prelaunch_failures=()
+    review_metadata_fingerprint=''
+    review_tracked_fingerprint=''
+    review_filesystem_fingerprint=''
+    packet_seal=''
+    source_seal=''
+    source_seal_after_review=''
+    packet_source_seal=''
+    repository_fingerprint_before=''
+    repository_fingerprint_after=''
+    boundary_fingerprint_before=''
+    boundary_fingerprint_after=''
+    authoritative_fingerprint_after=''
+    FINAL_REVIEW_PREFLIGHT_ERROR=''
     authoritative_head="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
-    authoritative_fingerprint_before="$(_git_worktree_inventory_fingerprint "$worktree" 2>/dev/null || true)"
+    authoritative_fingerprint_before=''
     adapter_capabilities_json="$(_final_review_adapter_capabilities_json 2>/dev/null || true)"
     containment_kind="$(printf '%s\n' "$adapter_capabilities_json" | jq -r '.read_only_containment_kind // empty' 2>/dev/null || true)"
     if [[ "$canonical_artifacts_safe" != 'true' || "$attempt_artifacts_safe" != 'true' ]]; then
@@ -1724,8 +1867,7 @@ _run_spec_reevaluation() {
       infrastructure_error='Final review requires a coding-agent adapter that attests enforced read-only containment.'
       _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
       reevaluation_rc=89
-    elif [[ -n "$authoritative_head" && -n "$authoritative_fingerprint_before" ]] \
-      && packet_root="$(_prepare_final_review_packet "$attempt")"; then
+    elif [[ -n "$authoritative_head" ]] && packet_root="$(_prepare_final_review_packet "$attempt")"; then
       private_prompt_file="$packet_root/prompt.md"
       private_json_file="$packet_root/output/reevaluation.json"
       private_report_file="$packet_root/output/reevaluation.md"
@@ -1757,20 +1899,67 @@ _run_spec_reevaluation() {
         _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
         reevaluation_rc=89
       else
+        standalone_checkout_ready='true'
         review_head="$authoritative_head"
-        review_metadata_fingerprint="$(_final_review_checkout_metadata_fingerprint "$review_checkout" 2>/dev/null || true)"
-        review_tracked_fingerprint="$(_final_review_tracked_checkout_fingerprint "$review_checkout" "$review_head" 2>/dev/null || true)"
-        review_filesystem_fingerprint="$(_filesystem_boundary_fingerprint "$review_checkout" "$review_checkout/.git" 2>/dev/null || true)"
-        packet_seal="$(_final_review_packet_seal "$packet_root" 2>/dev/null || true)"
-        source_seal="$(_final_review_source_inputs_content_seal 2>/dev/null || true)"
-        packet_source_seal="$(_final_review_packet_inputs_content_seal "$packet_root" 2>/dev/null || true)"
-        boundary_fingerprint_before="$(_filesystem_boundary_fingerprint "$PROJECT_ROOT" "$packet_root" "$review_checkout" 2>/dev/null || true)"
-        if [[ -z "$review_metadata_fingerprint" || -z "$review_tracked_fingerprint" || -z "$review_filesystem_fingerprint" \
-          || -z "$packet_seal" || -z "$source_seal" || "$source_seal" != "$packet_source_seal" \
-          || -z "$boundary_fingerprint_before" ]]; then
-          infrastructure_error='Final review could not seal its clone, packet, and authoritative project boundary before launch.'
+        probe_error_file="$packet_root/temp/prelaunch-probe-error.txt"
+        source_safety_error="$(_final_review_source_inputs_safety_error)"
+        packet_safety_error="$(_final_review_packet_prelaunch_safety_error "$packet_root")"
+        checkout_error="$(_final_review_checkout_topology_error "$review_checkout")"
+        if [[ -n "$source_safety_error" || -n "$packet_safety_error" || -n "$checkout_error" ]]; then
+          infrastructure_error="${source_safety_error:-${packet_safety_error:-$checkout_error}}"
           _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
           reevaluation_rc=89
+        else
+          _final_review_capture_prelaunch_value review_metadata_fingerprint 'standalone checkout metadata' "$probe_error_file" \
+            _final_review_checkout_metadata_fingerprint "$review_checkout" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value review_tracked_fingerprint 'standalone checkout files' "$probe_error_file" \
+            _final_review_tracked_checkout_fingerprint "$review_checkout" "$review_head" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value review_filesystem_fingerprint 'standalone checkout filesystem' "$probe_error_file" \
+            _filesystem_boundary_fingerprint "$review_checkout" "$review_checkout/.git" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value packet_seal 'review packet' "$probe_error_file" \
+            _final_review_packet_seal "$packet_root" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value source_seal 'canonical review inputs' "$probe_error_file" \
+            _final_review_source_inputs_content_seal \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value packet_source_seal 'copied review inputs' "$probe_error_file" \
+            _final_review_packet_inputs_content_seal "$packet_root" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value authoritative_fingerprint_before 'integration checkout' "$probe_error_file" \
+            _git_worktree_inventory_fingerprint "$worktree" \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value repository_fingerprint_before 'repository metadata' "$probe_error_file" \
+            _final_review_repository_metadata_fingerprint \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+          _final_review_capture_prelaunch_value boundary_fingerprint_before 'project files' "$probe_error_file" \
+            _final_review_project_boundary_fingerprint \
+            || prelaunch_failures+=("$FINAL_REVIEW_PREFLIGHT_ERROR")
+        fi
+
+        if [[ -n "$source_seal" && -n "$packet_source_seal" && "$source_seal" != "$packet_source_seal" ]]; then
+          prelaunch_failures+=('canonical inputs changed while the review packet was prepared')
+        fi
+
+        if [[ -n "$packet_seal" && -n "$source_seal" && "$source_seal" == "$packet_source_seal" ]]; then
+          packet_sealed='true'
+        fi
+        if [[ -n "$authoritative_fingerprint_before" && -n "$repository_fingerprint_before" && -n "$boundary_fingerprint_before" ]]; then
+          authoritative_boundary_ready='true'
+        fi
+
+        if [[ "$reevaluation_rc" -eq 89 && -n "$infrastructure_error" ]]; then
+          :
+        elif [[ "${#prelaunch_failures[@]}" -gt 0 ]]; then
+          infrastructure_error="Final review preflight could not establish a stable snapshot for: $(IFS=', '; printf '%s' "${prelaunch_failures[*]}")."
+          _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+          # Nothing untrusted has run yet. Rebuild every disposable artifact
+          # and retry rather than misclassifying a transient snapshot failure
+          # as planted or reviewer-mutated state.
+          prelaunch_snapshot_failed='true'
+          reevaluation_rc=1
         else
           timeout_meta_root="$packet_root/runtime/worker/temp"
           timeout_meta_file="$timeout_meta_root/${reevaluation_agent_id}_TIMEOUT.json"
@@ -1780,7 +1969,9 @@ _run_spec_reevaluation() {
             reevaluation_rc=$?
           fi
 
-          boundary_fingerprint_after="$(_filesystem_boundary_fingerprint "$PROJECT_ROOT" "$packet_root" "$review_checkout" 2>/dev/null || true)"
+          boundary_fingerprint_after="$(_final_review_project_boundary_fingerprint 2>/dev/null || true)"
+          repository_fingerprint_after="$(_final_review_repository_metadata_fingerprint 2>/dev/null || true)"
+          source_seal_after_review="$(_final_review_source_inputs_content_seal 2>/dev/null || true)"
           checkout_error="$(_final_review_checkout_integrity_error "$review_checkout" "$review_head" "$review_metadata_fingerprint" "$review_tracked_fingerprint" "$review_filesystem_fingerprint")"
           packet_error="$(_final_review_packet_integrity_error "$packet_root" "$private_json_file" "$private_report_file" "$packet_seal")"
           authoritative_fingerprint_after="$(_git_worktree_inventory_fingerprint "$worktree" 2>/dev/null || true)"
@@ -1789,8 +1980,12 @@ _run_spec_reevaluation() {
               packet_error='Final review log could not be published safely.'
             }
           fi
-          if [[ -z "$boundary_fingerprint_after" || "$boundary_fingerprint_after" != "$boundary_fingerprint_before" ]]; then
+          if [[ -z "$boundary_fingerprint_after" || "$boundary_fingerprint_after" != "$boundary_fingerprint_before" \
+            || -z "$repository_fingerprint_after" || "$repository_fingerprint_after" != "$repository_fingerprint_before" ]]; then
             _final_review_append_text "$log_file" 'Error: final review changed authoritative project or runtime state; Goldfish detected the mutation but did not restore authoritative files.'$'\n' || true
+            reevaluation_rc=88
+          elif [[ -z "$source_seal_after_review" || "$source_seal_after_review" != "$source_seal" ]]; then
+            _final_review_append_text "$log_file" 'Error: final review changed or obscured canonical spec, context, state, or synthesis inputs; Goldfish detected the mutation but did not restore authoritative files.'$'\n' || true
             reevaluation_rc=88
           elif [[ -n "$packet_error" ]]; then
             _final_review_append_text "$log_file" "Error: $packet_error"$'\n' || true
@@ -1837,21 +2032,37 @@ _run_spec_reevaluation() {
     fi
     attempt_json="$(jq -nc \
       --argjson attempt "$attempt" \
+      --argjson attempt_sequence "$attempt_sequence" \
       --argjson timeout "$timeout_seconds" \
       --argjson rc "$reevaluation_rc" \
       --arg log_file "$log_file" \
       --arg json_file "$attempt_json_file" \
       --arg report_file "$attempt_report_file" \
       --arg infrastructure_error "$infrastructure_error" \
+      --argjson standalone_checkout "$standalone_checkout_ready" \
+      --argjson sealed_packet "$packet_sealed" \
+      --argjson authoritative_mutation_detection "$authoritative_boundary_ready" \
+      --argjson prelaunch_snapshot_failed "$prelaunch_snapshot_failed" \
+      --arg containment_kind "$containment_kind" \
       --argjson timeout_meta "$timeout_meta_json" \
       '{
         attempt:$attempt,
+        attempt_sequence:$attempt_sequence,
         timeout_seconds:$timeout,
         exit_code:$rc,
         log_file:$log_file,
         json_file:$json_file,
         report_file:$report_file,
         infrastructure_error:(if $infrastructure_error == "" then null else $infrastructure_error end),
+        containment:{
+          standalone_checkout:$standalone_checkout,
+          sealed_packet:$sealed_packet,
+          authoritative_mutation_detection:$authoritative_mutation_detection,
+          read_only_containment:($containment_kind != ""),
+          containment_kind:(if $containment_kind == "" then null else $containment_kind end),
+          os_sandbox_enforced:($containment_kind != "")
+        },
+        prelaunch_snapshot_failed:$prelaunch_snapshot_failed,
         timed_out:($rc == 124),
         timeout_meta:$timeout_meta
       }')"
@@ -1870,7 +2081,7 @@ _run_spec_reevaluation() {
           infrastructure_error='Final review invalid-artifact report could not be published safely.'
           break
         }
-        _run_logf 'Final spec reevaluation attempt %s/%s produced invalid or missing JSON; retrying if budget remains.' "$attempt" "$max_attempts"
+        _run_logf 'Final spec reevaluation attempt %s/%s produced invalid or missing JSON; retrying if budget remains.' "$attempt_sequence" "$max_attempts"
         reevaluation_rc=1
         continue
       fi
@@ -1883,29 +2094,29 @@ _run_spec_reevaluation() {
       fi
       reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" --arg containment_kind "$containment_kind" '
         .attempts = $attempts
-        | .final_review_attempt = ($attempts | length)
+        | .final_review_attempt = ($attempts[-1].attempt // null)
         | .final_review_attempts = ($attempts | length)
         | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
         | .review_infrastructure_status = "completed"
-          | .review_containment = {
-              standalone_checkout:true,
-              sealed_packet:true,
-              authoritative_mutation_detection:true,
-              read_only_containment:true,
-              containment_kind:$containment_kind,
-              os_sandbox_enforced:true
-            }
+          | .review_containment = ($attempts[-1].containment // {
+              standalone_checkout:false,
+              sealed_packet:false,
+              authoritative_mutation_detection:false,
+              read_only_containment:false,
+              containment_kind:null,
+              os_sandbox_enforced:false
+            })
         ')"
       _final_review_publish_file "$attempt_report_file" "$reevaluation_report_file" || {
         reevaluation_rc=89
         infrastructure_error='Final review canonical report could not be published safely.'
         break
       }
-      _run_logf 'Final spec reevaluation attempt %s/%s finished cleanly.' "$attempt" "$max_attempts"
+      _run_logf 'Final spec reevaluation attempt %s/%s finished cleanly.' "$attempt_sequence" "$max_attempts"
       break
     fi
 
-    _run_logf 'Final spec reevaluation attempt %s/%s failed with exit code %s.' "$attempt" "$max_attempts" "$reevaluation_rc"
+    _run_logf 'Final spec reevaluation attempt %s/%s failed with exit code %s.' "$attempt_sequence" "$max_attempts" "$reevaluation_rc"
     # Exit 86-89 are review-policy violations. Retrying with the same review
     # environment cannot make those ownership conditions safer.
     if [[ "$reevaluation_rc" -ge 86 && "$reevaluation_rc" -le 89 ]]; then
@@ -1931,22 +2142,25 @@ _run_spec_reevaluation() {
     elif [[ "$reevaluation_rc" -eq 89 ]]; then
       summary_text='Final review was blocked because its disposable checkout, output, or temp path was unsafe.'
       pr_summary='The run integrated all scheduled tickets, but Goldfish found a planted path, symbolic link, or replaced coordinator-owned review output. It stopped without retrying or trusting reviewer output. Treat the branch as implementation-complete but not PR-ready until the unsafe review state is inspected.'
+    elif [[ "$reevaluation_rc" -eq 1 && "$prelaunch_snapshot_failed" == 'true' ]]; then
+      summary_text='Final review could not establish a stable isolated review snapshot after exhausting its retries.'
+      pr_summary='The run integrated all scheduled tickets, but Goldfish could not establish a stable final-review snapshot. No untrusted reviewer was launched for the failed preflight attempts. Treat the branch as implementation-complete but not PR-ready until bounded final-review recovery succeeds.'
     fi
     reevaluation_json="$(_default_spec_reevaluation_json 'unconfirmed' "$summary_text" "$pr_summary")"
     reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" --arg containment_kind "$containment_kind" '
       .attempts = $attempts
-      | .final_review_attempt = ($attempts | length)
+      | .final_review_attempt = ($attempts[-1].attempt // null)
       | .final_review_attempts = ($attempts | length)
       | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
       | .review_infrastructure_status = "failed"
-        | .review_containment = {
-            standalone_checkout:true,
-            sealed_packet:true,
-            authoritative_mutation_detection:true,
-            read_only_containment:($containment_kind != ""),
-            containment_kind:(if $containment_kind == "" then null else $containment_kind end),
-            os_sandbox_enforced:($containment_kind != "")
-          }
+        | .review_containment = ($attempts[-1].containment // {
+            standalone_checkout:false,
+            sealed_packet:false,
+            authoritative_mutation_detection:false,
+            read_only_containment:false,
+            containment_kind:null,
+            os_sandbox_enforced:false
+          })
       | .evidence += ($attempts | map(
           "Final review attempt " + (.attempt | tostring) + " exited " + (.exit_code | tostring)
           + " after a " + (.timeout_seconds | tostring) + "s budget."
@@ -1963,6 +2177,8 @@ _run_spec_reevaluation() {
       reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"reviewer_cleanup_unconfirmed"}')"
     elif [[ "$reevaluation_rc" -eq 89 ]]; then
       reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"reviewer_environment_unsafe"}')"
+    elif [[ "$reevaluation_rc" -eq 1 && "$prelaunch_snapshot_failed" == 'true' ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"review_preflight_unstable"}')"
     fi
   fi
 

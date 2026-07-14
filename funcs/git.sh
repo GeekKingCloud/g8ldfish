@@ -357,6 +357,38 @@ _filesystem_boundary_fingerprint() {
   printf '%s\n' "$fingerprint"
 }
 
+_final_review_repository_metadata_fingerprint() {
+  {
+    printf 'head\0'
+    git -C "$PROJECT_ROOT" rev-parse --verify 'HEAD^{commit}' || return 1
+    printf 'refs\0'
+    git -C "$PROJECT_ROOT" for-each-ref --format='%(refname)%00%(objectname)' || return 1
+    printf 'config\0'
+    git -C "$PROJECT_ROOT" config --local --null --list || return 1
+    printf 'worktrees\0'
+    git -C "$PROJECT_ROOT" worktree list --porcelain || return 1
+    printf 'shallow\0'
+    git -C "$PROJECT_ROOT" rev-parse --is-shallow-repository || return 1
+  } | git hash-object --stdin
+}
+
+_final_review_project_boundary_fingerprint() {
+  local candidate
+  local -a exclusions=()
+
+  # The exact integration checkout, canonical review inputs, and repository
+  # metadata are sealed separately. Excluding their storage roots keeps this
+  # project-file boundary stable when old runtime scratch or Git object files
+  # are large, transient, or concurrently maintained by Goldfish itself.
+  for candidate in "$PROJECT_ROOT/.git" "${CONFIG_ROOT:-}"; do
+    [[ -n "$candidate" && ( -e "$candidate" || -L "$candidate" ) ]] || continue
+    _path_within_dir "$candidate" "$PROJECT_ROOT" || return 1
+    exclusions+=("$candidate")
+  done
+
+  _filesystem_boundary_fingerprint "$PROJECT_ROOT" "${exclusions[@]}"
+}
+
 # ── Worktree Archive And Cleanup ──────────────────────────────────────────────
 # Generic worktree cleanup may delete disposable worker branches, but it never
 # deletes run integration branches. Clean closeout uses a separate run-owned

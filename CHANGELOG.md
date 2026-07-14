@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stabilized final review on real projects with accumulated runtime history: volatile `.g8ldfish` scratch and Git object storage no longer enter the whole-project byte walk, repository metadata and integration state remain independently sealed, transient pre-launch snapshot failures use the remaining review attempts, recovered reviews allocate fresh attempt identifiers without overwriting old evidence, and containment evidence now reports only checks that actually completed.
+- Made long-running orchestration execute from a private `run.sh` snapshot so updating the installed checkout cannot corrupt shell parsing during finalization.
+
 - Removed public `scan`/`spec` commands and aliases, moved repeatable context inputs to fresh `run --scan`/`--spec`, added broad `run --backlog`, simplified retry to its source run plus authorization/output controls, and limited `clean` to history/artifact management.
 - Clarified development responsibilities across orchestration: the run-level brief now acts as Technical Product Owner and Chief Architect, workers receive discipline-specific Development Specialist guidance, quality review acts as a bounded QA Lead, and independent verification acts as an immutable-candidate Verification Engineer.
 - Bound medium-risk quality review and independent verification to one shared full-candidate-range decision, added exact candidate-SHA and bounded structured verdict validation, isolated shell-owned proof from verifier inspection state, rejected verifier mutations, and preserved actionable findings and closure conditions for retries.

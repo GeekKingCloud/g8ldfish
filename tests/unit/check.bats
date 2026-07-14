@@ -308,6 +308,7 @@ JSON
 }
 
 write_check_worker() {
+  export ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
@@ -319,6 +320,16 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-}" in
 - Status: diagnosed
 - Summary: test coding-agent check report created.
 - Next: use the recommended command from deterministic check JSON.
+REPORT
+    ;;
+  reevaluate)
+    cat > "$ORCHESTRATOR_REEVALUATION_JSON_FILE" <<'JSON'
+{"status":"accomplished","goal_accomplished":true,"summary":"The bounded recovery confirmed the integrated branch.","why_not":[],"evidence":["The exact integration head satisfied the shared spec."],"pr_summary":"The recovered final review confirmed PR readiness."}
+JSON
+    cat > "$ORCHESTRATOR_REEVALUATION_REPORT_FILE" <<'REPORT'
+# Spec Reevaluation
+
+The bounded recovery confirmed the integrated branch.
 REPORT
     ;;
 esac
@@ -752,11 +763,17 @@ JSON
 }
 
 @test "check fix reruns only the bounded final review and records structured post-fix evidence" {
-  local canonical reviewed_head
+  local canonical reviewed_head attempt
 
   write_unconfirmed_run
   make_unconfirmed_run_auto_fixable
   write_check_worker
+  for attempt in 1 2 3; do
+    printf 'prior attempt %s json\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.json"
+    printf 'prior attempt %s report\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.md"
+  done
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3"
+  printf 'preserve prior packet\n' > "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3/sentinel"
 
   run bash "$ORCHESTRATOR_REPO/check.sh" 1 --fix --json
 
@@ -784,6 +801,11 @@ JSON
   [ "$(jq -r '.spec_reevaluation.status' "$(jq -r '.check_report.input_file' <<< "$output")")" = "accomplished" ]
   [ "$(jq -r '.fix.post_fix_report.report_file' <<< "$output")" = "$(jq -r '.check_report.report_file' <<< "$output")" ]
   [ "$(jq -r '.spec_reevaluation.status' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "accomplished" ]
+  [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.json")" = "prior attempt 1 json" ]
+  [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-3.md")" = "prior attempt 3 report" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3/sentinel" ]
+  [ -s "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-4.json" ]
+  [ "$(jq -r '.spec_reevaluation.final_review_attempt' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "4" ]
   [[ "$(jq -r '.next_steps[0].command' <<< "$output")" == git\ log\ --oneline\ --decorate* ]]
   [[ "$(jq -r '.next_steps[0].command' <<< "$output")" != *"g8ldfish check"* ]]
 }

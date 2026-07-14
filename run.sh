@@ -20,14 +20,45 @@
 #   --quiet|-q          Suppress human-readable output
 #   --help|-h           Show run usage help and exit
 
-# Parse the complete long-lived command before executing it. This keeps an
-# active run stable if the installed script is updated while workers are busy.
+# Execute the long-lived command from a private script snapshot. Bash can read
+# top-level source incrementally, so replacing the installed run.sh during a
+# multi-hour run can otherwise corrupt final parsing even after startup.
+if [[ "${G8LDFISH_RUN_SCRIPT_SNAPSHOT:-false}" != 'true' ]]; then
+  _run_source_file="${BASH_SOURCE[0]}"
+  _run_source_dir="$(cd "$(dirname "$_run_source_file")" && pwd)"
+  _run_snapshot_root="${TMPDIR:-${TEMP:-/tmp}}/g8ldfish-run-snapshots"
+  if [[ ! -f "$_run_source_file" || -L "$_run_source_file" ]]; then
+    printf 'Error: Goldfish refused to execute a linked or non-regular run script.\n' >&2
+    exit 1
+  fi
+  (umask 077; mkdir -p "$_run_snapshot_root") || {
+    printf 'Error: Goldfish could not create private run-script snapshot storage.\n' >&2
+    exit 1
+  }
+  _run_snapshot_file="$(mktemp "$_run_snapshot_root/run.XXXXXX.sh" 2>/dev/null)" || {
+    printf 'Error: Goldfish could not reserve a private run-script snapshot.\n' >&2
+    exit 1
+  }
+  if ! cp -- "$_run_source_file" "$_run_snapshot_file"; then
+    rm -f -- "$_run_snapshot_file"
+    printf 'Error: Goldfish could not snapshot the run script.\n' >&2
+    exit 1
+  fi
+  G8LDFISH_RUN_SCRIPT_SNAPSHOT=true \
+  G8LDFISH_RUN_SOURCE_DIR="$_run_source_dir" \
+    "${BASH:-bash}" "$_run_snapshot_file" "$@"
+  _run_snapshot_status=$?
+  rm -f -- "$_run_snapshot_file" 2>/dev/null || true
+  exit "$_run_snapshot_status"
+fi
+
+# Parse the snapshotted command body before executing it.
 {
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORCHESTRATOR_DIR="${G8LDFISH_RUN_SOURCE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
