@@ -232,22 +232,22 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
 }
 
-@test "clean keep rejects an overlapping restart transaction before mutation" {
+@test "clean keep rejects an overlapping rerun transaction before mutation" {
   write_backlog <<'JSON'
 {"tickets":[{"id":1,"title":"protected","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
 JSON
   write_clean_cohort 001 '["1"]'
   write_clean_cohort 002 '["1"]'
-  jq -n '{status:"partial_failure",source_run_id:"001",target_run_id:"003",restored_ticket_ids:["1"],applied_ticket_ids:["1"]}' > "$ORCHESTRATOR_ROOT/runs/001/restart.json"
+  jq -n '{status:"partial_failure",source_run_id:"001",target_run_id:"003",restored_ticket_ids:["1"],applied_ticket_ids:["1"]}' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
 
   run bash "$ORCHESTRATOR_REPO/clean.sh" --keep 002 --dangerous --quiet --json
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Interrupted restart transaction overlaps protected clean state."* ]]
+  [[ "$output" == *"Interrupted rerun transaction overlaps protected clean state."* ]]
   [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
   [ -d "$ORCHESTRATOR_ROOT/runs/002" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/restart.json")" = "partial_failure" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/rerun.json")" = "partial_failure" ]
 }
 
 @test "clean keep refuses unregistered retained-run processes" {

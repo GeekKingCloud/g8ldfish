@@ -984,7 +984,7 @@ WORKER_TIMEOUT_FAIL_BUFFER=$(_config_default_value WORKER_TIMEOUT_FAIL_BUFFER)
 WORKER_WRAPUP_TIMEOUT=$(_config_default_value WORKER_WRAPUP_TIMEOUT)
 # Maximum failed attempts for a ticket before g8ldfish stops retrying it in the same run.
 MAX_FAILURES=$(_config_default_value MAX_FAILURES)
-# Default maximum concurrent workers when run/resume/retry omit --parallel.
+# Default maximum concurrent workers for fresh runs; resume and retry reuse the recorded run value.
 MAX_PARALLEL=$(_config_default_value MAX_PARALLEL)
 
 # ── Coordinator features ──────────────────────────────────────────────────────
@@ -1292,6 +1292,14 @@ _validate_parallel_config() {
   printf '%s\n' "$value"
 }
 
+_validate_integration_branch_prefix_config() {
+  local value="$1" label="$2"
+  if [[ ! "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    _error "Invalid $label: $value. Use a slash-free branch prefix containing only letters, numbers, dots, underscores, or hyphens."
+  fi
+  printf '%s\n' "$value"
+}
+
 _load_config() {
   CONFIG_ROOT="$(_config_root)"
   ORCHESTRATOR_ROOT="$(_orchestrator_root)"
@@ -1314,6 +1322,7 @@ _load_config() {
   MAX_FAILURES="$(_validate_positive_integer_config "${MAX_FAILURES:-3}" 'MAX_FAILURES')"
   MAX_PARALLEL="$(_validate_parallel_config "${MAX_PARALLEL:-1}" 'MAX_PARALLEL')"
   QUALITY_REVIEW_TIMEOUT="$(_validate_positive_integer_config "${QUALITY_REVIEW_TIMEOUT:-600}" 'QUALITY_REVIEW_TIMEOUT')"
+  G8LDFISH_BRANCH="$(_validate_integration_branch_prefix_config "${G8LDFISH_BRANCH:-g8ldfish}" 'G8LDFISH_BRANCH')"
 
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config

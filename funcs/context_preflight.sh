@@ -196,7 +196,7 @@ _run_context_preflight() {
 
   if [[ "$context_status" != 'ready' && "${#context_sources[@]}" -eq 0 ]]; then
     if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
-      _error "Project context is $context_status. Pass 'g8ldfish run --scan PATH_OR_HINT', or run g8ldfish run interactively and choose greenfield context."
+      _error "Project context is $context_status. Pass 'g8ldfish run --scan SOURCE', or run g8ldfish run interactively and choose greenfield context."
     fi
     mapfile -t context_sources < <(_context_preflight_collect_sources 'Project Context' 'scan' "Project context is $context_status. Point me toward current-state source material, or leave blank for a greenfield project.")
     if [[ "${#context_sources[@]}" -eq 0 ]]; then
@@ -223,7 +223,7 @@ _run_context_preflight() {
 
   if [[ "$spec_status" != 'ready' && "${#spec_sources[@]}" -eq 0 ]]; then
     if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
-      _error "Product spec is $spec_status. Pass 'g8ldfish run --spec PATH_OR_HINT', or run g8ldfish run interactively and choose the ticket queue as the source of truth."
+      _error "Product spec is $spec_status. Pass 'g8ldfish run --spec SOURCE', or run g8ldfish run interactively and choose the ticket queue as the source of truth."
     fi
     mapfile -t spec_sources < <(_context_preflight_collect_sources 'Product Spec' 'spec' "Product spec is $spec_status. Point me toward future-state product/spec material, or leave blank to use the ticket queue as the source of truth.")
     if [[ "${#spec_sources[@]}" -eq 0 ]]; then

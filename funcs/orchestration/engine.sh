@@ -794,7 +794,7 @@ _execute_worker_job() {
     recommended_next_step='retry_fresh'
     failure_error='The worker wrote more than one capability request file for this attempt.'
     failure_recommended_fix='Keep exactly one capability request JSON file for each ticket attempt, then retry the ticket.'
-    failure_agent_fix_prompt="Inspect the capability request inbox for ticket $ticket_id in run $RUN_ID. Keep exactly one documented request JSON file; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+    failure_agent_fix_prompt="Inspect the capability request inbox for ticket $ticket_id in run $RUN_ID. Keep exactly one documented request JSON file; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID"
     _run_logf 'Worker ticket #%s submitted an invalid capability request; the ticket will follow the bounded failure policy.' "$ticket_id"
   elif [[ "$request_lookup_rc" -ge 3 && "$request_lookup_rc" -le 5 ]]; then
     worker_rc=65
@@ -816,7 +816,7 @@ _execute_worker_job() {
         failure_recommended_fix='Set risk to low, medium, or high, then retry the ticket.'
         ;;
     esac
-    failure_agent_fix_prompt="Inspect the capability request JSON for ticket $ticket_id in run $RUN_ID. Correct only the validation error reported by Goldfish; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+    failure_agent_fix_prompt="Inspect the capability request JSON for ticket $ticket_id in run $RUN_ID. Correct only the validation error reported by Goldfish; do not bypass the capability gate. Then run: g8ldfish retry $RUN_ID"
     _run_logf 'Worker ticket #%s submitted an invalid capability request; the ticket will follow the bounded failure policy.' "$ticket_id"
   fi
   if [[ "$worker_rc" -eq 0 ]]; then
@@ -1021,13 +1021,13 @@ _execute_worker_job() {
   fi
   if [[ "$status" != 'success' && -z "$failure_recommended_fix" ]]; then
     case "$reason" in
-      agent_timed_out) failure_recommended_fix='Retry the ticket with its preserved timeout context; use --scale if the next attempt needs a larger time budget.' ;;
+      agent_timed_out) failure_recommended_fix='Retry the run from its preserved failure boundary; Goldfish carries the timeout context into the new attempt.' ;;
       worker_verify_failed|worker_verify_timed_out) failure_recommended_fix='Correct the verification failure or timeout, then rerun the ticket verification.' ;;
-      *) failure_recommended_fix='Inspect the local ticket result and log, correct the recorded failure, then retry only this ticket.' ;;
+      *) failure_recommended_fix='Inspect the local ticket result and log, correct the recorded failure, then retry the run from its failure boundary.' ;;
     esac
   fi
   if [[ "$status" != 'success' && -z "$failure_agent_fix_prompt" ]]; then
-    failure_agent_fix_prompt="Diagnose g8ldfish ticket $ticket_id in run $RUN_ID using its local result, completion report, and log artifacts. Preserve repository instructions and verification requirements, make the smallest valid repair, then run: g8ldfish retry $RUN_ID --tickets $ticket_id"
+    failure_agent_fix_prompt="Diagnose g8ldfish ticket $ticket_id in run $RUN_ID using its local result, completion report, and log artifacts. Preserve repository instructions and verification requirements, make the smallest valid repair, then run: g8ldfish retry $RUN_ID"
   fi
   timeout_meta_input_file="$(_g8ldfish_temp_file timeout-meta)"
   printf '%s\n' "$timeout_meta_json" > "$timeout_meta_input_file"
@@ -1206,7 +1206,7 @@ _result_manual_follow_up_comment() {
       "Reason code: \($r.reason // "unknown")",
       $guidance,
       "Repair details remain in local run artifacts. Inspect them with: g8ldfish check \($run) --ticket \($r.id // "unknown")",
-      (if (($r.id // "") != "") then "Next command after repair: g8ldfish retry \($run) --tickets \($r.id)" else empty end)
+      (if (($r.id // "") != "") then "Next command after repair: g8ldfish retry \($run)" else empty end)
     ]
     | map(select(. != "" and . != null))
     | join("\n")
@@ -1703,7 +1703,7 @@ _run_orchestration() {
   local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
-  local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase
+  local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase retry_context_file
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json adapter_sync_recovered_count
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
@@ -1759,6 +1759,16 @@ _run_orchestration() {
   pending_json="$(_pending_prioritize_scheduled_proof_repairs "$pending_json" "$scheduled_proof_repair_ids")"
   pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
   _write_run_ticket_cohort "$tickets_json" "$pending_json"
+  # Run identity must survive capability preflight and no-ready exits. Those
+  # paths intentionally avoid creating a worktree, but they remain resumable.
+  _write_run_metadata
+  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' ]]; then
+    jq -en \
+      --argjson pending "$pending_json" \
+      --argjson cohort "$(jq -c '.ticket_ids | map(tostring)' "$(_run_ticket_cohort_file_for_id "$RUN_ID")")" \
+      '$pending == $cohort' >/dev/null \
+      || _error "Retry run $RUN_ID no longer has its complete prepared ticket cohort in Ready state. Resume the run after restoring the reported ticket state."
+  fi
   _run_logf 'Found %s ready ticket(s) to schedule.' "$pending_count"
   completed_json='[]'
   implementation_ready_json='[]'
@@ -1954,6 +1964,7 @@ _run_orchestration() {
       state_attempt="$(_state_get_ticket_attempt "$ticket_id")"
       attempt=$((state_attempt + 1))
       previous_result_file=''
+      retry_context_file="$RUN_DIR/retry-context/${ticket_id}.json"
       if [[ -f "$result_file" ]]; then
         previous_result_file="$RUN_DIR/results/${ticket_id}.attempt-$((attempt - 1)).json"
         mv "$result_file" "$previous_result_file"
@@ -1962,6 +1973,8 @@ _run_orchestration() {
         if [[ "$previous_attempt" =~ ^[0-9]+$ ]] && ((state_attempt > previous_attempt)); then
           attempt="$state_attempt"
         fi
+      elif [[ -f "$retry_context_file" ]] && jq -e 'type == "object" and .schema_version == "1"' "$retry_context_file" >/dev/null 2>&1; then
+        previous_result_file="$retry_context_file"
       fi
       if [[ -n "$previous_result_file" ]]; then
         retry_mode="$(_worker_retry_mode_for_result "$previous_result_file" "$attempt")"

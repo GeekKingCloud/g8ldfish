@@ -249,7 +249,7 @@ _clean_ticket_cohort_ids_json() {
   if [[ -f "$cohort_file" ]]; then
     _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" \
       || _error "Run $run_id has an invalid ticket cohort artifact: $cohort_file"
-    jq -c '[.ticket_ids[]? | tostring] | unique' "$cohort_file"
+    jq -c '[.ticket_ids[]? | tostring] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end)' "$cohort_file"
     return 0
   fi
   if { [[ -f "$run_file" ]] && jq -e '(.ticket_cohort_file // "") != ""' "$run_file" > /dev/null 2>&1; } \
@@ -298,33 +298,142 @@ _clean_ticket_cohort_union_json() {
 }
 
 _clean_unfinished_ticket_cohort_ids_json() {
-  local run_id="$1" run_dir summary_file state_file result_file result_id
-  local cohort_ids_json completed_ids_json='[]' found_ids_json
+  local run_id="$1" run_dir result_file result_id integrated_commit source_commit source_branch lineage_json
+  local already_satisfied result_branch assigned_base_sha
+  local cohort_ids_json completed_ids_json='[]'
 
   if ! cohort_ids_json="$(_clean_ticket_cohort_ids_json "$run_id")"; then
     [[ -z "$cohort_ids_json" ]] || printf '%s\n' "$cohort_ids_json"
     return 1
   fi
   run_dir="$(_orchestrator_runs_root)/$run_id"
-  summary_file="$(_run_summary_file_for_id "$run_id")"
-  if [[ -f "$summary_file" ]] && jq -e 'type == "object"' "$summary_file" > /dev/null 2>&1; then
-    found_ids_json="$(jq -c '[.processed[]? | tostring]' "$summary_file")"
-    completed_ids_json="$(jq -nc --argjson current "$completed_ids_json" --argjson found "$found_ids_json" '$current + $found | unique')"
-  fi
-  state_file="$run_dir/state.json"
-  if [[ -f "$state_file" ]] && jq -e 'type == "object"' "$state_file" > /dev/null 2>&1; then
-    found_ids_json="$(jq -c '[(.tickets // {}) | to_entries[]? | select(.value.phase == "completed" or .value.next_action == "integrated") | .key | tostring]' "$state_file")"
-    completed_ids_json="$(jq -nc --argjson current "$completed_ids_json" --argjson found "$found_ids_json" '$current + $found | unique')"
-  fi
+  lineage_json="$(_retry_source_lineage_before_prep_json "$run_id")"
+  source_commit="$(printf '%s\n' "$lineage_json" | _jq_text '.source_commit_before_prep')"
+  source_branch="$(printf '%s\n' "$lineage_json" | _jq_text '.source_integration_branch // empty')"
   for result_file in "$run_dir"/results/*.json; do
     [[ -f "$result_file" ]] || continue
-    [[ -n "$(_jq_text '.integrated_commit_sha // empty' "$result_file" 2>/dev/null || true)" ]] || continue
+    _clean_result_is_completed_for_retry "$result_file" || continue
+    already_satisfied="$(_jq_text '.already_satisfied // false' "$result_file" 2>/dev/null || true)"
+    if [[ "$already_satisfied" == 'true' ]]; then
+      result_branch="$(_jq_text '.integration_branch // empty' "$result_file" 2>/dev/null || true)"
+      assigned_base_sha="$(_jq_text '.assigned_base_sha // empty' "$result_file" 2>/dev/null || true)"
+      [[ -n "$source_branch" && "$result_branch" == "$source_branch" ]] || continue
+      [[ "$assigned_base_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] || continue
+      git -C "$PROJECT_ROOT" merge-base --is-ancestor "$assigned_base_sha" "$source_commit" 2>/dev/null || continue
+    else
+      integrated_commit="$(_jq_text '.integrated_commit_sha // empty' "$result_file" 2>/dev/null || true)"
+      [[ "$integrated_commit" =~ ^[0-9a-fA-F]{40,64}$ ]] || continue
+      git -C "$PROJECT_ROOT" merge-base --is-ancestor "$integrated_commit" "$source_commit" 2>/dev/null || continue
+    fi
     result_id="$(_jq_text '(.id // .ticket_id // empty) | tostring' "$result_file" 2>/dev/null || true)"
     [[ -n "$result_id" ]] || continue
     completed_ids_json="$(printf '%s\n' "$completed_ids_json" | jq -c --arg id "$result_id" 'if index($id) then . else . + [$id] end')"
   done
   jq -nc --argjson cohort "$cohort_ids_json" --argjson completed "$completed_ids_json" \
     '$cohort | map(. as $id | select(($completed | index($id)) == null))'
+}
+
+_clean_result_is_completed_for_retry() {
+  local result_file="$1"
+
+  jq -e '
+    type == "object"
+    and ((.id // .ticket_id // "") | tostring | length > 0)
+    and .status == "success"
+    and .phase == "completed"
+    and .completion_verdict == "complete"
+    and .implementation_status == "complete"
+    and .local_verification_status == "passed"
+    and .cleanup_status == "complete"
+    and (.proof_status == "passed" or .proof_status == "not_required")
+    and ((.provisional_integration // false) == false)
+    and ((.pending_proof // false) == false)
+    and (.unmet_acceptance | type == "array" and length == 0)
+    and (.unmet_proof | type == "array" and length == 0)
+    and (
+      (.already_satisfied // false) == true
+      or (
+        (.commit_sha | type == "string" and test("^[0-9a-fA-F]{40,64}$"))
+        and (.integrated_commit_sha | type == "string" and test("^[0-9a-fA-F]{40,64}$"))
+      )
+    )
+    and (
+      ((.already_satisfied // false) == false)
+      or (
+        (.integration_branch | type == "string" and length > 0)
+        and (.assigned_base_sha | type == "string" and test("^[0-9a-fA-F]{40,64}$"))
+      )
+    )
+  ' "$result_file" >/dev/null 2>&1
+}
+
+_clean_retry_handoff_state_matches_transaction() {
+  local transaction_file="$1" all_tickets_json ticket_id expected_status expected_size current_ticket_json
+
+  if ! all_tickets_json="$(_adapter_operation_load_all_tickets)"; then
+    return 1
+  fi
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    expected_status="$(_jq_text --arg id "$ticket_id" '.applied_tickets | map(select(.id == $id))[0].after.status // empty' "$transaction_file")"
+    expected_size="$(_jq_text --arg id "$ticket_id" '.applied_tickets | map(select(.id == $id))[0].after.size // empty' "$transaction_file")"
+    current_ticket_json="$(printf '%s\n' "$all_tickets_json" | jq -c --arg id "$ticket_id" 'map(select((.id | tostring) == $id))[0] // null')"
+    [[ "$current_ticket_json" != 'null' ]] || return 1
+    [[ "$(printf '%s\n' "$current_ticket_json" | _jq_text '.status // empty')" == "$expected_status" ]] || return 1
+    [[ "$(printf '%s\n' "$current_ticket_json" | _jq_text '.size // empty')" == "$expected_size" ]] || return 1
+    [[ "$(_adapter_operation_get_ticket_failures "$ticket_id")" -eq 0 ]] || return 1
+    [[ "$(_approval_pending_has_id "$ticket_id")" == 'false' ]] || return 1
+  done < <(jq -r '.ticket_ids[]?' "$transaction_file")
+}
+
+_clean_discard_unclaimed_retry_target() {
+  local target_run_id="$1" target_run_dir
+
+  [[ "$target_run_id" =~ ^[0-9]{3}$ ]] || return 0
+  target_run_dir="$(_orchestrator_runs_root)/$target_run_id"
+  [[ -d "$target_run_dir" && ! -L "$target_run_dir" && ! -f "$target_run_dir/run.json" ]] || return 0
+  _clean_path_is_within "$target_run_dir" "$(_orchestrator_runs_root)" \
+    || _error 'Interrupted retry target escaped the canonical run root.'
+  _remove_directory_with_retries "$target_run_dir" 'unclaimed retry run directory'
+}
+
+_clean_retry_handoff_exit_guard() {
+  local exit_status=$? transaction_file transaction_status rollback_json target_run_id
+
+  trap - EXIT
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
+  if [[ "${G8LDFISH_RETRY_HANDOFF_GUARD_ARMED:-false}" == 'true' && -f "$transaction_file" ]]; then
+    transaction_status="$(_jq_text '.status // empty' "$transaction_file" 2>/dev/null || true)"
+    if [[ "$transaction_status" == 'committed' ]]; then
+      rm -f "$transaction_file" || exit_status=1
+      _release_project_command_lock
+      exit "$exit_status"
+    fi
+    target_run_id="$(_jq_text '.target_run_id // empty' "$transaction_file" 2>/dev/null || true)"
+    if rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$transaction_file")" \
+      && [[ "$(printf '%s\n' "$rollback_json" | _jq_text '.status')" == 'rolled_back' ]]; then
+      rm -f "$transaction_file"
+      _clean_discard_unclaimed_retry_target "$target_run_id"
+      _run_log 'Retry stopped before the new run accepted its tickets; ticket state was restored.'
+    else
+      printf 'Error: Retry stopped before handoff and ticket state could not be restored exactly. Inspect %s.\n' "$transaction_file" >&2
+      exit_status=1
+    fi
+  fi
+  _release_project_command_lock
+  exit "$exit_status"
+}
+
+_clean_arm_retry_handoff_exit_guard() {
+  G8LDFISH_RETRY_HANDOFF_GUARD_ARMED='true'
+  export G8LDFISH_RETRY_HANDOFF_GUARD_ARMED
+  trap _clean_retry_handoff_exit_guard EXIT
+}
+
+_clean_disarm_retry_handoff_exit_guard() {
+  G8LDFISH_RETRY_HANDOFF_GUARD_ARMED='false'
+  export G8LDFISH_RETRY_HANDOFF_GUARD_ARMED
+  trap _release_project_command_lock EXIT
 }
 
 _clean_ticket_candidates_json() {
@@ -382,7 +491,9 @@ _clean_ticket_candidates_json() {
     --argjson in_progress "$in_progress_ids_json" \
     --argjson approval "$approval_ids_json" \
     --argjson cohort "$cohort_ids_json" \
-    '$summary + $state + $in_progress + $approval | unique | map(. as $id | select(($cohort | index($id)) != null))'
+    '($summary + $state + $in_progress + $approval)
+     | reduce .[] as $id ([]; if index($id) then . else . + [$id] end)
+     | map(. as $id | select(($cohort | index($id)) != null))'
 }
 
 _clean_all_backlog_ids_json() {
@@ -758,6 +869,7 @@ _clean_rollback_ticket_prep_transaction_json() {
 
 _clean_recover_incomplete_ticket_prep() {
   local protected_run_ids_arg="${1:-[]}" protected_ticket_ids_json="${2:-[]}" protected_run_ids_json transaction_file status rollback_json transaction_run_ids_json transaction_ticket_ids_json overlap_count quiesced_json stop_failures
+  local target_run_id target_run_dir
 
   if jq -e 'type == "array"' >/dev/null 2>&1 <<< "$protected_run_ids_arg"; then
     protected_run_ids_json="$protected_run_ids_arg"
@@ -775,9 +887,30 @@ _clean_recover_incomplete_ticket_prep() {
       rm -f "$transaction_file"
       return 0
       ;;
-    preparing|partial_failure)
+    preparing|prepared_pending_handoff|partial_failure)
       transaction_run_ids_json="$(jq -c '.run_ids // []' "$transaction_file" 2>/dev/null || printf '[]\n')"
       transaction_ticket_ids_json="$(jq -c '.ticket_ids // [] | map(tostring)' "$transaction_file" 2>/dev/null || printf '[]\n')"
+      target_run_id="$(_jq_text '.target_run_id // empty' "$transaction_file" 2>/dev/null || true)"
+      if [[ "$status" == 'prepared_pending_handoff' && "$target_run_id" =~ ^[0-9]{3}$ ]]; then
+        target_run_dir="$(_orchestrator_runs_root)/$target_run_id"
+        if [[ -f "$target_run_dir/run.json" && ! -L "$target_run_dir/run.json" ]] \
+          && ( _run_execution_contract_json "$target_run_id" >/dev/null 2>&1 ) \
+          && jq -e \
+            --arg target "$target_run_id" \
+            --argjson sources "$transaction_run_ids_json" \
+            --argjson tickets "$transaction_ticket_ids_json" '
+              .run_id == $target
+              and (.retry.source_run_id as $source | ($sources | index($source)) != null)
+              and .execution.ticket_ids == $tickets
+            ' "$target_run_dir/run.json" >/dev/null 2>&1; then
+          if _clean_retry_handoff_state_matches_transaction "$transaction_file"; then
+            rm -f "$transaction_file"
+            _run_logf 'Recovered completed retry handoff to run %s before continuing.' "$target_run_id"
+            return 0
+          fi
+          _error "Retry handoff to run $target_run_id disagrees with current ticket or ledger state. Goldfish preserved the transaction for diagnosis: $transaction_file"
+        fi
+      fi
       if [[ "$(printf '%s\n' "$protected_run_ids_json" | jq 'length')" -gt 0 ]]; then
         overlap_count="$(jq -nc --argjson protected_runs "$protected_run_ids_json" --argjson runs "$transaction_run_ids_json" --argjson protected "$protected_ticket_ids_json" --argjson tickets "$transaction_ticket_ids_json" \
           'if (([$runs[] | . as $run | select(($protected_runs | index($run)) != null)] | length) > 0) or (($protected - ($protected - $tickets)) | length > 0) then 1 else 0 end')"
@@ -799,6 +932,7 @@ _clean_recover_incomplete_ticket_prep() {
       rollback_json="$(_clean_rollback_ticket_prep_transaction_json "$transaction_file")" || _error "Could not recover interrupted ticket preparation. Inspect $transaction_file."
       if [[ "$(printf '%s\n' "$rollback_json" | _jq_text '.status')" == 'rolled_back' ]]; then
         rm -f "$transaction_file"
+        _clean_discard_unclaimed_retry_target "$target_run_id"
         _run_log 'Recovered an interrupted ticket-preparation transaction before continuing.'
         return 0
       fi
@@ -808,6 +942,27 @@ _clean_recover_incomplete_ticket_prep() {
       _error "Ticket-preparation transaction is invalid. Inspect $transaction_file."
       ;;
   esac
+}
+
+_clean_finalize_retry_handoff() {
+  local run_id="$1" cohort_ids_json="$2" transaction_file transaction_status target_run_id transaction_ids_json completed_at_json
+
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
+  [[ -f "$transaction_file" ]] || _error 'Retry handoff transaction is missing before target-run finalization.'
+  transaction_status="$(_jq_text '.status // empty' "$transaction_file")"
+  target_run_id="$(_jq_text '.target_run_id // empty' "$transaction_file")"
+  transaction_ids_json="$(jq -c '.ticket_ids // [] | map(tostring)' "$transaction_file")"
+  [[ "$transaction_status" == 'prepared_pending_handoff' && "$target_run_id" == "$run_id" ]] \
+    || _error 'Retry handoff transaction does not identify the active target run.'
+  jq -en --argjson transaction "$transaction_ids_json" --argjson cohort "$cohort_ids_json" \
+    '$transaction == $cohort' >/dev/null \
+    || _error 'Retry handoff transaction disagrees with the target ticket cohort.'
+  completed_at_json="$(jq -cn --arg timestamp "$(_timestamp)" '$timestamp')"
+  _clean_update_ticket_prep_transaction "$transaction_file" \
+    '.status="committed" | .handoff_completed_at=$value' '' "$completed_at_json" \
+    || _error 'Retry handoff could not be committed after target metadata was written.'
+  _clean_disarm_retry_handoff_exit_guard
+  rm -f "$transaction_file" || _error 'Retry handoff transaction could not be cleared after commit.'
 }
 
 _clean_abort_ticket_prep() {
@@ -1742,10 +1897,19 @@ _clean_apply_ticket_plan_json() {
     fi
   done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
   if [[ -f "$ticket_prep_transaction_file" ]]; then
-    if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.status="committed" | .in_flight_ticket_id=null'; then
+    if [[ "${G8LDFISH_RETRY_HANDOFF_PENDING:-false}" == 'true' ]]; then
+      [[ "${G8LDFISH_RETRY_TARGET_RUN_ID:-}" =~ ^[0-9]{3}$ ]] \
+        || _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Retry handoff is missing a valid target run id.'
+      if ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" \
+        '.status="prepared_pending_handoff" | .in_flight_ticket_id=null | .target_run_id=$id' \
+        "${G8LDFISH_RETRY_TARGET_RUN_ID:-}"; then
+        _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Could not record pending retry handoff.'
+      fi
+    elif ! _clean_update_ticket_prep_transaction "$ticket_prep_transaction_file" '.status="committed" | .in_flight_ticket_id=null'; then
       _clean_abort_ticket_prep "$ticket_prep_transaction_file" 'Could not commit ticket-preparation transaction.'
+    else
+      rm -f "$ticket_prep_transaction_file"
     fi
-    rm -f "$ticket_prep_transaction_file"
   fi
   while IFS= read -r ticket_id; do
     [[ -n "$ticket_id" ]] || continue

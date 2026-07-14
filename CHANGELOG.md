@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Removed public `scan`/`spec` commands and aliases, moved repeatable context inputs to fresh `run --scan`/`--spec`, added broad `run --backlog`, removed `retry --leave`, and limited `clean` to history/artifact management while retaining retry `--backlog`, `--scale`, and `--json|-j` behavior.
+- Removed public `scan`/`spec` commands and aliases, moved repeatable context inputs to fresh `run --scan`/`--spec`, added broad `run --backlog`, simplified retry to its source run plus authorization/output controls, and limited `clean` to history/artifact management.
 - Clarified development responsibilities across orchestration: the run-level brief now acts as Technical Product Owner and Chief Architect, workers receive discipline-specific Development Specialist guidance, quality review acts as a bounded QA Lead, and independent verification acts as an immutable-candidate Verification Engineer.
 - Bound medium-risk quality review and independent verification to one shared full-candidate-range decision, added exact candidate-SHA and bounded structured verdict validation, isolated shell-owned proof from verifier inspection state, rejected verifier mutations, and preserved actionable findings and closure conditions for retries.
 - Added bounded autonomous repair for diagnosed acceptance and product-behavior failures, carrying validated repair context into a preserved-candidate retry before a fresh-candidate retry.
 - Preserved verified integrated work when the ticket-manager completion mutation fails; `resume` now retries only adapter synchronization instead of rerunning the implementation worker.
 - Hardened capability recovery by rejecting unsupported request types, capping repeated grants, and allowing tickets unaffected by a missing preflight capability to continue.
-- Expanded normal failure output with plain-language statuses, automatic-attempt history, remaining obligations, reusable agent prompts, exact ticket-scoped retry commands, and collapsed dependency-only blockers while retaining technical artifacts in JSON and verbose output.
+- Expanded normal failure output with plain-language statuses, automatic-attempt history, remaining obligations, reusable agent prompts, exact source-run retry commands, and collapsed dependency-only blockers while retaining technical artifacts in JSON and verbose output.
 - Made `check` diagnosis and reporting fully deterministic, normalized complete issue guidance and non-circular executable commands, kept quiet mode silent, redacted raw adapter errors, and replaced the unconstrained `--fix` agent with narrowly locked final-review recovery, clean link-free Git-derived canonical worktree validation, reviewer-mutation rejection, canonical exact-commit artifact binding, fail-closed readiness persistence, bounded atomic report allocation, and structured before/after evidence.
 - Sealed final-review prompts and evidence inputs, required adapter-attested read-only containment, bound review to an exact detached standalone clone, verified every tracked path directly against the trusted commit, failed closed on incomplete inventories, linked sources, Git-topology changes, packet or authoritative-tree mutation, and deferred finalized worktree cleanup until ready summary and state are durable.
 - Isolated built-in Codex final review from ambient user and project config, MCP servers, hooks, rules, and plugins with an auth-only temporary home plus effective-command attestation of the documented read-only CLI flags.
@@ -21,11 +21,11 @@
 - Added exact worker-base, worktree, branch, and attempt-result provenance so retries and stale recovery fail closed instead of combining mismatched evidence.
 - Changed multi-commit integration to build the complete candidate in an isolated worktree before atomically advancing the integration branch.
 - Preserved exited-worker handoffs until recovery records a durable outcome, while retaining same-attempt quality, verification, and integration failures without reconstructing them.
-- Streamed restart queue snapshots through `jq` input instead of command arguments so large ticket descriptions cannot exceed Windows process argument limits during planning or verification.
+- Streamed rerun queue snapshots through `jq` input instead of command arguments so large ticket descriptions cannot exceed Windows process argument limits during planning or verification.
 - Removed `retry --reset`; retry now has one evidence-preserving recovery path, while destructive scratch and branch cleanup remains an explicit `clean --dangerous` operation.
 - Changed retry and clean preparation to validate ticket plans before process shutdown, bind registered workers and direct adapter runners to process identities, verify registered and unregistered process termination before queue mutation, and transactionally restore only safely compensable ticket and ledger state after failure or interruption.
-- Added `run --restart [RUN_ID|latest] --dangerous` to restore an authoritative source cohort and rerun it from its captured base, defaulting to the latest run, with independent `--tickets` execution scoping, dependency preflight, verified compensating rollback, and write-ahead recovery for interrupted restoration.
-- Expanded immutable run cohorts with exact base commits and initial Goldfish-owned ticket state so destructive restart fails closed instead of inferring queue history.
+- Added `run --rerun [RUN_ID|latest] --dangerous` to restore an authoritative source cohort and replay it from its captured base, defaulting to the latest run, with the original execution contract, verified compensating rollback, and write-ahead recovery for interrupted restoration.
+- Expanded immutable run cohorts with exact base commits and initial Goldfish-owned ticket state so destructive rerun fails closed instead of inferring queue history.
 - Added natural-language source hints for `scan --from` and `spec --from`; non-path hints are resolved by a coding-agent task into existing local files or folders before the normal validated aggregation step.
 - Changed `run` to block before ticket loading when project context or spec are missing, empty, or still the shipped example, with interactive setup prompts for current-state and future-state source material.
 - Added an orchestrator brief agent task before worker launches so run-level context can be compressed into a validated, advisory handoff for the selected worker.
@@ -46,7 +46,7 @@
 - Reduced interactive activity-indicator flicker by keeping wait messages stable and repainting only the fish animation frame.
 - Reduced non-verbose retry/run prep chatter while making retry's fresh-run launch explicit in normal output.
 - Fixed ticket-cache writes so adapter `get_ticket` failures cannot leave zero-byte run ticket files behind.
-- Documented the run/check/retry/restart/clean/cancel lifecycle and clarified command-specific `--dangerous` behavior for humans and agents.
+- Documented the run/check/retry/rerun/clean/cancel lifecycle and clarified command-specific `--dangerous` behavior for humans and agents.
 
 ## [0.9.0] - 2026-06-22
 
@@ -59,7 +59,7 @@
 - Added repeated `--from` support for `g8ldfish scan` and `g8ldfish spec`; both commands now accept files or folders and pass existing canonical output back into the aggregation task for rerunnable merges.
 - Added `project-context/references.json` and `spec/references.json` so scan/spec can preserve summarized paths, URLs, images, diagrams, schemas, and other non-mergeable source material without inlining binary content into worker prompts.
 - Added `WORKER_TIMEOUT_FAIL_BUFFER` so in-run retries after `agent_timed_out` increase the worker soft timeout without changing ticket size.
-- Added `VERIFICATION_LEVEL=medium` plus `run/retry --verify low|medium|heavy` so post-worker review and independent verification can be skipped, risk-triggered, or required for every non-Research success before integration.
+- Added `VERIFICATION_LEVEL=medium` plus `run --verify low|medium|heavy` so post-worker review and independent verification can be skipped, risk-triggered, or required for every non-Research success before integration.
 - Documented the operator happy path around `g8ldfish run`, with setup/context commands separated from recovery and maintenance commands.
 - Changed the generated `BASE_BRANCH` default to `dev`.
 - Changed `.g8ldfish/config.env` and adapter override loading to parse inert key/value assignments instead of executing config files as shell scripts.
@@ -100,7 +100,7 @@ These notes describe the original standalone execution orchestrator baseline. g8
 - `.g8ldfish/internal/orchestrator/runs/<id>/state.json` is the per-run coordinator ledger.
 - `.g8ldfish/internal/orchestrator/runs/<id>/scratchpad/` is durable cross-worker memory.
 - `.g8ldfish/internal/worker/temp/` stores worker changelog, lessons, event streams, and timeout metadata before g8ldfish merges or archives them; run-scoped disposable proof caches live under `.g8ldfish/internal/orchestrator/runs/<id>/tmp/`.
-- Registered process state lets retry, restart, clean, cancel, and check reason about live or stale work.
+- Registered process state lets retry, rerun, clean, cancel, and check reason about live or stale work.
 
 ### Adapter Model
 

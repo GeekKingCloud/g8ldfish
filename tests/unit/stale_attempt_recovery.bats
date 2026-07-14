@@ -139,13 +139,13 @@ write_already_integrated_success_result() {
     }' > "$result_file"
 }
 
-@test "invalid restart source fails before stale-attempt recovery mutates tickets" {
+@test "invalid rerun source fails before stale-attempt recovery mutates tickets" {
   write_recovery_ticket "In Progress"
   write_recovery_state
   write_stale_process_record
   write_already_integrated_success_result
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" --restart 001 --dangerous --quiet --json
+  run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"no authoritative ticket cohort snapshot"* ]]

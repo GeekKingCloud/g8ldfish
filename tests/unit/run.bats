@@ -272,7 +272,7 @@ JSON
 
 @test "run context and backlog flags are fresh-run only" {
   for flag in --scan --spec; do
-    run bash "$ORCHESTRATOR_REPO/run.sh" --restart latest "$flag" source --dangerous --quiet --json
+    run bash "$ORCHESTRATOR_REPO/run.sh" --rerun latest "$flag" source --dangerous --quiet --json
     [ "$status" -eq 1 ]
     [[ "$output" == *"$flag is only valid for fresh runs."* ]]
   done
@@ -475,6 +475,11 @@ SCRIPT
   [ ! -f "$PROJECT_ROOT/worker-started" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001" ]
   [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "runtime_capability_preflight_blocked" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/run.json" ]
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  run _run_execution_contract_json 001
+  [ "$status" -eq 0 ]
 }
 
 @test "run blocks only tickets that own a missing preflight capability" {
@@ -780,7 +785,7 @@ SCRIPT
   [[ "$output" == *"Quality review did not produce structured runtime reset findings."* ]]
   [[ "$output" == *"Recommended fix: Resolve the quality-review findings and provide the missing verification evidence before retrying."* ]]
   [[ "$output" == *"Reusable agent prompt:"* ]]
-  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 1"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001"* ]]
 }
 
 @test "quality review runner failure cannot pass integration with a passing payload" {
@@ -953,7 +958,7 @@ SCRIPT
   [[ "$output" == *"What remains:"* ]]
   [[ "$output" == *"Recommended fix:"* ]]
   [[ "$output" == *"Reusable agent prompt:"* ]]
-  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 1"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001"* ]]
   [[ "$output" == *"Agent execution failed with exit code 42 before verification. Last log line: fatal worker setup missing token"* ]]
   [[ "$output" != *"Log: "*"/logs/1.attempt-1.log"* ]]
   [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
@@ -3524,7 +3529,7 @@ JSON
   [[ "$output" == *"Invalid parallel value: 6. Use a number from 1 to 5."* ]]
 }
 
-@test "invalid parallel input does not revoke existing run readiness" {
+@test "resume rejects parallel overrides without revoking existing run readiness" {
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
   cat > "$ORCHESTRATOR_ROOT/runs/001/state.json" <<'JSON'
 {"run_id":"001","ready_for_pr":true,"run_verification":{"spec_reevaluation":{"status":"accomplished"}}}
@@ -3534,7 +3539,7 @@ JSON
   run bash "$ORCHESTRATOR_REPO/resume.sh" 1 --quiet --parallel 0 --json
 
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Invalid parallel value: 0. Use a number from 1 to 5."* ]]
+  [[ "$output" == *"Unknown option for resume: --parallel"* ]]
   cmp "$TEST_ROOT/state-before.json" "$ORCHESTRATOR_ROOT/runs/001/state.json"
 }
 

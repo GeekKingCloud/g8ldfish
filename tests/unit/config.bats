@@ -508,6 +508,19 @@ EOF
   [[ "$output" == *"verbose=true"* ]]
 }
 
+@test "_load_config rejects an integration branch prefix that lifecycle recovery cannot resume" {
+  cat > "$CONFIG_FILE" <<'EOF'
+ADAPTER=stub
+BASE_BRANCH=main
+G8LDFISH_BRANCH=team/g8ldfish
+CODING_AGENT_DEFAULT=stub
+EOF
+
+  run_config_helper '_load_config'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Invalid G8LDFISH_BRANCH: team/g8ldfish. Use a slash-free branch prefix"* ]]
+}
+
 @test "_load_config rejects unsafe shell syntax in known config keys without executing it" {
   cat > "$CONFIG_FILE" <<'EOF'
 ADAPTER=stub

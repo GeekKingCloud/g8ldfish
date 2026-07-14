@@ -90,8 +90,8 @@ source "$ORCHESTRATOR_DIR/funcs/check_reports.sh"
 source "$ORCHESTRATOR_DIR/funcs/run_cleanup.sh"
 # shellcheck source=funcs/retry_prep.sh
 source "$ORCHESTRATOR_DIR/funcs/retry_prep.sh"
-# shellcheck source=funcs/restart_prep.sh
-source "$ORCHESTRATOR_DIR/funcs/restart_prep.sh"
+# shellcheck source=funcs/rerun_prep.sh
+source "$ORCHESTRATOR_DIR/funcs/rerun_prep.sh"
 # ── Interactive helpers ───────────────────────────────────────────────────────
 _stdin_is_tty() {
   [[ -t 0 ]]

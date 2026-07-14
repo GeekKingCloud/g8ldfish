@@ -696,6 +696,6 @@ else
   fi
   if [[ -z "$project_context_source" && -z "$scan_report_dir" ]]; then
     printf '\n'
-    _out '  No project context was updated. Supply current-state input through g8ldfish run --scan PATH_OR_HINT.'
+    _out '  No project context was updated. Supply current-state input through g8ldfish run --scan SOURCE.'
   fi
 fi

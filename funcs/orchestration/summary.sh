@@ -760,10 +760,10 @@ _summary_issue_details_json() {
 # ── Run Summary Writer ────────────────────────────────────────────────────────
 _write_run_summary() {
   local summary_status="$1" backlog_complete="$2" rolled_up_branch="$3" processed_json="$4" failed_json="$5" blocked_json="$6"
-  local approval_needed_json issues_json pending_proof_json reviewed_commit_sha restart_json='null'
+  local approval_needed_json issues_json pending_proof_json reviewed_commit_sha rerun_json='null'
 
   if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
-    restart_json="$(jq -c '.restart // null' "$RUN_DIR/run.json")"
+    rerun_json="$(jq -c '.rerun // null' "$RUN_DIR/run.json")"
   fi
 
   pending_proof_json="$(_summary_pending_proof_ids)"
@@ -807,7 +807,7 @@ _write_run_summary() {
     --argjson backlog_complete "$(if [[ "$backlog_complete" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
     --argjson spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON" \
     --argjson recovery "$RUN_RECOVERY_JSON" \
-    --argjson restart "$restart_json" \
+    --argjson rerun "$rerun_json" \
     '{
       status:$status,
       run_id:$run_id,
@@ -830,7 +830,7 @@ _write_run_summary() {
       pr_message_file:(if $pr_message_file == "" then null else $pr_message_file end),
       spec_reevaluation:$spec_reevaluation,
       recovery:$recovery,
-      restart:$restart
+      rerun:$rerun
     }')
   if [[ "${RUN_READY_FOR_PR:-false}" == 'true' ]]; then
     _assert_canonical_final_review_commit "$reviewed_commit_sha"
@@ -884,13 +884,91 @@ _validate_selected_ticket_dependencies() {
   _error "Selected tickets have unmet dependencies. ${issues//$'\n'/; }"
 }
 
+_run_execution_metadata_is_valid() {
+  local run_id="$1" run_file cohort_file recorded_branch recorded_prefix recorded_dir normalized_recorded_dir expected_dir
+  local branch_established base_commit
+  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
+  [[ -f "$run_file" && ! -L "$run_file" ]] || return 1
+  cohort_file="$(_run_ticket_cohort_file_for_id "$run_id")"
+  _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" || return 1
+  recorded_branch="$(_jq_text '.integration_branch // empty' "$run_file" 2>/dev/null || true)"
+  recorded_dir="$(_jq_text '.integration_dir // empty' "$run_file" 2>/dev/null || true)"
+  normalized_recorded_dir="$(_path_normalize_abs "$recorded_dir")" || return 1
+  expected_dir="$(_canonical_run_integration_worktree_path "$run_id")" || return 1
+  [[ -n "$recorded_branch" ]] || return 1
+  git check-ref-format --branch "$recorded_branch" >/dev/null 2>&1 || return 1
+  [[ "$recorded_branch" == *"_$run_id" ]] || return 1
+  recorded_prefix="${recorded_branch%"_$run_id"}"
+  [[ "$recorded_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  [[ "$recorded_branch" == "${recorded_prefix}_${run_id}" ]] || return 1
+  [[ "$normalized_recorded_dir" == "$expected_dir" ]] || return 1
+  branch_established="$(_jq_text 'if has("integration_branch_established") then .integration_branch_established else false end' "$run_file")"
+  if [[ "$branch_established" == 'true' ]]; then
+    _branch_exists "$recorded_branch" || return 1
+    base_commit="$(_jq_text '.base.commit // empty' "$run_file")"
+    git -C "$PROJECT_ROOT" merge-base --is-ancestor "$base_commit" "refs/heads/$recorded_branch" >/dev/null 2>&1 || return 1
+  fi
+  jq -e --arg run_id "$run_id" --slurpfile cohort "$cohort_file" '
+    . as $run
+    | $cohort[0] as $cohort
+    | .execution as $execution
+    | ($cohort.ticket_ids | map(tostring)) as $cohort_ids
+    | ($run.run_id == $run_id)
+      and ($run.integration_branch | type == "string" and length > 0)
+      and ($run.base == $cohort.base)
+      and ($execution | type == "object")
+      and ($execution.schema_version == "1")
+      and ($execution.ticket_ids | type == "array" and all(.[]; type == "string" and length > 0))
+      and (($execution.ticket_ids | length) == ($execution.ticket_ids | unique | length))
+      and ($execution.ticket_ids == $cohort_ids)
+      and ($execution.max_parallel | type == "number" and . >= 1 and . <= 5 and floor == .)
+      and ($execution.verification_level == "low" or $execution.verification_level == "medium" or $execution.verification_level == "heavy")
+      and ($execution.policy_mode == "approval-aware" or $execution.policy_mode == "dangerous")
+      and ($execution.backlog | type == "boolean")
+      and (($run.retry == null) or ($run.retry.source_commit == $run.base.commit))
+      and (($run.rerun == null) or ($run.rerun.source_base == $run.base and $run.rerun.selected_ticket_ids == $cohort_ids))
+  ' "$run_file" >/dev/null 2>&1
+}
+
+_run_apply_recorded_identity() {
+  local run_id="$1" run_file
+
+  _run_execution_metadata_is_valid "$run_id" || return 1
+  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
+  INTEGRATION_BRANCH="$(_jq_text '.integration_branch' "$run_file")"
+  INTEGRATION_DIR="$(_canonical_run_integration_worktree_path "$run_id")" || return 1
+  export INTEGRATION_BRANCH INTEGRATION_DIR
+}
+
+_run_execution_contract_json() {
+  local run_id="$1" run_file execution_json rerun_plan_file rerun_source_run_id
+  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
+  [[ -f "$run_file" ]] || _error "Run $run_id is missing run metadata and cannot be resumed, retried, or rerun safely."
+  _run_execution_metadata_is_valid "$run_id" \
+    || _error "Run $run_id has invalid execution metadata and cannot be resumed, retried, or rerun safely."
+  execution_json="$(jq -c '.execution' "$run_file")"
+  if [[ "$(jq -r '.rerun != null' "$run_file")" == 'true' ]]; then
+    rerun_plan_file="$(jq -r '.rerun.plan_file // empty' "$run_file")"
+    rerun_source_run_id="$(jq -r '.rerun.source_run_id // empty' "$run_file")"
+    [[ "$rerun_plan_file" == "$(_orchestrator_runs_root)/$run_id/rerun.json" && -f "$rerun_plan_file" && ! -L "$rerun_plan_file" ]] \
+      || _error "Run $run_id has invalid rerun handoff metadata and cannot be resumed, retried, or rerun safely."
+    jq -e --arg source "$rerun_source_run_id" --arg target "$run_id" '
+      type == "object" and .status == "restored" and .source_run_id == $source and .target_run_id == $target
+    ' "$rerun_plan_file" >/dev/null 2>&1 \
+      || _error "Run $run_id does not have a completed rerun handoff and cannot be resumed, retried, or rerun safely."
+  fi
+  printf '%s\n' "$execution_json"
+}
+
 _write_run_metadata() {
-  local existing_retry_json='null' existing_restart_json='null'
-  local existing_branch_established='false' integration_branch_established='false' retry_json restart_json
+  local existing_retry_json='null' existing_rerun_json='null' existing_execution_json='null'
+  local existing_branch_established='false' integration_branch_established='false' retry_json rerun_json execution_json
+  local cohort_file cohort_ticket_ids_json policy_mode
 
   if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
     existing_retry_json="$(jq -c '.retry // null' "$RUN_DIR/run.json")"
-    existing_restart_json="$(jq -c '.restart // null' "$RUN_DIR/run.json")"
+    existing_rerun_json="$(jq -c '.rerun // null' "$RUN_DIR/run.json")"
+    existing_execution_json="$(jq -c '.execution // null' "$RUN_DIR/run.json")"
     existing_branch_established="$(_jq_text '
       if has("integration_branch_established") then .integration_branch_established
       else ((.integration_branch // "") != "")
@@ -912,14 +990,14 @@ _write_run_metadata() {
   else
     retry_json="$existing_retry_json"
   fi
-  if [[ -n "${G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID:-}" ]]; then
-    restart_json="$(jq -nc \
-      --arg source_run_id "$G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID" \
-      --arg source_base_ref "${G8LDFISH_INTERNAL_RESTART_BASE_REF:-}" \
-      --arg source_base_commit "${G8LDFISH_INTERNAL_RESTART_BASE_COMMIT:-}" \
-      --arg plan_file "${G8LDFISH_INTERNAL_RESTART_PLAN_FILE:-}" \
-      --argjson restored_ticket_ids "${G8LDFISH_INTERNAL_RESTART_RESTORED_IDS_JSON:-[]}" \
-      --argjson selected_ticket_ids "${G8LDFISH_INTERNAL_RESTART_SELECTED_IDS_JSON:-[]}" \
+  if [[ -n "${G8LDFISH_INTERNAL_RERUN_SOURCE_RUN_ID:-}" ]]; then
+    rerun_json="$(jq -nc \
+      --arg source_run_id "$G8LDFISH_INTERNAL_RERUN_SOURCE_RUN_ID" \
+      --arg source_base_ref "${G8LDFISH_INTERNAL_RERUN_BASE_REF:-}" \
+      --arg source_base_commit "${G8LDFISH_INTERNAL_RERUN_BASE_COMMIT:-}" \
+      --arg plan_file "${G8LDFISH_INTERNAL_RERUN_PLAN_FILE:-}" \
+      --argjson restored_ticket_ids "${G8LDFISH_INTERNAL_RERUN_RESTORED_IDS_JSON:-[]}" \
+      --argjson selected_ticket_ids "${G8LDFISH_INTERNAL_RERUN_SELECTED_IDS_JSON:-[]}" \
       '{
         source_run_id:$source_run_id,
         source_base:{ref:$source_base_ref,commit:$source_base_commit},
@@ -928,8 +1006,36 @@ _write_run_metadata() {
         plan_file:$plan_file
       }')"
   else
-    restart_json="$existing_restart_json"
+    rerun_json="$existing_rerun_json"
   fi
+  cohort_file="$(_run_ticket_cohort_file_for_id "$RUN_ID")"
+  _run_ticket_cohort_file_is_valid "$cohort_file" "$RUN_ID" \
+    || _error "Run $RUN_ID cannot record execution settings without a valid ticket cohort."
+  cohort_ticket_ids_json="$(jq -c '.ticket_ids | map(tostring)' "$cohort_file")"
+  if [[ "$existing_execution_json" != 'null' ]]; then
+    execution_json="$existing_execution_json"
+  else
+    policy_mode="$(_orchestrator_active_policy_mode)"
+    execution_json="$(jq -nc \
+      --argjson ticket_ids "$cohort_ticket_ids_json" \
+      --argjson max_parallel "${max_parallel:-${MAX_PARALLEL:-1}}" \
+      --arg verification_level "${VERIFICATION_LEVEL:-medium}" \
+      --arg policy_mode "$policy_mode" \
+      --argjson backlog "$(if [[ "${run_backlog:-false}" == 'true' ]]; then printf true; else printf false; fi)" \
+      '{schema_version:"1",ticket_ids:$ticket_ids,max_parallel:$max_parallel,verification_level:$verification_level,policy_mode:$policy_mode,backlog:$backlog}')"
+  fi
+  printf '%s\n%s\n' "$execution_json" "$cohort_ticket_ids_json" | jq -se '
+    .[0] as $execution
+    | .[1] as $cohort_ids
+    | ($execution | type == "object")
+      and ($execution.schema_version == "1")
+      and ($execution.ticket_ids == $cohort_ids)
+      and ($execution.max_parallel | type == "number" and . >= 1 and . <= 5 and floor == .)
+      and ($execution.verification_level == "low" or $execution.verification_level == "medium" or $execution.verification_level == "heavy")
+      and ($execution.policy_mode == "approval-aware" or $execution.policy_mode == "dangerous")
+      and ($execution.backlog | type == "boolean")
+  ' >/dev/null 2>&1 \
+    || _error "Run $RUN_ID cannot record execution settings that disagree with its ticket cohort."
   if [[ "$existing_branch_established" == 'true' ]] || { [[ -n "${INTEGRATION_BRANCH:-}" ]] && _branch_exists "$INTEGRATION_BRANCH"; }; then
     integration_branch_established='true'
   fi
@@ -944,7 +1050,8 @@ _write_run_metadata() {
     --arg base_ref "${RUN_BASE_REF:-}" \
     --arg base_commit "${RUN_BASE_COMMIT:-}" \
     --argjson retry "$retry_json" \
-    --argjson restart "$restart_json" \
+    --argjson rerun "$rerun_json" \
+    --argjson execution "$execution_json" \
     --arg recovery_parent_run_id "${ORCHESTRATOR_RECOVERY_PARENT_RUN_ID:-}" \
     --argjson recovery_round "$(if [[ -n "${ORCHESTRATOR_RECOVERY_ROUND:-}" ]]; then printf '%s' "${ORCHESTRATOR_RECOVERY_ROUND}"; else printf '0'; fi)" \
     '{
@@ -956,13 +1063,13 @@ _write_run_metadata() {
       integration_branch_established:$integration_branch_established,
       base:{ref:$base_ref,commit:$base_commit},
       retry:$retry,
-      restart:$restart,
+      rerun:$rerun,
+      execution:$execution,
       recovery:{
         round:$recovery_round,
         parent_run_id:(if $recovery_parent_run_id == "" then null else $recovery_parent_run_id end)
       }
-    }' \
-    > "$RUN_DIR/run.json"
+    }' | _atomic_replace_canonical_file "$RUN_DIR/run.json" 'run metadata'
   _state_with_run_metadata
 }
 
@@ -979,13 +1086,17 @@ _ready_ticket_ids() {
       if $selected_tickets == "" then null
       else ($selected_tickets | split(",") | map(gsub("^ +| +$"; "")) | map(select(length > 0)))
       end;
-    [ .[]
-      | (.id | tostring) as $id
+    def eligible:
+      (.id | tostring) as $id
       | select(.status == "Ready")
-      | select((wanted == null) or (wanted | index($id)))
       | select($approval_bypass or (($approval_pending | index($id)) == null))
-      | $id
-    ]
+      | $id;
+    . as $tickets
+    | if wanted == null then
+        [$tickets[] | eligible]
+      else
+        [wanted[] as $wanted_id | $tickets[] | select((.id | tostring) == $wanted_id) | eligible]
+      end
   '
 }
 

@@ -7,10 +7,7 @@
 # Aliases: awaken, unpause
 #
 # Options:
-#   --parallel <n>      Maximum concurrent workers (1-5)
-#   --tickets <ids>     Comma-separated ticket ids to run
-#   --verify <level>   Verification level: low, medium, or heavy
-#   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
+#   --dangerous         Renew dangerous worker-policy authorization when the source run requires it
 # Options (Output):
 #   --json|-j           Emit machine-readable output
 #   --quiet|-q          Suppress human-readable output
@@ -30,10 +27,6 @@ run_args=(--g8ldfish-internal-resume)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --parallel|--tickets|--verify)
-      [[ $# -lt 2 ]] && _error "$1 requires a value."
-      run_args+=("$1" "$2")
-      shift 2 ;;
     --dangerous|--json|-j|--quiet|-q)
       run_args+=("$1")
       shift ;;

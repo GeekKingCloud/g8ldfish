@@ -42,5 +42,5 @@
     "recommended_fix": null,
     "agent_fix_prompt": null
   },
-  "restart": null
+  "rerun": null
 }

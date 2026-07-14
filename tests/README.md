@@ -35,7 +35,7 @@ The test suite uses temporary git repos, canonical ticket-schema fixtures, and s
 - **`unit/recovery.bats`** — recovery analysis, repair prompts, and broken run-state handling.
 - **`unit/retry.bats`** — retry cohort isolation, source integration lineage, selected-run scratch preservation, queue preparation, and fresh-run relaunch behavior.
 - **`unit/run.bats`** — main orchestration loop, scheduling, worker results, verification, integration, scratch lifecycle, and summaries.
-- **`unit/run_restart.bats`** — full-cohort restart restoration, selected and resumed execution scope, original-base lineage, destructive guards, meaningful local-state restoration, verified rollback, live signal handling, and interrupted-transaction recovery.
+- **`unit/run_rerun.bats`** — full-cohort rerun restoration and resume, original-base lineage, semantic-override rejection, destructive guards, meaningful local-state restoration, verified rollback, live signal handling, and interrupted-transaction recovery.
 - **`unit/runtime_cleanup.bats`** — runtime temp/process residue cleanup.
 - **`unit/scan.bats`** — project-context scan command behavior and source reference preservation.
 - **`unit/spec.bats`** — future-state spec aggregation and preserved spec references.

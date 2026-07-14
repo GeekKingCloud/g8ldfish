@@ -48,21 +48,21 @@ _check_issue_next_step() {
       ;;
     *timeout*:*:*|*:agent_timed_out:*|*:worker_verify_timed_out:*|*:independent_verify_timed_out:*|*:integration_verify_timed_out:*)
       if [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s --scale' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi
       ;;
     retry_continue:*:*|retry_fresh:*:*)
       if [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi
       ;;
     fix_coding_agent_access:*:*|*:coding_agent_unavailable:*)
       if [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi
@@ -81,14 +81,14 @@ _check_issue_next_step() {
       ;;
     manual_review:*:*|*:manual_review:*)
       if [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi
       ;;
     repair_then_retry:*:*)
       if [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi
@@ -100,7 +100,7 @@ _check_issue_next_step() {
       if [[ "$category" == 'blocked' ]]; then
         printf 'g8ldfish resume %s' "$run_id"
       elif [[ -n "$id" ]]; then
-        printf 'g8ldfish retry %s --tickets %s' "$run_id" "$id"
+        printf 'g8ldfish retry %s' "$run_id"
       else
         printf 'g8ldfish resume %s' "$run_id"
       fi

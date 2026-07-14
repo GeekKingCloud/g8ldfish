@@ -7,13 +7,13 @@
 # Aliases: swim, execute
 #
 # Options:
-#   --restart [run]    Restore the complete source cohort (default: latest)
+#   --rerun [RUN_ID|latest]  Restore the complete source cohort (default: latest)
 #   --scan <source>     Refresh current-state context; repeat for multiple sources
 #   --spec <source>     Refresh future-state context; repeat for multiple sources
 #   --backlog           Promote every current Backlog ticket to Ready before cohort selection
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
-#   --verify <level>   Verification level: low, medium, or heavy
+#   --verify <level>    Verification level: low, medium, or heavy
 #   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
 # Options (Output):
 #   --json|-j           Emit machine-readable output
@@ -33,10 +33,13 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested=''
-restart_requested=''
+rerun_requested=''
 tickets_csv=''
 max_parallel=''
 verification_level_override=''
+tickets_override_provided='false'
+parallel_override_provided='false'
+verification_override_provided='false'
 dangerous_mode='false'
 run_backlog='false'
 run_scan_inputs=()
@@ -97,12 +100,12 @@ _print_run_final_review_recovery() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --restart)
+    --rerun)
       if [[ $# -ge 2 && "$2" != --* ]]; then
-        restart_requested="$2"
+        rerun_requested="$2"
         shift 2
       else
-        restart_requested='latest'
+        rerun_requested='latest'
         shift
       fi ;;
     --scan)
@@ -119,18 +122,21 @@ while [[ $# -gt 0 ]]; do
     --parallel)
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"
+      parallel_override_provided='true'
       shift 2 ;;
     --maxparallel|--project)
       _error "Unknown option for run: $1" ;;
     --tickets)
       [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
+      tickets_override_provided='true'
       shift 2 ;;
     --only)
       _error 'Unknown option for run: --only. Use --tickets instead.' ;;
     --verify)
       [[ $# -lt 2 ]] && _error '--verify requires a level: low, medium, or heavy.'
       verification_level_override="$2"
+      verification_override_provided='true'
       shift 2 ;;
     --dangerous)
       dangerous_mode='true'
@@ -168,27 +174,30 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$restart_requested" || "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ]]; then
+if [[ -n "$rerun_requested" || "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ]]; then
   [[ "${#run_scan_inputs[@]}" -eq 0 ]] || _error '--scan is only valid for fresh runs.'
   [[ "${#run_spec_inputs[@]}" -eq 0 ]] || _error '--spec is only valid for fresh runs.'
   [[ "$run_backlog" != 'true' ]] || _error '--backlog is only valid for fresh runs.'
+fi
+if [[ -n "$rerun_requested" && ( "$tickets_override_provided" == 'true' || "$parallel_override_provided" == 'true' || "$verification_override_provided" == 'true' ) ]]; then
+  _error 'run --rerun replays the selected run exactly and cannot be combined with --tickets, --parallel, or --verify.'
 fi
 
 G8LDFISH_INTERNAL_RETRY_LAUNCH="$internal_retry_launch"
 export G8LDFISH_INTERNAL_RETRY_LAUNCH
 unset INTEGRATION_BRANCH_OVERRIDE INTEGRATION_BASE_COMMIT
-unset G8LDFISH_INTERNAL_RESTART_SOURCE_RUN_ID G8LDFISH_INTERNAL_RESTART_BASE_REF
-unset G8LDFISH_INTERNAL_RESTART_BASE_COMMIT G8LDFISH_INTERNAL_RESTART_RESTORED_IDS_JSON
-unset G8LDFISH_INTERNAL_RESTART_SELECTED_IDS_JSON G8LDFISH_INTERNAL_RESTART_PLAN_FILE
+unset G8LDFISH_INTERNAL_RERUN_SOURCE_RUN_ID G8LDFISH_INTERNAL_RERUN_BASE_REF
+unset G8LDFISH_INTERNAL_RERUN_BASE_COMMIT G8LDFISH_INTERNAL_RERUN_RESTORED_IDS_JSON
+unset G8LDFISH_INTERNAL_RERUN_SELECTED_IDS_JSON G8LDFISH_INTERNAL_RERUN_PLAN_FILE
 
-if [[ -n "$restart_requested" && ( "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ) ]]; then
-  _error '--restart cannot be combined with internal retry or resume execution.'
+if [[ -n "$rerun_requested" && ( "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ) ]]; then
+  _error '--rerun cannot be combined with internal retry or resume execution.'
 fi
 
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
-if [[ -n "$restart_requested" ]]; then
+if [[ -n "$rerun_requested" ]]; then
   stale_process_records_json='[]'
 else
   stale_process_records_json="$(_cleanup_stale_registered_project_processes_json)"
@@ -197,7 +206,66 @@ stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 
 stale_command_locks_json="$(_cleanup_stale_project_command_lock_json)"
 stale_command_locks_count="$(printf '%s\n' "$stale_command_locks_json" | jq 'length')"
 _load_config
-if [[ -n "$verification_level_override" ]]; then
+execution_contract_json=''
+execution_source_run_id=''
+_require_git_repo
+if [[ -n "$rerun_requested" ]]; then
+  G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS='true'
+  export G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS
+fi
+allow_registered_process_recovery='false'
+if [[ -f "$(_clean_ticket_prep_transaction_file)" ]] || _rerun_has_nonterminal_transaction; then
+  allow_registered_process_recovery='true'
+fi
+_acquire_project_command_lock run "$allow_registered_process_recovery"
+_command_lock_enable_context_handoff
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  _clean_arm_retry_handoff_exit_guard
+fi
+_rerun_recover_incomplete_transactions
+if [[ "$internal_retry_launch" != 'true' ]]; then
+  _clean_recover_incomplete_ticket_prep
+fi
+_assert_no_live_registered_project_processes
+
+# Recover interrupted ownership transfers before validating an existing run.
+# A rerun may have written immutable target metadata immediately before losing
+# power; recovery finalizes that handoff rather than rejecting its pending plan.
+if [[ "$internal_resume" == 'true' ]]; then
+  execution_source_run_id="$run_requested"
+  [[ "$execution_source_run_id" == 'latest' ]] && execution_source_run_id="$(_latest_run_id)"
+  execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"
+  _run_apply_recorded_identity "$execution_source_run_id" \
+    || _error "Run $execution_source_run_id has invalid recorded integration identity and cannot be resumed safely."
+elif [[ -n "$rerun_requested" ]]; then
+  execution_source_run_id="$(_rerun_run_selector "$rerun_requested")"
+  execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"
+elif [[ "$internal_retry_launch" == 'true' ]]; then
+  execution_source_run_id="${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}"
+  execution_contract_json="${G8LDFISH_INTERNAL_EXECUTION_JSON:-}"
+  printf '%s\n' "$execution_contract_json" | jq -e '
+    type == "object"
+    and .schema_version == "1"
+    and (.ticket_ids | type == "array" and all(.[]; type == "string" and length > 0))
+    and (.max_parallel | type == "number" and . >= 1 and . <= 5 and floor == .)
+    and (.verification_level == "low" or .verification_level == "medium" or .verification_level == "heavy")
+    and (.policy_mode == "approval-aware" or .policy_mode == "dangerous")
+    and (.backlog | type == "boolean")
+  ' >/dev/null 2>&1 || _error 'Retry launch is missing valid recorded execution settings.'
+fi
+if [[ -n "$execution_contract_json" ]]; then
+  tickets_csv="$(printf '%s\n' "$execution_contract_json" | jq -r '.ticket_ids | join(",")')"
+  max_parallel="$(printf '%s\n' "$execution_contract_json" | jq -r '.max_parallel')"
+  VERIFICATION_LEVEL="$(printf '%s\n' "$execution_contract_json" | jq -r '.verification_level')"
+  recorded_policy_mode="$(printf '%s\n' "$execution_contract_json" | jq -r '.policy_mode')"
+  if [[ "$recorded_policy_mode" == 'dangerous' && "$dangerous_mode" != 'true' ]]; then
+    _error "Run ${execution_source_run_id:-unknown} used dangerous worker policy. Pass --dangerous again to authorize this lifecycle command."
+  elif [[ -z "$rerun_requested" && "$recorded_policy_mode" == 'approval-aware' && "$dangerous_mode" == 'true' ]]; then
+    _error 'This lifecycle command cannot change an approval-aware run to dangerous policy. Start a fresh run with --dangerous instead.'
+  fi
+  ORCHESTRATOR_ACTIVE_POLICY_MODE="$recorded_policy_mode"
+  export VERIFICATION_LEVEL ORCHESTRATOR_ACTIVE_POLICY_MODE
+elif [[ -n "$verification_level_override" ]]; then
   VERIFICATION_LEVEL="$(_validate_verification_level "$verification_level_override" '--verify')"
   export VERIFICATION_LEVEL
 fi
@@ -205,22 +273,15 @@ max_parallel="${max_parallel:-${MAX_PARALLEL:-1}}"
 if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
   _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
-_require_git_repo
-if [[ -n "$restart_requested" ]]; then
-  G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS='true'
-  export G8LDFISH_PRESERVE_STALE_PROCESS_RECORDS
-fi
-allow_registered_process_recovery='false'
-if [[ -f "$(_clean_ticket_prep_transaction_file)" ]] || _restart_has_nonterminal_transaction; then
-  allow_registered_process_recovery='true'
-fi
-_acquire_project_command_lock run "$allow_registered_process_recovery"
-_command_lock_enable_context_handoff
-_restart_recover_incomplete_transactions
-_clean_recover_incomplete_ticket_prep
-_assert_no_live_registered_project_processes
 
-if [[ -z "$restart_requested" ]]; then
+if [[ "$internal_resume" == 'true' ]]; then
+  resume_run_file="$(_orchestrator_runs_root)/$execution_source_run_id/run.json"
+  RUN_BASE_REF="$(_jq_text '.base.ref' "$resume_run_file")"
+  RUN_BASE_COMMIT="$(_jq_text '.base.commit' "$resume_run_file")"
+  INTEGRATION_BASE_COMMIT="$RUN_BASE_COMMIT"
+  git -C "$PROJECT_ROOT" cat-file -e "$RUN_BASE_COMMIT^{commit}" 2>/dev/null \
+    || _error "Run $execution_source_run_id recorded base commit '$RUN_BASE_COMMIT', but that commit is unavailable."
+elif [[ -z "$rerun_requested" ]]; then
   RUN_BASE_REF="$(_base_ref)"
   RUN_BASE_COMMIT="$(git -C "$PROJECT_ROOT" rev-parse --verify "$RUN_BASE_REF^{commit}")" \
     || _error "Could not resolve run base commit '$RUN_BASE_REF'."
@@ -249,17 +310,17 @@ elif [[ -n "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}${G8LDFISH_INTERNAL_RETRY_
   _error "Retry lineage was provided without an internal retry launch. Start retries with 'g8ldfish retry'."
 fi
 
-if [[ -n "$restart_requested" && "$dangerous_mode" != 'true' ]]; then
+if [[ -n "$rerun_requested" && "$dangerous_mode" != 'true' ]]; then
   if _clean_prompt_allowed; then
-    _clean_prompt_yes_no "Restore the complete ticket cohort from run $restart_requested and discard that run's implementation?" 'n' \
-      || _error 'Restart cancelled.'
+    _clean_prompt_yes_no "Restore the complete ticket cohort from run $rerun_requested and discard that run's implementation?" 'n' \
+      || _error 'Rerun cancelled.'
   else
-    _error 'run --restart requires --dangerous in non-interactive mode.'
+    _error 'run --rerun requires --dangerous in non-interactive mode.'
   fi
 fi
 
-if [[ -n "$restart_requested" ]]; then
-  _run_restart_static_preflight "$restart_requested" "$tickets_csv" || exit $?
+if [[ -n "$rerun_requested" ]]; then
+  _run_rerun_static_preflight "$rerun_requested" "$tickets_csv" || exit $?
 fi
 
 # Startup repair runs before scheduling so stale records can become real result
@@ -269,16 +330,6 @@ if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
   _error 'No previous runs found.'
 elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestrator_runs_root)/$run_requested" ]]; then
   _error "Run id not found: $run_requested"
-fi
-
-if [[ "$internal_resume" == 'true' && -z "$tickets_csv" ]]; then
-  resume_run_id="$run_requested"
-  [[ "$resume_run_id" == 'latest' ]] && resume_run_id="$(_latest_run_id)"
-  resume_run_file="$(_orchestrator_runs_root)/$resume_run_id/run.json"
-  if [[ -f "$resume_run_file" ]] && jq -e '(.restart.selected_ticket_ids // []) | length > 0' "$resume_run_file" > /dev/null 2>&1; then
-    tickets_csv="$(jq -r '.restart.selected_ticket_ids | map(tostring) | join(",")' "$resume_run_file")"
-    _run_verbose_logf 'Resume restored restart execution scope from run %s: %s.' "$resume_run_id" "$tickets_csv"
-  fi
 fi
 
 _run_context_preflight
@@ -343,7 +394,7 @@ if [[ "$run_backlog" == 'true' ]]; then
   _run_promote_current_backlog_tickets
 fi
 
-if [[ -n "$restart_requested" ]]; then
+if [[ -n "$rerun_requested" ]]; then
   stale_recovered_attempts_json='[]'
 else
   stale_recovered_attempts_json="$(_stale_attempt_recover_records_json "$stale_process_records_json")"
@@ -352,7 +403,7 @@ if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.st
   _run_logf 'Recovered %s stale completed worker attempt(s) before starting run.' "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
 fi
 
-if [[ "$dangerous_mode" == 'true' ]]; then
+if [[ -z "$execution_contract_json" && "$dangerous_mode" == 'true' ]]; then
   ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
   export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
@@ -366,33 +417,56 @@ fi
 RUN_REQUESTED="$run_requested"
 export RUN_REQUESTED
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count"
-if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' && -z "$restart_requested" ]]; then
+if [[ -z "$run_requested" && "$internal_retry_launch" != 'true' && -z "$rerun_requested" ]]; then
   abandoned_scratch_json="$(_clean_abandon_run_scratch_json "$(_clean_all_run_ids_json)")"
   abandoned_scratch_count="$(printf '%s\n' "$abandoned_scratch_json" | jq 'length')"
   if [[ "$abandoned_scratch_count" -gt 0 ]]; then
     _run_logf 'Fresh run removed scratch from %s previous run(s).' "$abandoned_scratch_count"
   fi
 fi
-if [[ -n "$restart_requested" ]]; then
-  _run_restart_prepare "$restart_requested" "$tickets_csv" || exit $?
-  tickets_csv="$RESTART_EFFECTIVE_TICKETS_CSV"
+if [[ -n "$rerun_requested" ]]; then
+  _run_rerun_prepare "$rerun_requested" "$tickets_csv" || exit $?
+  tickets_csv="$RERUN_EFFECTIVE_TICKETS_CSV"
   _adapter_operation_clear_all_tickets_cache
   initial_tickets_json="$(_adapter_operation_load_all_tickets)"
 else
   _validate_selected_ticket_dependencies "$initial_tickets_json" "$tickets_csv"
 fi
 if [[ -z "${RUN_ID:-}" ]]; then
-  _create_run "$run_requested" "$initial_tickets_json"
+  if [[ "$internal_retry_launch" == 'true' ]]; then
+    [[ "${G8LDFISH_INTERNAL_RETRY_TARGET_RUN_ID:-}" =~ ^[0-9]{3}$ ]] \
+      || _error 'Retry launch is missing its reserved target run id.'
+    _create_run "$G8LDFISH_INTERNAL_RETRY_TARGET_RUN_ID"
+  else
+    _create_run "$run_requested" "$initial_tickets_json"
+  fi
 fi
-_state_init
-_state_prepare_run_finalization
-if [[ "$internal_retry_launch" == 'true' || -n "$restart_requested" ]]; then
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  _retry_install_context_artifacts \
+    "$G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID" \
+    "$RUN_DIR" \
+    "$(printf '%s\n' "$execution_contract_json" | jq -c '.ticket_ids')"
+  _write_run_ticket_cohort \
+    "$initial_tickets_json" \
+    "$(printf '%s\n' "$execution_contract_json" | jq -c '.ticket_ids')"
   INTEGRATION_BRANCH="$(_integration_branch_name "$RUN_ID")"
   INTEGRATION_DIR="$(_orchestrator_worktrees_root)/$RUN_ID/integration"
   export INTEGRATION_BRANCH INTEGRATION_DIR
   _write_run_metadata
-  unset INTEGRATION_BRANCH INTEGRATION_DIR
+  _clean_finalize_retry_handoff \
+    "$RUN_ID" \
+    "$(jq -c '.ticket_ids | map(tostring)' "$(_run_ticket_cohort_file_for_id "$RUN_ID")")"
 fi
+if [[ -z "${INTEGRATION_BRANCH:-}" ]]; then
+  INTEGRATION_BRANCH="$(_integration_branch_name "$RUN_ID")"
+fi
+if [[ -z "${INTEGRATION_DIR:-}" ]]; then
+  INTEGRATION_DIR="$(_canonical_run_integration_worktree_path "$RUN_ID")" \
+    || _error "Run $RUN_ID could not establish its canonical integration worktree path."
+fi
+export INTEGRATION_BRANCH INTEGRATION_DIR
+_state_init
+_state_prepare_run_finalization
 if [[ -n "$tickets_csv" ]]; then
   _run_logf 'Starting orchestration (parallel=%s, verification=%s, ticket_scope=%s).' "$max_parallel" "$VERIFICATION_LEVEL" "$tickets_csv"
 else

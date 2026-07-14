@@ -199,7 +199,7 @@ JSON
       integration_branch_established:true,
       base:{ref:"main",commit:$base_commit},
       retry:null,
-      restart:null,
+      rerun:null,
       recovery:{round:0,parent_run_id:null}
     }' > "$ORCHESTRATOR_ROOT/runs/001/run.json"
   cohort_file="$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
@@ -343,9 +343,9 @@ SCRIPT
   [[ "$output" == *"No target interaction proof was captured."* ]]
   [[ "$output" == *"Recommended fix: Give the worker more time and retry the ticket."* ]]
   [[ "$output" == *"Reusable agent prompt:"* ]]
-  [[ "$output" == *"Next command: g8ldfish retry 001 --tickets 14 --scale"* ]]
+  [[ "$output" == *"Next command: g8ldfish retry 001"* ]]
   [[ "$output" == *"Waiting: 1 ticket(s) will continue after the root issue is fixed."* ]]
-  [[ "$output" != *"Ticket 14: g8ldfish retry 001 --tickets 14 --scale"* ]]
+  [[ "$output" != *"Ticket 14: g8ldfish retry 001"* ]]
   [[ "$output" != *"Ticket 18: Finish or rerun unfinished dependencies"* ]]
 }
 
@@ -361,7 +361,7 @@ SCRIPT
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
   [ "$(jq -r '.issues[0].id' <<< "$output")" = "14" ]
-  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001" ]
 }
 
 @test "check streams large diagnostic evidence without process argument overflow" {
@@ -389,7 +389,7 @@ SCRIPT
 
   [ "$status" -eq 0 ]
   [ "$(jq -r '.issues[0] | [.what_happened,.what_tried,.what_remains,.recommended_fix,.agent_fix_prompt,.next_command] | all(type == "string" and length > 0)' <<< "$output")" = "true" ]
-  [ "$(jq -r '.issues[0].next_command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.issues[0].next_command' <<< "$output")" = "g8ldfish retry 001" ]
   [ "$(jq -r '.issues[1].next_command' <<< "$output")" = "g8ldfish resume 001" ]
 }
 
@@ -431,7 +431,7 @@ SCRIPT
   [ "$(jq -r '.check_report.error' <<< "$output")" = "null" ]
   [ ! -e "$PROJECT_ROOT/check-agent-called" ]
   [ "$(jq -r '.issues[0].what_happened' <<< "$output")" = "Agent execution hit its time budget." ]
-  [ "$(jq -r '.issues[0].next_command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.issues[0].next_command' <<< "$output")" = "g8ldfish retry 001" ]
 }
 
 @test "check collapses dependency-only diagnosis into one coherent resume step" {
@@ -655,7 +655,7 @@ SCRIPT
   [ "$(jq -r '.issues[0].reason' <<< "$output")" = "agent_timed_out" ]
   [ "$(jq -r '.issues[0].independent_verification.candidate_sha' <<< "$output")" = "dddddddddddddddddddddddddddddddddddddddd" ]
   [ "$(jq -r '.issues[0].independent_verification.findings[0].closure_condition' <<< "$output")" = "The focused check passes." ]
-  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
+  [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001" ]
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
 }
