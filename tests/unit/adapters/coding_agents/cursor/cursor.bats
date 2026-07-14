@@ -39,6 +39,7 @@ teardown() {
   [ "$(printf '%s\n' "$output" | jq -r '.managed')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.json_stream')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.session_resume')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_containment')" = "false" ]
 }
 
 @test "cursor coding-agent adapter passes force flag and prompt stdin" {

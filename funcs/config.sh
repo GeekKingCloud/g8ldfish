@@ -927,7 +927,8 @@ CODING_AGENT_DEFAULT=$(_config_default_value CODING_AGENT_DEFAULT)
 CODING_AGENT_MODEL_DEFAULT=$(_config_default_value CODING_AGENT_MODEL_DEFAULT)
 # Optional coding-agent adapter for run-level g8ldfish tasks,
 # such as scan/spec aggregation, worker handoff briefs, batch assessment,
-# reevaluation, recovery, and check reports. Leave blank to use CODING_AGENT_DEFAULT.
+# reevaluation, and recovery. Check reports are deterministic and do not use a
+# coding agent. Leave blank to use CODING_AGENT_DEFAULT.
 ORCHESTRATOR_CODING_AGENT_DEFAULT=$(_config_default_value ORCHESTRATOR_CODING_AGENT_DEFAULT)
 # Optional model passed to fresh orchestrator-task sessions. Leave blank to
 # inherit CODING_AGENT_MODEL_DEFAULT when ORCHESTRATOR_CODING_AGENT_DEFAULT is blank,
@@ -992,8 +993,6 @@ MAX_PARALLEL=$(_config_default_value MAX_PARALLEL)
 VERIFICATION_LEVEL=$(_config_default_value VERIFICATION_LEVEL)
 # Time budget for adapter-operation turns, in seconds.
 ADAPTER_TIMEOUT=$(_config_default_value ADAPTER_TIMEOUT)
-# Time budget for check-report and check-fix coding-agent turns, in seconds.
-CHECK_TIMEOUT=$(_config_default_value CHECK_TIMEOUT)
 # Time budget for synthesis workers, in seconds.
 SYNTHESIS_TIMEOUT=$(_config_default_value SYNTHESIS_TIMEOUT)
 # Final reevaluation gets separate attempts because it is the final PR trust gate.
@@ -1311,7 +1310,6 @@ _load_config() {
   VERIFICATION_LEVEL="$(_validate_verification_level "${VERIFICATION_LEVEL:-medium}")"
   MAX_FAILURES="$(_validate_positive_integer_config "${MAX_FAILURES:-3}" 'MAX_FAILURES')"
   MAX_PARALLEL="$(_validate_parallel_config "${MAX_PARALLEL:-1}" 'MAX_PARALLEL')"
-  CHECK_TIMEOUT="$(_validate_positive_integer_config "${CHECK_TIMEOUT:-300}" 'CHECK_TIMEOUT')"
 
   _load_selected_adapter "$ADAPTER"
   _validate_coding_agent_routing_config
@@ -1319,7 +1317,7 @@ _load_config() {
   export ADAPTER BASE_BRANCH BASE_REMOTE G8LDFISH_BRANCH TIMEZONE VERIFY_CMD
   export WORKER_TIMEOUT_XS WORKER_TIMEOUT_S WORKER_TIMEOUT_M WORKER_TIMEOUT_L WORKER_TIMEOUT_XL
   export WORKER_TIMEOUT_FAIL_BUFFER
-  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT CHECK_TIMEOUT SYNTHESIS_TIMEOUT
+  export WORKER_WRAPUP_TIMEOUT VERIFY_CMD_TIMEOUT ADAPTER_TIMEOUT SYNTHESIS_TIMEOUT
   export REEVALUATION_MAX_ATTEMPTS REEVALUATION_TIMEOUT_ATTEMPT_1
   export REEVALUATION_TIMEOUT_ATTEMPT_2 REEVALUATION_TIMEOUT_ATTEMPT_3
   export MAX_FAILURES MAX_PARALLEL VERIFICATION_LEVEL

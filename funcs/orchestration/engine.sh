@@ -1642,7 +1642,6 @@ _run_orchestration() {
       "$summary_processed_json" \
       "$summary_failed_json" \
       "$summary_blocked_json"
-    _cleanup_finalized_git_state
     return 0
   fi
 
@@ -1674,7 +1673,6 @@ _run_orchestration() {
         "$blocked_json"
       SUMMARY_JSON="$(jq -c --argjson preflight "$capability_preflight_json" '. + {capability_preflight:$preflight}' <<< "$SUMMARY_JSON")"
       printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
-      _cleanup_finalized_git_state
       return 0
     fi
     _run_logf 'Capability preflight blocked %s ticket(s); continuing with %s unaffected ticket(s).' \
@@ -2602,5 +2600,4 @@ _run_orchestration() {
     "$(printf '%s\n' "$summary_blocked_json" | jq -r 'join(",")')"
   _cleanup_completed_worker_process_records "$RUN_ID"
   rm -rf "$RUN_DIR/tmp/integration-transactions"
-  _cleanup_finalized_git_state
 }

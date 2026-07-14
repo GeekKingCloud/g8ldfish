@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check.sh — Agent-assisted run diagnosis, issues, and recommended next steps
+# check.sh — Deterministic run diagnosis, issues, and recommended next steps
 #
 # Usage:
 #   g8ldfish check [latest|RUN_ID] [options]
@@ -8,7 +8,7 @@
 #
 # Options:
 #   --ticket <id>  Diagnose one ticket within the selected run
-#   --fix          Allow the coding agent to attempt safe repairs after writing the check report
+#   --fix          Run an eligible bounded recovery after writing the check report
 # Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -70,19 +70,31 @@ export RUN_ID RUN_DIR
 
 [[ -d "$RUN_DIR" ]] || _error "Run id not found: $RUN_ID"
 
-if [[ -n "$ticket_id" ]]; then
-  CHECK_REPORT_JSON="$(_check_ticket_report_json "$RUN_ID" "$ticket_id")"
-else
-  CHECK_REPORT_JSON="$(_check_report_json "$RUN_ID")"
-fi
-CHECK_REPORT_META_JSON="$(_check_ensure_agent_report_json "$RUN_ID" "$CHECK_REPORT_JSON" "$fix" "$ticket_id")"
-CHECK_REPORT_JSON="$(jq -nc --argjson report "$CHECK_REPORT_JSON" --argjson check_report "$CHECK_REPORT_META_JSON" '$report + {check_report:$check_report}')"
+CHECK_REPORT_SNAPSHOT_JSON="$(_check_capture_report_snapshot_json "$RUN_ID" "$ticket_id")"
+CHECK_REPORT_JSON="$(printf '%s\n' "$CHECK_REPORT_SNAPSHOT_JSON" | jq -c '.report')"
+CHECK_REPORT_IDENTITY_JSON="$(printf '%s\n' "$CHECK_REPORT_SNAPSHOT_JSON" | jq -c '.input_identity')"
+CHECK_REPORT_META_JSON="$(_check_ensure_deterministic_report_json \
+  "$RUN_ID" "$CHECK_REPORT_JSON" "$fix" "$ticket_id" "$CHECK_REPORT_IDENTITY_JSON")"
 
-# ── Optional agent fix ────────────────────────────────────────────────────────
+# ── Optional bounded fix ──────────────────────────────────────────────────────
 if [[ "$fix" == "true" ]]; then
-  CHECK_FIX_JSON="$(_check_run_agent_fix_json "$RUN_ID" "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON")"
-  CHECK_REPORT_JSON="$(jq -nc --argjson report "$CHECK_REPORT_JSON" --argjson fix "$CHECK_FIX_JSON" '$report + {fix:$fix}')"
+  _acquire_project_command_lock check
+  CHECK_FIX_RESULT_JSON="$(_check_run_bounded_fix_json "$RUN_ID" "$CHECK_REPORT_JSON")"
+  _release_project_command_lock
+  unset ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
+  CHECK_REPORT_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.report + {fix:.fix}')"
+  CHECK_REPORT_IDENTITY_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.input_identity')"
+  CHECK_REPORT_IDENTITY_JSON="$(_check_report_input_identity_json \
+    "$RUN_ID" "$CHECK_REPORT_JSON" "$CHECK_REPORT_IDENTITY_JSON")"
+  CHECK_POST_FIX_REPORT_META_JSON="$(_check_generate_deterministic_report_json \
+    "$RUN_ID" "$CHECK_REPORT_JSON" "$ticket_id" "$CHECK_REPORT_IDENTITY_JSON")"
+  CHECK_REPORT_JSON="$(printf '%s\n%s\n%s\n' \
+    "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" "$CHECK_POST_FIX_REPORT_META_JSON" \
+    | jq -s '.[0] as $report | .[1] as $pre | .[2] as $post | $report | .fix += {pre_fix_report:$pre,post_fix_report:$post}')"
+  CHECK_REPORT_META_JSON="$CHECK_POST_FIX_REPORT_META_JSON"
 fi
+CHECK_REPORT_JSON="$(printf '%s\n%s\n' "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" \
+  | jq -s '.[0] + {check_report:.[1]}')"
 
 # ── Output ────────────────────────────────────────────────────────────────────
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "run_id": "001",
+  "captured_at": "2026-04-29T10:08:30Z",
+  "integration_branch": "g8ldfish_001",
+  "integration_head": "2222222222222222222222222222222222222222",
+  "cohort": {
+    "oid": "93aa03422918550b4b9d94c17f72c596d8472799",
+    "ticket_ids": [
+      "1",
+      "2"
+    ]
+  },
+  "base": {
+    "ref": "main",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

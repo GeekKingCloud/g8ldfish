@@ -39,6 +39,71 @@ teardown() {
   [ "$(printf '%s\n' "$output" | jq -r '.managed')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.json_stream')" = "true" ]
   [ "$(printf '%s\n' "$output" | jq -r '.session_resume')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_containment')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_containment_kind')" = "codex_isolated_home_read_only_sandbox" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.isolated_home_contents')" = "auth_only" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.project_trust_state')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.effective_command | index("--ignore-user-config") != null')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.effective_command | index("--ignore-rules") != null')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.effective_command | index("--ephemeral") != null')" = "true" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_attestation.effective_command | index("CODEX_HOME=<isolated-auth-only-home>") != null')" = "true" ]
+}
+
+@test "codex capability attestation fails closed when the effective command loses an isolation flag" {
+  local mutated_root="$TEST_ROOT/mutated/adapters/coding_agents"
+
+  mkdir -p "$mutated_root/codex"
+  cp "$G8LDFISH_REPO/adapters/coding_agents/coding_agent_boot.sh" "$mutated_root/coding_agent_boot.sh"
+  sed '/^    --ignore-rules$/d' "$ADAPTER" > "$mutated_root/codex/adapter.sh"
+
+  run env ORCHESTRATOR_LAUNCHER_SELF_TEST=1 bash "$mutated_root/codex/adapter.sh"
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_containment')" = "false" ]
+  [ "$(printf '%s\n' "$output" | jq -r '.read_only_containment_kind')" = "none" ]
+}
+
+@test "codex final review uses an auth-only home, isolation flags, and coordinator-captured output" {
+  mkdir -p "$TEST_ROOT/source-codex-home" "$TEST_ROOT/codex-temp"
+  printf '{"tokens":{"access_token":"test-fixture"}}\n' > "$TEST_ROOT/source-codex-home/auth.json"
+cat > "$BIN_DIR/codex" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$CODEX_ARGS_LOG"
+printf '%s\n' "$CODEX_HOME" > "$CODEX_HOME_LOG"
+for entry in "$CODEX_HOME"/*; do
+  [[ -e "$entry" ]] && basename "$entry"
+done | LC_ALL=C sort > "$CODEX_HOME_CONTENTS_LOG"
+cat > "$CODEX_STDIN_LOG"
+SCRIPT
+  chmod +x "$BIN_DIR/codex"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_EXECUTION_PHASE=reevaluate \
+    ORCHESTRATOR_REEVALUATION_JSON_FILE="$TEST_ROOT/reevaluation.json" \
+    ORCHESTRATOR_TEMP_ROOT="$TEST_ROOT/codex-temp" \
+    CODEX_HOME="$TEST_ROOT/source-codex-home" \
+    CODEX_ARGS_LOG="$TEST_ROOT/args.log" \
+    CODEX_HOME_LOG="$TEST_ROOT/home.log" \
+    CODEX_HOME_CONTENTS_LOG="$TEST_ROOT/home-contents.log" \
+    CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
+    bash "$ADAPTER"
+  [ "$status" -eq 0 ]
+  grep -Fxq -- '--sandbox' "$TEST_ROOT/args.log"
+  grep -Fxq -- 'read-only' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--ephemeral' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--ignore-user-config' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--ignore-rules' "$TEST_ROOT/args.log"
+  grep -Fxq -- '--output-last-message' "$TEST_ROOT/args.log"
+  grep -Fxq -- "$TEST_ROOT/reevaluation.json" "$TEST_ROOT/args.log"
+  ! grep -Fxq -- '--add-dir' "$TEST_ROOT/args.log"
+  ! grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
+  ! grep -Fxq -- '--disable' "$TEST_ROOT/args.log"
+  [ "$(cat "$TEST_ROOT/home.log")" != "$TEST_ROOT/source-codex-home" ]
+  [ "$(cat "$TEST_ROOT/home-contents.log")" = "auth.json" ]
+  [ ! -e "$(cat "$TEST_ROOT/home.log")" ]
 }
 
 @test "codex coding-agent adapter passes dangerous policy flag and prompt stdin" {

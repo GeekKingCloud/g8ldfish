@@ -12,8 +12,6 @@ setup() {
   run_test_bash '
     set -euo pipefail
     cd "$1"
-    grep -Fq "Use the deterministic check JSON as the source of truth" prompts/check/CHECK_REPORT_FOCUS.md
-    grep -Fq "end with concrete next steps that match g8ldfish" prompts/check/CHECK_REPORT_FOCUS.md
     grep -Fq "append concise findings instead of rewriting the whole file" prompts/worker/WORKER_RESEARCH_WRITE.md
     grep -Fq "distinguish confirmed facts from open questions" prompts/worker/WORKER_RESEARCH_WRITE.md
     grep -Fq "Treat shared research context as read-only background context" prompts/worker/WORKER_RESEARCH_READ_ONLY.md

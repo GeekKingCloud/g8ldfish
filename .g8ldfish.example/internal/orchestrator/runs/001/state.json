@@ -13,8 +13,20 @@
     "spec_reevaluation": {
       "status": "accomplished",
       "goal_accomplished": true,
+      "reviewed_commit_sha": "2222222222222222222222222222222222222222",
       "summary": "The sample project exposes a notes contract and a deterministic verification command."
     }
+  },
+  "goal_status": "accomplished",
+  "ready_for_pr": true,
+  "recovery": {
+    "status": "not_needed",
+    "reason": null,
+    "round": 0,
+    "parent_run_id": null,
+    "error": null,
+    "recommended_fix": null,
+    "agent_fix_prompt": null
   },
   "tickets": {
     "1": {

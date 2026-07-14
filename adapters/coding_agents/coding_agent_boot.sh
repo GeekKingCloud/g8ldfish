@@ -11,10 +11,19 @@ g8ldfish_coding_agent_capabilities_json() {
     --argjson managed "${G8LDFISH_CODING_AGENT_MANAGED:-true}" \
     --argjson json_stream "${G8LDFISH_CODING_AGENT_JSON_STREAM:-true}" \
     --argjson session_resume "${G8LDFISH_CODING_AGENT_SESSION_RESUME:-true}" \
-    '{managed:$managed,json_stream:$json_stream,session_resume:$session_resume}'
+    --argjson read_only_containment "${G8LDFISH_CODING_AGENT_READ_ONLY_CONTAINMENT:-false}" \
+    --arg containment_kind "${G8LDFISH_CODING_AGENT_READ_ONLY_CONTAINMENT_KIND:-none}" \
+    '{
+      managed:$managed,
+      json_stream:$json_stream,
+      session_resume:$session_resume,
+      read_only_containment:$read_only_containment,
+      read_only_containment_kind:$containment_kind
+    }'
 }
 
 g8ldfish_coding_agent_is_dangerous() {
+  [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" != "reevaluate" ]] || return 1
   [[ "${ORCHESTRATOR_ACTIVE_POLICY_MODE:-}" == "dangerous" \
     || "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" \
     || -n "${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}" ]]

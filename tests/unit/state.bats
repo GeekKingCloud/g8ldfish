@@ -233,16 +233,43 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].provisional_integration')" = "true" ]
 }
 
-@test "_state_record_run_spec_reevaluation and outcome persist run-level results" {
+@test "run finalization invalidates readiness before one final outcome write" {
   run_state_helper '
     _state_init
-    _state_record_run_spec_reevaluation "$(jq -c . "$TEST_ROOT/fixtures/reevaluation.json")"
-    _state_record_run_outcome "partially_accomplished" "true" "$(jq -c . "$TEST_ROOT/fixtures/recovery.json")"
+    _state_record_run_final_outcome "$(jq -c . "$TEST_ROOT/fixtures/reevaluation.json")" "partially_accomplished" "true" "$(jq -c . "$TEST_ROOT/fixtures/recovery.json")"
+    _state_prepare_run_finalization
+    jq -c "{ready_for_pr,finalization_pending}" "$RUN_DIR/state.json"
+    _state_record_run_final_outcome "$(jq -c . "$TEST_ROOT/fixtures/reevaluation.json")" "partially_accomplished" "true" "$(jq -c . "$TEST_ROOT/fixtures/recovery.json")"
     cat "$RUN_DIR/state.json"
   '
   [ "$status" -eq 0 ]
-  [ "$(printf "%s\n" "$output" | jq -r '.run_verification.spec_reevaluation.status')" = "partially_accomplished" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.goal_status')" = "partially_accomplished" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.ready_for_pr')" = "true" ]
-  [ "$(printf "%s\n" "$output" | jq -r '.recovery.reason')" = "Browser proof is still missing." ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p' | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s\n' "$output" | sed -n '1p' | jq -r '.finalization_pending')" = "true" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2,$p' | jq -r '.run_verification.spec_reevaluation.status')" = "partially_accomplished" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2,$p' | jq -r '.goal_status')" = "partially_accomplished" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2,$p' | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2,$p' | jq -r 'has("finalization_pending")')" = "false" ]
+  [ "$(printf '%s\n' "$output" | sed -n '2,$p' | jq -r '.recovery.reason')" = "Browser proof is still missing." ]
+}
+
+@test "a summary temp symlink fault leaves state not ready" {
+  local victim summary_file
+
+  summary_file="$RUN_DIR/summary.json"
+  victim="$TEST_ROOT/summary-victim"
+  printf 'keep\n' > "$victim"
+  ln -s "$victim" "$summary_file.tmp" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$summary_file.tmp" ]] || skip "this platform does not represent the test path as a symbolic link"
+
+  run_state_helper '
+    _state_init
+    _state_record_run_final_outcome "$(jq -c . "$TEST_ROOT/fixtures/reevaluation.json")" "partially_accomplished" "true" "$(jq -c . "$TEST_ROOT/fixtures/recovery.json")"
+    _state_prepare_run_finalization
+    printf "{}\n" | _atomic_replace_canonical_file "$RUN_DIR/summary.json" "run summary"
+  '
+
+  [ "$status" -ne 0 ]
+  [ "$(jq -r '.ready_for_pr' "$RUN_DIR/state.json")" = "false" ]
+  [ "$(jq -r '.finalization_pending' "$RUN_DIR/state.json")" = "true" ]
+  [ "$(cat "$victim")" = "keep" ]
 }

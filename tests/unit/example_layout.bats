@@ -76,11 +76,36 @@ setup() {
     run_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/run.json)"
     summary_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/summary.json)"
     state_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/state.json)"
+    reviewed_commit="$(jq -r ".spec_reevaluation.reviewed_commit_sha" .g8ldfish.example/internal/orchestrator/runs/001/summary.json)"
     test "$run_branch" = "g8ldfish_001"
     test "$summary_branch" = "$run_branch"
     test "$state_branch" = "$run_branch"
+    test "$reviewed_commit" = "$(jq -r ".run_verification.spec_reevaluation.reviewed_commit_sha" .g8ldfish.example/internal/orchestrator/runs/001/state.json)"
     grep -q "^- Integration branch: g8ldfish_001$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
+    grep -q "^- Reviewed commit: $reviewed_commit$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
     ! grep -R "g8ldfish/001" .g8ldfish.example/internal/orchestrator/runs/001 >/dev/null
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "example finalized run records trusted integration and cohort identity" {
+  run_test_bash '
+    set -euo pipefail
+    cd "$ORCHESTRATOR_REPO"
+    trust=.g8ldfish.example/internal/orchestrator/runtime/run-trust/001.json
+    cohort=.g8ldfish.example/internal/orchestrator/runs/001/ticket-cohort.json
+    summary=.g8ldfish.example/internal/orchestrator/runs/001/summary.json
+    jq -e --slurpfile cohort "$cohort" --slurpfile summary "$summary" \
+      --arg cohort_oid "$(git hash-object --no-filters "$cohort")" "
+        (keys | sort) == ([\"schema_version\",\"run_id\",\"captured_at\",\"integration_branch\",\"integration_head\",\"cohort\",\"base\"] | sort) and
+        .schema_version == 1 and
+        .run_id == \"001\" and
+        .integration_branch == \$summary[0].integration_branch and
+        .integration_head == \$summary[0].spec_reevaluation.reviewed_commit_sha and
+        .cohort.oid == \$cohort_oid and
+        .cohort.ticket_ids == \$cohort[0].ticket_ids and
+        .base == \$cohort[0].base
+      " "$trust" >/dev/null
   '
   [ "$status" -eq 0 ]
 }

@@ -177,7 +177,6 @@ EOF
   grep -q '^TIMEZONE="UTC"$' "$project/.g8ldfish/config.env"
   grep -q '^VERBOSE_OUTPUT=false$' "$project/.g8ldfish/config.env"
   grep -q '^VERIFICATION_LEVEL=medium$' "$project/.g8ldfish/config.env"
-  grep -q '^CHECK_TIMEOUT=300$' "$project/.g8ldfish/config.env"
   grep -q '^SYNTHESIS_TIMEOUT=300$' "$project/.g8ldfish/config.env"
   grep -q '^REEVALUATION_TIMEOUT_ATTEMPT_3=600$' "$project/.g8ldfish/config.env"
   grep -q '^# ── Adapters' "$project/.g8ldfish/config.env"

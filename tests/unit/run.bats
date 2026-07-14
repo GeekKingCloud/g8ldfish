@@ -1756,9 +1756,17 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'done\n' > done.txt
     ;;
   reevaluate)
-    printf '%s\n' "$ORCHESTRATOR_TIMEOUT" >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-budgets.log"
-    attempt_count="$(wc -l < "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-budgets.log" | tr -d ' ')"
-    if [[ "$attempt_count" -lt 3 ]]; then
+    case "$ORCHESTRATOR_ATTEMPT:$ORCHESTRATOR_TIMEOUT" in
+      1:300|2:420)
+        exit 124
+        ;;
+      3:600)
+        ;;
+      *)
+        exit 98
+        ;;
+    esac
+    if [[ "$ORCHESTRATOR_ATTEMPT" -lt 3 ]]; then
       exit 124
     fi
     cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
@@ -1779,10 +1787,10 @@ SCRIPT
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
   [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.review_containment.os_sandbox_enforced')" = "true" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "accomplished" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "3" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_budget_seconds')" = "600" ]
-  [ "$(tr '\n' ',' < "$PROJECT_ROOT/reevaluation-budgets.log" | sed 's/,$//')" = "300,420,600" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.md" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/logs/spec-reevaluation.attempt-3.log" ]
 }
@@ -1800,10 +1808,7 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'done\n' > done.txt
     ;;
   reevaluate)
-    attempts_file="$ORCHESTRATOR_PROJECT_ROOT/reevaluation-invalid-attempts.log"
-    printf 'attempt\n' >> "$attempts_file"
-    attempt_count="$(wc -l < "$attempts_file" | tr -d ' ')"
-    if [[ "$attempt_count" -eq 1 ]]; then
+    if [[ "$ORCHESTRATOR_ATTEMPT" -eq 1 ]]; then
       printf 'not json\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
       exit 0
     fi
@@ -1841,7 +1846,6 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'done\n' > done.txt
     ;;
   reevaluate)
-    printf 'attempt\n' >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-verdict-attempts.log"
     cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
 {
   "status": "not_accomplished",
@@ -1861,7 +1865,6 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_accomplished" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
-  [ "$(wc -l < "$PROJECT_ROOT/reevaluation-verdict-attempts.log" | tr -d ' ')" = "1" ]
 }
 
 @test "run does not retry a valid partially-accomplished final reevaluation verdict" {
@@ -1877,7 +1880,6 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'done\n' > done.txt
     ;;
   reevaluate)
-    printf 'attempt\n' >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-partial-attempts.log"
     cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
 {
   "status": "partially_accomplished",
@@ -1897,7 +1899,6 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "partially_accomplished" ]
   [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
-  [ "$(wc -l < "$PROJECT_ROOT/reevaluation-partial-attempts.log" | tr -d ' ')" = "1" ]
 }
 
 @test "run reports final review as unconfirmed after reevaluation attempts are exhausted" {
@@ -1919,7 +1920,11 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
     printf 'done\n' > done.txt
     ;;
   reevaluate)
-    printf '%s\n' "$ORCHESTRATOR_TIMEOUT" >> "$ORCHESTRATOR_PROJECT_ROOT/reevaluation-failed-budgets.log"
+    case "$ORCHESTRATOR_ATTEMPT" in
+      1) test "$ORCHESTRATOR_TIMEOUT" = 300 ;;
+      2) test "$ORCHESTRATOR_TIMEOUT" = 420 ;;
+      3) test "$ORCHESTRATOR_TIMEOUT" = 600 ;;
+    esac
     exit 124
     ;;
 esac
@@ -1937,6 +1942,624 @@ SCRIPT
   [ "$(printf '%s' "$output" | jq -r '.recovery.recommended_fix')" != "null" ]
   [ "$(printf '%s' "$output" | jq -r '.recovery.agent_fix_prompt')" != "null" ]
   grep -q '^## Agent Fix Prompt' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+}
+
+@test "run rejects final reviewer worktree mutations without retrying the policy violation" {
+  printf 'operator work\n' > "$PROJECT_ROOT/operator-dirty.txt"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'reviewer mutation\n' > "$ORCHESTRATOR_WORKTREE/reviewer-mutation.txt"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.goal_status')" = "unconfirmed" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_mutated_worktree" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(cat "$PROJECT_ROOT/operator-dirty.txt")" = "operator work" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:done.txt)" = "done" ]
+  ! git -C "$PROJECT_ROOT" cat-file -e g8ldfish_001:reviewer-mutation.txt
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "run rejects final reviewer commits and preserves the authoritative branch" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'committed mutation\n' > reviewer-commit.txt
+    git config user.email reviewer@example.com
+    git config user.name Reviewer
+    git add reviewer-commit.txt
+    git commit -m 'reviewer mutation' >/dev/null
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e . >/dev/null
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_mutated_worktree" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:done.txt)" = "done" ]
+  ! git -C "$PROJECT_ROOT" cat-file -e g8ldfish_001:reviewer-commit.txt
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "run rejects ignored files created by the final reviewer" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'review-cache.log\n' > .gitignore
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'ignored mutation\n' > review-cache.log
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e . >/dev/null
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_mutated_worktree" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:done.txt)" = "done" ]
+  ! git -C "$PROJECT_ROOT" cat-file -e g8ldfish_001:review-cache.log
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "run fails closed on a planted final-review temp path" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    mkdir -p "$ORCHESTRATOR_RUN_DIR/tmp/final-review"
+    printf 'planted\n' > "$ORCHESTRATOR_RUN_DIR/tmp/final-review/attempt-1"
+    ;;
+  reevaluate)
+    exit 99
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e . >/dev/null
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].exit_code')" = "89" ]
+}
+
+@test "run rejects a symlinked coordinator-owned final-review output" {
+  local symlink_probe="$TEST_ROOT/symlink-probe"
+  ln -s "$PROJECT_ROOT" "$symlink_probe" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$symlink_probe" ]] || skip "this platform does not represent the test path as a symbolic link"
+  rm "$symlink_probe"
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    rm -f "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ln -s "$ORCHESTRATOR_RUN_STATE_FILE" "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e . >/dev/null
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.final_review_attempts')" = "1" ]
+  [ -z "$(git -C "$ORCHESTRATOR_ROOT/worktrees/001/integration" status --porcelain --ignored)" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "run refuses planted canonical final-review artifacts without touching their targets" {
+  local symlink_probe="$TEST_ROOT/symlink-probe"
+  local report_victim="$TEST_ROOT/report-victim.txt" prompt_victim="$TEST_ROOT/prompt-victim.txt" log_victim="$TEST_ROOT/log-victim.txt"
+  ln -s "$PROJECT_ROOT" "$symlink_probe" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$symlink_probe" ]] || skip "this platform does not represent the test path as a symbolic link"
+  rm "$symlink_probe"
+  printf 'preserve report\n' > "$report_victim"
+  printf 'preserve prompt\n' > "$prompt_victim"
+  printf 'preserve log\n' > "$log_victim"
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ln -s "$G8LDFISH_TEST_FINAL_REVIEW_REPORT_VICTIM" "$ORCHESTRATOR_RUN_DIR/spec-reevaluation.md"
+    ln -s "$G8LDFISH_TEST_FINAL_REVIEW_PROMPT_VICTIM" "$ORCHESTRATOR_RUN_DIR/notes/spec-reevaluation.prompt.md"
+    ln -s "$G8LDFISH_TEST_FINAL_REVIEW_LOG_VICTIM" "$ORCHESTRATOR_RUN_DIR/logs/spec-reevaluation.log"
+    ;;
+  reevaluate)
+    exit 98
+    ;;
+esac
+SCRIPT
+
+  run env \
+    G8LDFISH_TEST_FINAL_REVIEW_REPORT_VICTIM="$report_victim" \
+    G8LDFISH_TEST_FINAL_REVIEW_PROMPT_VICTIM="$prompt_victim" \
+    G8LDFISH_TEST_FINAL_REVIEW_LOG_VICTIM="$log_victim" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$report_victim")" = "preserve report" ]
+  [ "$(cat "$prompt_victim")" = "preserve prompt" ]
+  [ "$(cat "$log_victim")" = "preserve log" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+}
+
+@test "run detects tracked checkout mutation hidden by skip-worktree" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    mkdir -p nested/review
+    printf 'done\n' > nested/review/result.txt
+    ;;
+  reevaluate)
+    git update-index --skip-worktree nested/review/result.txt
+    printf 'hidden mutation\n' > nested/review/result.txt
+    printf '{"status":"accomplished","goal_accomplished":true,"summary":"untrusted","why_not":[],"evidence":[],"pr_summary":"untrusted"}\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_mutated_worktree" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"tracked checkout bytes"* ]]
+}
+
+@test "final-review tracked fingerprint includes nested filesystem mode" {
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    checkout="$(mktemp -d)"
+    trap '\''rm -rf "$checkout"'\'' EXIT
+    git clone --quiet --no-hardlinks "$PROJECT_ROOT" "$checkout"
+    mkdir -p "$checkout/nested/review"
+    printf "mode probe\n" > "$checkout/nested/review/mode.txt"
+    git -C "$checkout" add nested/review/mode.txt
+    git -C "$checkout" -c user.name=Test -c user.email=test@example.invalid commit -qm "mode probe"
+    head="$(git -C "$checkout" rev-parse HEAD)"
+    before="$( _final_review_tracked_checkout_fingerprint "$checkout" "$head" )"
+    before_mode="$(_path_mode_bits "$checkout/nested/review/mode.txt")"
+    chmod u+x "$checkout/nested/review/mode.txt"
+    after_mode="$(_path_mode_bits "$checkout/nested/review/mode.txt")"
+    [[ "$before_mode" != "$after_mode" ]] || exit 77
+    after="$( _final_review_tracked_checkout_fingerprint "$checkout" "$head" )"
+    [[ "$before" != "$after" ]]
+  '
+
+  if [ "$status" -eq 77 ]; then
+    skip "this filesystem does not expose executable-mode changes"
+  fi
+  [ "$status" -eq 0 ]
+}
+
+@test "run refuses final review when the orchestrator adapter cannot attest read-only containment" {
+  local marker="$TEST_ROOT/reviewer-ran.txt"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  printf '{"managed":false,"json_stream":false,"session_resume":false,"read_only_containment":false,"read_only_containment_kind":"none"}\n'
+  exit 0
+fi
+exec "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement) printf 'done\n' > done.txt ;;
+  reevaluate) printf 'ran\n' > "$G8LDFISH_TEST_REVIEW_MARKER" ;;
+esac
+SCRIPT
+
+  run env G8LDFISH_TEST_REVIEW_MARKER="$marker" bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$marker" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"read-only containment"* ]]
+}
+
+@test "final-review packet rejects a source that changes while it is copied" {
+  export RUN_ID=001
+  export RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  mkdir -p "$RUN_DIR/scratchpad"
+  printf '{}\n' > "$RUN_DIR/state.json"
+  printf 'brief\n' > "$RUN_DIR/scratchpad/implementation-brief.md"
+
+  run_test_bash '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    eval "$(declare -f _final_review_copy_input | sed 1s/_final_review_copy_input/_test_original_final_review_copy_input/)"
+    _final_review_copy_input() {
+      _test_original_final_review_copy_input "$@"
+      if [[ "$1" == "$(_shared_spec_file)" ]]; then
+        printf "changed during copy\n" >> "$1"
+      fi
+    }
+    ! _prepare_final_review_packet 1
+    test ! -e "$RUN_DIR/tmp/final-review/attempt-1"
+  '
+
+  [ "$status" -eq 0 ]
+}
+
+@test "run keeps final review isolated and non-dangerous while preserving operator dirt" {
+  printf 'operator work\n' > "$PROJECT_ROOT/operator-dirty.txt"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    test "$ORCHESTRATOR_PROJECT_ROOT" = "$ORCHESTRATOR_WORKTREE"
+    test "$ORCHESTRATOR_ACTIVE_POLICY_MODE" = approval-aware
+    test "$(git rev-parse HEAD)" = "$ORCHESTRATOR_REVIEWED_COMMIT_SHA"
+    [[ "$ORCHESTRATOR_RUN_DIR" == */tmp/final-review/attempt-1 ]]
+    [[ "$ORCHESTRATOR_REEVALUATION_JSON_FILE" == "$ORCHESTRATOR_RUN_DIR"/output/* ]]
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{"status":"accomplished","goal_accomplished":true,"summary":"Isolated final review passed.","why_not":[],"evidence":["The reviewer used only its disposable checkout and private output packet."],"pr_summary":"Ready after isolated final review."}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e . >/dev/null
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(cat "$PROJECT_ROOT/operator-dirty.txt")" = "operator work" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "run fails closed when final-review inventory cannot enumerate untracked files" {
+  local real_git="$TEST_ROOT/real-git" fake_bin="$TEST_ROOT/fake-bin"
+  real_git="$(command -v git)"
+  mkdir -p "$fake_bin"
+  cat > "$fake_bin/git" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${G8LDFISH_TEST_FAIL_FINAL_LS_FILES:-0}" == "1" \
+  && "$PWD" == */worktrees/001/integration \
+  && "${1:-}" == "ls-files" ]]; then
+  exit 91
+fi
+exec "$G8LDFISH_TEST_REAL_GIT" "$@"
+SCRIPT
+  chmod +x "$fake_bin/git"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'review ran\n' > "$G8LDFISH_TEST_AUTHORITATIVE_PROJECT_ROOT/review-ran.txt"
+    ;;
+esac
+SCRIPT
+
+  run env \
+    PATH="$fake_bin:$PATH" \
+    G8LDFISH_TEST_REAL_GIT="$real_git" \
+    G8LDFISH_TEST_FAIL_FINAL_LS_FILES=1 \
+    G8LDFISH_TEST_AUTHORITATIVE_PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+  [ ! -e "$PROJECT_ROOT/review-ran.txt" ]
+}
+
+@test "run rejects final-review source files beneath symlinked parents" {
+  local symlink_probe="$TEST_ROOT/symlink-probe" external_spec="$TEST_ROOT/external-spec"
+  ln -s "$PROJECT_ROOT" "$symlink_probe" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$symlink_probe" ]] || skip "this platform does not represent the test path as a symbolic link"
+  rm "$symlink_probe"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    mv "$G8LDFISH_TEST_CONFIG_ROOT/spec" "$G8LDFISH_TEST_EXTERNAL_SPEC"
+    ln -s "$G8LDFISH_TEST_EXTERNAL_SPEC" "$G8LDFISH_TEST_CONFIG_ROOT/spec"
+    ;;
+  reevaluate)
+    exit 98
+    ;;
+esac
+SCRIPT
+
+  run env \
+    G8LDFISH_TEST_CONFIG_ROOT="$CONFIG_ROOT" \
+    G8LDFISH_TEST_EXTERNAL_SPEC="$external_spec" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+}
+
+@test "run rejects mutation of sealed final-review inputs" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'tampered\n' >> "$ORCHESTRATOR_RUN_DIR/input/spec.md"
+    printf '{"status":"accomplished","goal_accomplished":true,"summary":"tampered review","why_not":[],"evidence":[],"pr_summary":"untrusted"}\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_environment_unsafe" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"sealed packet inputs or prompt"* ]]
+}
+
+@test "run revalidates standalone clone topology after final review" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    git worktree add --detach "$ORCHESTRATOR_RUN_DIR/temp/linked-checkout" HEAD >/dev/null
+    printf '{"status":"accomplished","goal_accomplished":true,"summary":"topology changed","why_not":[],"evidence":[],"pr_summary":"untrusted"}\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_mutated_worktree" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"topology"* ]]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "final-review checkout rejects tracked symbolic links before checkout" {
+  local blob commit
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  blob="$(printf 'outside-target' | git -C "$PROJECT_ROOT" hash-object -w --stdin)"
+  git -C "$PROJECT_ROOT" update-index --add --cacheinfo "120000,$blob,linked-source"
+  git -C "$PROJECT_ROOT" commit -m 'test: add tracked link entry' >/dev/null
+  commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run _prepare_final_review_checkout 001 1 "$commit"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot inspect tracked symbolic links or gitlinks safely"* ]]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "final-review checkout rejects gitlinks before checkout" {
+  local commit gitlink_target
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  gitlink_target="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" update-index --add --cacheinfo "160000,$gitlink_target,nested-repository"
+  git -C "$PROJECT_ROOT" commit -m 'test: add gitlink entry' >/dev/null
+  commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run _prepare_final_review_checkout 001 1 "$commit"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot inspect tracked symbolic links or gitlinks safely"* ]]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+}
+
+@test "final-review checkout ignores ambient Git templates hooks attributes and filters" {
+  local hostile_home template attributes filter_script checkout commit
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  hostile_home="$TEST_ROOT/hostile-home"
+  template="$TEST_ROOT/hostile-template"
+  attributes="$TEST_ROOT/hostile-attributes"
+  filter_script="$TEST_ROOT/hostile-filter.sh"
+  mkdir -p "$hostile_home" "$template/hooks"
+  cat > "$template/hooks/post-checkout" <<SCRIPT
+#!/usr/bin/env bash
+printf 'ambient hook ran\n' > '$PROJECT_ROOT/ambient-hook-ran.txt'
+SCRIPT
+  chmod +x "$template/hooks/post-checkout"
+  printf '*.txt filter=hostile\n' > "$attributes"
+  cat > "$filter_script" <<SCRIPT
+#!/usr/bin/env bash
+printf 'ambient filter ran\n' > '$PROJECT_ROOT/ambient-filter-ran.txt'
+cat
+SCRIPT
+  chmod +x "$filter_script"
+  HOME="$hostile_home" git config --global init.templateDir "$template"
+  HOME="$hostile_home" git config --global core.attributesFile "$attributes"
+  HOME="$hostile_home" git config --global filter.hostile.smudge "$filter_script"
+  printf 'filter probe\n' > "$PROJECT_ROOT/filter-probe.txt"
+  git -C "$PROJECT_ROOT" add filter-probe.txt
+  git -C "$PROJECT_ROOT" commit -m 'test: add filter probe' >/dev/null
+  commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+  run env HOME="$hostile_home" ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" ORCHESTRATOR_ROOT="$ORCHESTRATOR_ROOT" bash -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _prepare_final_review_checkout 001 1 "$1"
+  ' _ "$commit"
+
+  [ "$status" -eq 0 ]
+  checkout="$output"
+  [ -d "$checkout/.git" ]
+  [ ! -e "$PROJECT_ROOT/ambient-hook-ran.txt" ]
+  [ ! -e "$PROJECT_ROOT/ambient-filter-ran.txt" ]
+  [ "$(cat "$checkout/filter-probe.txt")" = "filter probe" ]
+}
+
+@test "finalized cleanup ignores serialized integration paths and removes only the run-owned worktree" {
+  local first="$ORCHESTRATOR_ROOT/worktrees/001/integration"
+  local second="$ORCHESTRATOR_ROOT/worktrees/002/integration"
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  mkdir -p "$(dirname "$first")" "$(dirname "$second")" "$ORCHESTRATOR_ROOT/runs/001"
+  git -C "$PROJECT_ROOT" branch g8ldfish_001
+  git -C "$PROJECT_ROOT" branch g8ldfish_002
+  git -C "$PROJECT_ROOT" worktree add "$first" g8ldfish_001 >/dev/null
+  git -C "$PROJECT_ROOT" worktree add "$second" g8ldfish_002 >/dev/null
+  jq -n \
+    --arg branch g8ldfish_001 \
+    --arg poisoned "$second" \
+    '{integration_branch:$branch,integration_dir:$poisoned,integration_branch_established:true}' \
+    > "$ORCHESTRATOR_ROOT/runs/001/run.json"
+
+  run _cleanup_finalized_integration_git_state 001 true
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$first" ]
+  [ -d "$second" ]
+  [ "$(git -C "$second" branch --show-current)" = "g8ldfish_002" ]
+}
+
+@test "run detects authoritative project escape and does not restore it" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    printf 'escaped mutation\n' > "$G8LDFISH_TEST_AUTHORITATIVE_PROJECT_ROOT/reviewer-escape.txt"
+    printf '{"status":"accomplished","goal_accomplished":true,"summary":"escaped review","why_not":[],"evidence":[],"pr_summary":"untrusted"}\n' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env \
+    G8LDFISH_TEST_AUTHORITATIVE_PROJECT_ROOT="$PROJECT_ROOT" \
+    ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.failure_reason')" = "reviewer_cleanup_unconfirmed" ]
+  [[ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.attempts[0].infrastructure_error')" == *"did not restore authoritative files"* ]]
+  [ "$(cat "$PROJECT_ROOT/reviewer-escape.txt")" = "escaped mutation" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/worktrees/001/final-review-attempt-1" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-1" ]
 }
 
 @test "run keeps the final PR draft honest when the backlog is complete but the spec is still unmet" {
@@ -1998,11 +2621,16 @@ EOF
 esac
 SCRIPT
 
-  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh"
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "partially_accomplished" ]
-  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.goal_accomplished')" = "false" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "completed" ]
+  [ "$(jq -r '.spec_reevaluation.status' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "partially_accomplished" ]
+  [ "$(jq -r '.spec_reevaluation.goal_accomplished' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "false" ]
+  [ "$(jq -r '.spec_reevaluation.pr_summary' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "This branch rolls up meaningful progress, but it still does not meet the full spec because the core artifact is missing." ]
+  [[ "$output" == *"Final review found remaining product or proof work"* ]]
+  [[ "$output" == *".g8ldfish/internal/orchestrator/runs/001/pr-message.md"* ]]
+  [[ "$output" != *"This branch rolls up meaningful progress, but it still does not meet the full spec"* ]]
+  [[ "$output" != *"$ORCHESTRATOR_ROOT/runs/001/pr-message.md"* ]]
   grep -q 'core.txt is still missing' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
   grep -q 'This branch rolls up meaningful progress, but it still does not meet the full spec' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
 }
@@ -2588,6 +3216,20 @@ JSON
   run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --parallel 6 --json
   [ "$status" -ne 0 ]
   [[ "$output" == *"Invalid parallel value: 6. Use a number from 1 to 5."* ]]
+}
+
+@test "invalid parallel input does not revoke existing run readiness" {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
+  cat > "$ORCHESTRATOR_ROOT/runs/001/state.json" <<'JSON'
+{"run_id":"001","ready_for_pr":true,"run_verification":{"spec_reevaluation":{"status":"accomplished"}}}
+JSON
+  cp "$ORCHESTRATOR_ROOT/runs/001/state.json" "$TEST_ROOT/state-before.json"
+
+  run bash "$ORCHESTRATOR_REPO/resume.sh" 1 --quiet --parallel 0 --json
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid parallel value: 0. Use a number from 1 to 5."* ]]
+  cmp "$TEST_ROOT/state-before.json" "$ORCHESTRATOR_ROOT/runs/001/state.json"
 }
 
 @test "run starts a fresh run after the previous run is finalized" {
@@ -4362,6 +5004,36 @@ JSON
 }
 
 @test "run deletes finalized worktrees and worker branches after completion" {
+  local real_git fake_bin cleanup_marker_root
+  real_git="$(command -v git)"
+  fake_bin="$TEST_ROOT/cleanup-order-bin"
+  cleanup_marker_root="$TEST_ROOT/cleanup-order"
+  mkdir -p "$fake_bin" "$cleanup_marker_root"
+  cat > "$fake_bin/git" <<'SCRIPT'
+#!/usr/bin/env bash
+args=("$@")
+project=''
+if [[ "${1:-}" == "-C" ]]; then
+  project="$2"
+  shift 2
+fi
+if [[ "${1:-}" == "worktree" && "${2:-}" == "remove" && "$*" == *"/worktrees/001/integration"* ]]; then
+  summary="$G8LDFISH_TEST_ORCHESTRATOR_ROOT/runs/001/summary.json"
+  state="$G8LDFISH_TEST_ORCHESTRATOR_ROOT/runs/001/state.json"
+  reviewed_sha="$(jq -r '.spec_reevaluation.reviewed_commit_sha // empty' "$summary")"
+  branch="$(jq -r '.integration_branch // empty' "$summary")"
+  if jq -e '.ready_for_pr == true' "$summary" >/dev/null \
+    && jq -e '.ready_for_pr == true and (has("finalization_pending") | not)' "$state" >/dev/null \
+    && [[ -n "$reviewed_sha" && -n "$branch" ]] \
+    && [[ "$("$G8LDFISH_TEST_REAL_GIT" -C "$G8LDFISH_TEST_PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}")" == "$reviewed_sha" ]]; then
+    printf 'durable-before-cleanup\n' > "$G8LDFISH_TEST_CLEANUP_MARKER_ROOT/ok"
+  else
+    printf 'cleanup-ran-too-early\n' > "$G8LDFISH_TEST_CLEANUP_MARKER_ROOT/failed"
+  fi
+fi
+exec "$G8LDFISH_TEST_REAL_GIT" "${args[@]}"
+SCRIPT
+  chmod +x "$fake_bin/git"
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
@@ -4378,13 +5050,24 @@ case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
 esac
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  run env \
+    PATH="$fake_bin:$PATH" \
+    G8LDFISH_TEST_REAL_GIT="$real_git" \
+    G8LDFISH_TEST_PROJECT_ROOT="$PROJECT_ROOT" \
+    G8LDFISH_TEST_ORCHESTRATOR_ROOT="$ORCHESTRATOR_ROOT" \
+    G8LDFISH_TEST_CLEANUP_MARKER_ROOT="$cleanup_marker_root" \
+    bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ -f "$cleanup_marker_root/ok" ]
+  [ ! -e "$cleanup_marker_root/failed" ]
+  [ "$(jq -r '.ready_for_pr' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r 'has("finalization_pending")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "false" ]
   [ ! -d "$ORCHESTRATOR_ROOT/runs/001/tmp" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
   [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/1-finish-feature" ]
   [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish_001')" ]
+  [ "$(git -C "$PROJECT_ROOT" rev-parse 'g8ldfish_001^{commit}')" = "$(jq -r '.spec_reevaluation.reviewed_commit_sha' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
   [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
 

@@ -19,6 +19,28 @@ _ticket_scratchpad_dir() {
   printf '%s/ticket-%s' "$(_run_scratchpad_dir)" "$ticket_id"
 }
 
+_atomic_replace_canonical_file() {
+  local target="$1" label="${2:-runtime artifact}" tmp
+
+  tmp="${target}.tmp"
+  _path_has_symlink_component_below_project "$target" \
+    && _error "Refusing to write $label through a symbolic-link path: $target"
+  [[ ! -L "$target" ]] || _error "Refusing to replace symbolic-link $label: $target"
+  [[ ! -L "$tmp" ]] || _error "Refusing to use symbolic-link temporary file for $label: $tmp"
+  if [[ -e "$tmp" ]]; then
+    [[ -f "$tmp" ]] || _error "Refusing to replace non-file temporary path for $label: $tmp"
+    rm -f "$tmp"
+  fi
+  if ! (umask 077; set -o noclobber; : > "$tmp") 2>/dev/null; then
+    _error "Could not reserve the canonical temporary file for $label: $tmp"
+  fi
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"
+    _error "Could not write temporary $label: $tmp"
+  fi
+  mv "$tmp" "$target"
+}
+
 # ── Ledger Initialization ─────────────────────────────────────────────────────
 # The state file is the durable coordinator ledger. Helpers in this module write
 # through jq temp files so shell callers do not hand-edit nested JSON.
@@ -31,6 +53,9 @@ _state_init() {
 
   mkdir -p "$RUN_DIR"
   mkdir -p "$(_run_scratchpad_dir)"
+  _path_has_symlink_component_below_project "$(_run_state_file)" \
+    && _error "Refusing to use run state through a symbolic-link path: $(_run_state_file)"
+  [[ ! -L "$(_run_state_file)" ]] || _error "Refusing to use symbolic-link run state: $(_run_state_file)"
 
   if [[ -s "$(_run_state_file)" ]] && jq -e 'type == "object"' "$(_run_state_file)" > /dev/null 2>&1; then
     return 0
@@ -56,7 +81,7 @@ _state_init() {
       },
       run_verification: {},
       tickets: {}
-    }' > "$(_run_state_file)"
+    }' | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_with_run_metadata() {
@@ -66,8 +91,7 @@ _state_with_run_metadata() {
     --arg integration_dir "${INTEGRATION_DIR:-}" \
     '.integration_branch = (if $integration_branch == "" then .integration_branch else $integration_branch end)
      | .integration_dir = (if $integration_dir == "" then .integration_dir else $integration_dir end)' \
-    "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 # ── Ticket Field Access ───────────────────────────────────────────────────────
@@ -182,8 +206,7 @@ _state_schedule_ticket_proof_auto_repair() {
         next_action:"retry_continue",
         timestamp:$timestamp
       }]
-  ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+  ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_mark_ticket_proof_auto_repair_started() {
@@ -195,8 +218,7 @@ _state_mark_ticket_proof_auto_repair_started() {
       .tickets[$id].proof_auto_repair_scheduled = false
       | .tickets[$id].proof_auto_repair_started_at = $timestamp
     else . end
-  ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+  ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_ticket_elapsed_text() {
@@ -238,8 +260,7 @@ _state_register_ticket() {
             timestamp: $timestamp
           }]
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_record_ticket_attempt() {
@@ -277,8 +298,7 @@ _state_record_ticket_attempt() {
             timestamp: $timestamp
           }]
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 # ── Worker And Verification Results ───────────────────────────────────────────
@@ -328,8 +348,7 @@ _state_record_worker() {
             timestamp: $timestamp
           }]
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_record_verification() {
@@ -360,8 +379,7 @@ _state_record_verification() {
         | .next_action = (if $next_action == "" then .next_action else $next_action end)
         | .updated_at = $timestamp
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_increment_ticket_capability_grants() {
@@ -377,8 +395,7 @@ _state_increment_ticket_capability_grants() {
         | .capability_grant_count = ((.capability_grant_count // 0) + 1)
         | .updated_at = $timestamp
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
   jq -r --arg id "$ticket_id" '.tickets[$id].capability_grant_count' "$(_run_state_file)"
 }
 
@@ -417,41 +434,40 @@ _state_sync_result_metadata() {
         | .independent_verification = ($result.independent_verification // null)
         | .updated_at = $timestamp
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 # ── Run Outcome Writes ────────────────────────────────────────────────────────
-_state_record_run_spec_reevaluation() {
-  local reevaluation_json="$1"
+_state_prepare_run_finalization() {
   [[ -f "$(_run_state_file)" ]] || _state_init
 
   jq \
     --arg timestamp "$(_timestamp)" \
-    --argjson reevaluation "$reevaluation_json" \
     '
-      .run_verification.spec_reevaluation = ($reevaluation + {updated_at: $timestamp})
+      .ready_for_pr = false
+      | .finalization_pending = true
       | .updated_at = $timestamp
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
-_state_record_run_outcome() {
-  local goal_status="$1" ready_for_pr="$2" recovery_json="$3"
+_state_record_run_final_outcome() {
+  local reevaluation_json="$1" goal_status="$2" ready_for_pr="$3" recovery_json="$4"
   [[ -f "$(_run_state_file)" ]] || _state_init
 
   jq \
+    --arg timestamp "$(_timestamp)" \
     --arg goal_status "$goal_status" \
     --argjson ready_for_pr "$(if [[ "$ready_for_pr" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
+    --argjson reevaluation "$reevaluation_json" \
     --argjson recovery "$recovery_json" \
-    --arg timestamp "$(_timestamp)" \
     '
-      .goal_status = $goal_status
+      .run_verification.spec_reevaluation = ($reevaluation + {updated_at: $timestamp})
+      | .goal_status = $goal_status
       | .ready_for_pr = $ready_for_pr
       | .recovery = $recovery
+      | del(.finalization_pending)
       | .updated_at = $timestamp
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 _state_mark_ticket_phase() {
@@ -481,8 +497,7 @@ _state_mark_ticket_phase() {
             timestamp: $timestamp
           }]
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
 # ── Recovery Writes ───────────────────────────────────────────────────────────
@@ -518,6 +533,5 @@ _state_record_recovery() {
             timestamp: $timestamp
           }]
       )
-    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
-  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }

@@ -148,6 +148,20 @@ _path_normalize_abs() {
   printf '%s\n' "$normalized"
 }
 
+# Git for Windows may report a path through its drive-letter form while Bash
+# reaches the same directory through an MSYS mount such as /tmp. Convert both
+# forms to one absolute mixed-style identity before security comparisons.
+_path_identity_abs() {
+  local path
+
+  path="$(_path_normalize_abs "$1")" || return 1
+  if command -v cygpath > /dev/null 2>&1; then
+    cygpath -am "$path"
+  else
+    printf '%s\n' "$path"
+  fi
+}
+
 _path_relative_to() {
   local from="$1"
   local to="$2"
@@ -180,9 +194,167 @@ _path_within_dir() {
   local path="$1" parent="$2"
   local resolved_path resolved_parent
 
-  resolved_path="$(_path_normalize_abs "$path")"
-  resolved_parent="$(_path_normalize_abs "$parent")"
+  resolved_path="$(_path_identity_abs "$path")"
+  resolved_parent="$(_path_identity_abs "$parent")"
   [[ "$resolved_path" == "$resolved_parent" || "$resolved_path" == "$resolved_parent"/* ]]
+}
+
+_path_has_symlink_component_below_project() {
+  local target="$1" root current relative part
+  local -a _path_parts=()
+
+  root="$(_normalize_realpath_input "$PROJECT_ROOT")"
+  target="$(_normalize_realpath_input "$target")"
+  [[ "$target" == "$root" || "$target" == "$root"/* ]] || return 0
+  current="$root"
+  [[ ! -L "$current" ]] || return 0
+  relative="${target#"$root"}"
+  relative="${relative#/}"
+  IFS='/' read -r -a _path_parts <<< "$relative"
+  for part in "${_path_parts[@]}"; do
+    [[ -n "$part" ]] || continue
+    current="$current/$part"
+    [[ ! -L "$current" ]] || return 0
+  done
+  return 1
+}
+
+_git_worktree_is_clean() {
+  local worktree="$1" status
+
+  status="$(git -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" || return 1
+  [[ -z "$status" ]]
+}
+
+_git_worktree_inventory_fingerprint() {
+  local worktree="$1" temp_base temp_dir payload_file untracked_file ignored_file fingerprint link_target rc=0
+
+  temp_base="${TMPDIR:-${TEMP:-/tmp}}"
+  if _path_within_dir "$temp_base" "$worktree" 2>/dev/null; then
+    temp_base='/tmp'
+  fi
+  temp_dir="$(mktemp -d "$temp_base/g8ldfish-inventory.XXXXXX" 2>/dev/null)" || return 1
+  payload_file="$temp_dir/payload"
+  untracked_file="$temp_dir/untracked"
+  ignored_file="$temp_dir/ignored"
+
+  (
+    cd "$worktree" || exit 1
+    git ls-files --others --exclude-standard -z > "$untracked_file" || exit 1
+    git ls-files --others --ignored --exclude-standard -z > "$ignored_file" || exit 1
+    {
+      printf 'head\0'
+      git rev-parse --verify 'HEAD^{commit}' || exit 1
+      printf 'tracked\0'
+      git diff --binary HEAD -- || exit 1
+      printf 'untracked\0'
+      while IFS= read -r -d '' path; do
+        [[ -e "$path" || -L "$path" ]] || exit 1
+        printf '%s\0' "$path"
+        if [[ -L "$path" ]]; then
+          link_target="$(readlink "$path")" || exit 1
+          printf 'symlink\0%s\0' "$link_target" || exit 1
+        elif [[ -f "$path" ]]; then
+          git hash-object --no-filters -- "$path" || exit 1
+        else
+          printf 'nonregular\0'
+        fi
+      done < "$untracked_file"
+      printf 'ignored\0'
+      while IFS= read -r -d '' path; do
+        [[ -e "$path" || -L "$path" ]] || exit 1
+        printf '%s\0' "$path"
+        if [[ -L "$path" ]]; then
+          link_target="$(readlink "$path")" || exit 1
+          printf 'symlink\0%s\0' "$link_target" || exit 1
+        elif [[ -f "$path" ]]; then
+          git hash-object --no-filters -- "$path" || exit 1
+        else
+          printf 'nonregular\0'
+        fi
+      done < "$ignored_file"
+    } > "$payload_file"
+  ) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fingerprint="$(git hash-object --stdin < "$payload_file")" || rc=$?
+  fi
+  rm -rf "$temp_dir"
+  [[ "$rc" -eq 0 && -n "${fingerprint:-}" ]] || return 1
+  printf '%s\n' "$fingerprint"
+}
+
+_path_mode_bits() {
+  local path="$1" mode
+
+  mode="$(stat -c '%a' "$path" 2>/dev/null)" \
+    || mode="$(stat -f '%Lp' "$path" 2>/dev/null)" \
+    || return 1
+  printf '%s\n' "$mode"
+}
+
+# Hash every path, regular-file content, symlink target, and mode below a
+# boundary while pruning only explicitly disposable paths. This is detection,
+# not process containment; a mismatch is never repaired as authoritative state.
+_filesystem_boundary_fingerprint() {
+  local root="$1" exclusion relative path quoted_path mode content_hash link_target fingerprint rc=0
+  local temp_base temp_dir paths_file records_file sorted_file
+  local -a exclusions=("${@:2}") find_args=()
+
+  [[ -d "$root" && ! -L "$root" ]] || return 1
+  root="$(_path_normalize_abs "$root")" || return 1
+  temp_base="${TMPDIR:-${TEMP:-/tmp}}"
+  if _path_within_dir "$temp_base" "$root" 2>/dev/null; then
+    temp_base='/tmp'
+  fi
+  temp_dir="$(mktemp -d "$temp_base/g8ldfish-boundary.XXXXXX" 2>/dev/null)" || return 1
+  paths_file="$temp_dir/paths"
+  records_file="$temp_dir/records"
+  sorted_file="$temp_dir/sorted"
+
+  find_args=(. -xdev)
+  if [[ "${#exclusions[@]}" -gt 0 ]]; then
+    find_args+=( '(' )
+    for exclusion in "${exclusions[@]}"; do
+      _path_within_dir "$exclusion" "$root" || { rm -rf "$temp_dir"; return 1; }
+      relative="$(_path_relative_to "$root" "$exclusion")" || { rm -rf "$temp_dir"; return 1; }
+      [[ "$relative" != '.' ]] || { rm -rf "$temp_dir"; return 1; }
+      find_args+=( -path "./$relative" -o -path "./$relative/*" -o )
+    done
+    unset "find_args[$((${#find_args[@]} - 1))]"
+    find_args+=( ')' -prune -o )
+  fi
+  find_args+=( -mindepth 1 -print0 )
+
+  (cd "$root" && find "${find_args[@]}") > "$paths_file" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    : > "$records_file"
+    while IFS= read -r -d '' relative; do
+      path="$root/${relative#./}"
+      [[ -e "$path" || -L "$path" ]] || { rc=1; break; }
+      printf -v quoted_path '%q' "${relative#./}"
+      mode="$(_path_mode_bits "$path")" || { rc=1; break; }
+      if [[ -L "$path" ]]; then
+        link_target="$(readlink "$path")" || { rc=1; break; }
+        printf 'l %s %s %q\n' "$mode" "$quoted_path" "$link_target" >> "$records_file" || { rc=1; break; }
+      elif [[ -d "$path" ]]; then
+        printf 'd %s %s\n' "$mode" "$quoted_path" >> "$records_file" || { rc=1; break; }
+      elif [[ -f "$path" ]]; then
+        content_hash="$(git hash-object --no-filters -- "$path")" || { rc=1; break; }
+        printf 'f %s %s %s\n' "$mode" "$content_hash" "$quoted_path" >> "$records_file" || { rc=1; break; }
+      else
+        printf 'o %s %s\n' "$mode" "$quoted_path" >> "$records_file" || { rc=1; break; }
+      fi
+    done < "$paths_file"
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    LC_ALL=C sort "$records_file" > "$sorted_file" || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    fingerprint="$(git hash-object --stdin < "$sorted_file")" || rc=$?
+  fi
+  rm -rf "$temp_dir"
+  [[ "$rc" -eq 0 && -n "${fingerprint:-}" ]] || return 1
+  printf '%s\n' "$fingerprint"
 }
 
 # ── Worktree Archive And Cleanup ──────────────────────────────────────────────
@@ -254,6 +426,109 @@ _worktree_matches_assignment() {
   _path_within_dir "$worktree" "$(_orchestrator_worktrees_root)/$run_id" || return 1
   actual_branch="$(_linked_worktree_branch_from_path "$worktree")" || return 1
   [[ "$actual_branch" == "$expected_branch" ]]
+}
+
+_canonical_run_integration_worktree_path() {
+  local run_id="$1"
+  local lexical root canonical
+
+  lexical="$(_orchestrator_worktrees_root)/$run_id/integration"
+  _path_has_symlink_component_below_project "$lexical" && return 1
+  root="$(_path_normalize_abs "$(_orchestrator_worktrees_root)")"
+  canonical="$(_path_normalize_abs "$lexical")"
+  _path_within_dir "$canonical" "$root" || return 1
+  printf '%s\n' "$canonical"
+}
+
+_canonical_integration_worktree_invalid() {
+  CANONICAL_INTEGRATION_WORKTREE_ERROR="$1"
+  return 1
+}
+
+_canonical_integration_worktree_is_valid() {
+  local run_id="$1" branch="$2" expected_head="$3" worktree="$4"
+  local canonical actual_path actual_branch actual_head actual_root common_dir project_git_dir
+
+  CANONICAL_INTEGRATION_WORKTREE_ERROR=''
+  canonical="$(_canonical_run_integration_worktree_path "$run_id")" || {
+    _canonical_integration_worktree_invalid 'The canonical integration path was unsafe.'
+    return 1
+  }
+  [[ -n "$worktree" ]] || {
+    _canonical_integration_worktree_invalid 'Git did not assign the integration branch to a worktree.'
+    return 1
+  }
+  actual_path="$(_path_normalize_abs "$worktree")"
+  [[ "$(_path_identity_abs "$actual_path")" == "$(_path_identity_abs "$canonical")" ]] || {
+    _canonical_integration_worktree_invalid 'Git assigned the integration branch to a different path.'
+    return 1
+  }
+  actual_branch="$(_linked_worktree_branch_from_path "$actual_path" 2>/dev/null || true)"
+  [[ "$actual_branch" == "$branch" ]] || {
+    _canonical_integration_worktree_invalid 'The canonical worktree Git metadata named a different branch.'
+    return 1
+  }
+  actual_head="$(git -C "$actual_path" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  [[ "$actual_head" == "$expected_head" ]] || {
+    _canonical_integration_worktree_invalid 'The canonical worktree HEAD did not match the trusted integration commit.'
+    return 1
+  }
+  actual_root="$(git -C "$actual_path" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$actual_root" \
+    && "$(_path_identity_abs "$actual_root")" == "$(_path_identity_abs "$canonical")" ]] || {
+    _canonical_integration_worktree_invalid 'Git reported a different root for the canonical integration worktree.'
+    return 1
+  }
+  _git_worktree_is_clean "$actual_path" || {
+    _canonical_integration_worktree_invalid 'The canonical integration worktree contained uncommitted files.'
+    return 1
+  }
+  common_dir="$(git -C "$actual_path" rev-parse --git-common-dir 2>/dev/null || true)"
+  [[ -n "$common_dir" ]] || {
+    _canonical_integration_worktree_invalid 'The canonical worktree common Git directory could not be read.'
+    return 1
+  }
+  if [[ "$common_dir" != /* ]]; then
+    common_dir="$(cd "$actual_path" && _path_normalize_abs "$common_dir")"
+  else
+    common_dir="$(_path_normalize_abs "$common_dir")"
+  fi
+  project_git_dir="$(_path_normalize_abs "$(git -C "$PROJECT_ROOT" rev-parse --absolute-git-dir)")"
+  [[ "$(_path_identity_abs "$common_dir")" == "$(_path_identity_abs "$project_git_dir")" ]] || {
+    _canonical_integration_worktree_invalid 'The canonical worktree did not share the project Git directory.'
+    return 1
+  }
+}
+
+# Final review may create its missing canonical worktree, but it never removes or
+# reassigns an ambiguous checkout. Serialized runtime paths are not inputs here.
+_prepare_existing_integration_worktree_canonical() {
+  local run_id="$1" branch="$2" expected_head="$3"
+  local canonical assigned current_branch output
+
+  canonical="$(_canonical_run_integration_worktree_path "$run_id")" \
+    || _error 'The canonical integration worktree path is outside its owned root or crosses a symbolic link.'
+  current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
+  [[ "$current_branch" != "$branch" ]] \
+    || _error "Integration branch '$branch' is checked out in the main project worktree."
+  assigned="$(_worktree_path_for_branch "$branch" 2>/dev/null || true)"
+  if [[ -n "$assigned" ]]; then
+    _canonical_integration_worktree_is_valid "$run_id" "$branch" "$expected_head" "$assigned" \
+      || _error 'The integration branch is assigned to a noncanonical or invalid worktree.'
+  else
+    [[ ! -e "$canonical" ]] \
+      || _error "The canonical integration worktree path already exists without a valid Git assignment: $canonical"
+    mkdir -p "$(dirname "$canonical")"
+    if ! output="$(git -C "$PROJECT_ROOT" worktree add "$canonical" "$branch" 2>&1)"; then
+      _error "Could not create the canonical integration worktree for run $run_id: $output"
+    fi
+    _relativize_linked_worktree_metadata "$canonical"
+    assigned="$(_worktree_path_for_branch "$branch" 2>/dev/null || true)"
+    _canonical_integration_worktree_is_valid "$run_id" "$branch" "$expected_head" "$assigned" \
+      || _error 'The newly created canonical integration worktree failed Git assignment validation.'
+  fi
+
+  printf '%s\n' "$canonical"
 }
 
 _archived_worktree_branch_from_path() {
@@ -508,26 +783,23 @@ _run_integration_branch_for_id() {
   printf '%s\n' "${run_branch:-$summary_branch}"
 }
 
-_run_integration_dir_for_id() {
-  local run_id="$1" run_file summary_file
-
-  run_file="$(_orchestrator_runs_root)/$run_id/run.json"
-  summary_file="$(_orchestrator_runs_root)/$run_id/summary.json"
-  if [[ -f "$run_file" ]]; then
-    jq -r '.integration_dir // empty' "$run_file"
-  elif [[ -f "$summary_file" ]]; then
-    jq -r '.integration_dir // empty' "$summary_file"
-  fi
-}
-
 _cleanup_finalized_integration_git_state() {
   local run_id="$1" keep_branch="$2"
-  local branch dir
+  local branch canonical assigned branch_head
 
   branch="$(_run_integration_branch_for_id "$run_id")"
-  dir="$(_run_integration_dir_for_id "$run_id")"
-  if [[ -n "$dir" && -d "$dir" ]]; then
-    _cleanup_worktree_branch_pair "$dir" "$branch" "$keep_branch" "$run_id" 'integration'
+  canonical="$(_canonical_run_integration_worktree_path "$run_id")" \
+    || _error "Refusing to clean an unsafe canonical integration path for run $run_id."
+  assigned="$(_worktree_path_for_branch "$branch" 2>/dev/null || true)"
+  if [[ -n "$assigned" ]]; then
+    branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+    [[ -n "$branch_head" ]] \
+      || _error "Refusing to clean run $run_id because its integration branch head could not be proven."
+    _canonical_integration_worktree_is_valid "$run_id" "$branch" "$branch_head" "$assigned" \
+      || _error "Refusing to clean run $run_id because its integration worktree was not the canonical run-owned checkout. ${CANONICAL_INTEGRATION_WORKTREE_ERROR:-}"
+    _cleanup_worktree_branch_pair "$canonical" "$branch" "$keep_branch" "$run_id" 'integration'
+  elif [[ -e "$canonical" || -L "$canonical" ]]; then
+    _error "Refusing to clean run $run_id because its canonical integration path exists without a proven Git assignment."
   elif [[ "$keep_branch" != 'true' ]]; then
     _delete_branch_if_allowed "$branch"
   fi
@@ -715,6 +987,355 @@ _prepare_verifier_worktree() {
   git -C "$PROJECT_ROOT" worktree add -B "$branch" "$dir" "$commit_sha" > /dev/null 2>&1
   _relativize_linked_worktree_metadata "$dir"
   printf '%s\n%s\n' "$branch" "$dir"
+}
+
+_final_review_checkout_path() {
+  local run_id="$1" attempt="$2"
+  [[ "$run_id" =~ ^[0-9]+$ && "$attempt" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s/%s/final-review-attempt-%s\n' "$(_orchestrator_worktrees_root)" "$run_id" "$attempt"
+}
+
+_final_review_git() {
+  local isolated_home="$1" git_exec_dir git_binary
+  shift
+
+  mkdir -p "$isolated_home" || return 1
+  git_exec_dir="$(git --exec-path 2>/dev/null)" || return 1
+  git_binary="$git_exec_dir/git"
+  [[ -x "$git_binary" ]] || return 1
+  env -i \
+    PATH="$PATH" \
+    SYSTEMROOT="${SYSTEMROOT:-}" \
+    WINDIR="${WINDIR:-${SYSTEMROOT:-}}" \
+    TMPDIR="${TMPDIR:-${TEMP:-/tmp}}" \
+    TMP="${TMP:-${TEMP:-/tmp}}" \
+    TEMP="${TEMP:-${TMPDIR:-/tmp}}" \
+    HOME="$isolated_home" \
+    USERPROFILE="$isolated_home" \
+    XDG_CONFIG_HOME="$isolated_home/xdg" \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_SYSTEM=/dev/null \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    LC_ALL=C \
+    "$git_binary" \
+      -c core.hooksPath=/dev/null \
+      -c init.templateDir= \
+      -c core.attributesFile=/dev/null \
+      "$@"
+}
+
+_final_review_tree_is_checkout_safe() {
+  local commit_sha="$1" temp_base temp_dir tree_file record metadata tree_mode object_type path rc=0
+
+  temp_base="${TMPDIR:-${TEMP:-/tmp}}"
+  temp_dir="$(mktemp -d "$temp_base/g8ldfish-final-review-tree-check.XXXXXX" 2>/dev/null)" || return 1
+  tree_file="$temp_dir/tree"
+  git -C "$PROJECT_ROOT" ls-tree -r -z --full-tree "$commit_sha" > "$tree_file" 2>/dev/null || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    while IFS= read -r -d '' record; do
+      [[ "$record" == *$'\t'* ]] || { rc=1; break; }
+      metadata="${record%%$'\t'*}"
+      path="${record#*$'\t'}"
+      IFS=' ' read -r tree_mode object_type _ <<< "$metadata"
+      if [[ "$tree_mode" == '120000' || "$tree_mode" == '160000' || "$object_type" != 'blob' ]]; then
+        printf 'Final review cannot inspect tracked symbolic links or gitlinks safely: %s\n' "$path" >&2
+        rc=1
+        break
+      fi
+    done < "$tree_file"
+  fi
+  rm -rf "$temp_dir"
+  [[ "$rc" -eq 0 ]]
+}
+
+# Final review receives a standalone clone rather than a linked Git worktree.
+# Commits and ref updates in the review checkout therefore cannot move the
+# authoritative integration branch or expose other project worktree paths.
+_prepare_final_review_checkout() {
+  local run_id="$1" attempt="$2" commit_sha="$3"
+  local dir parent resolved_commit actual_head actual_root git_dir common_dir git_env_root
+
+  dir="$(_final_review_checkout_path "$run_id" "$attempt")" || {
+    printf 'Final review checkout selector was invalid.\n' >&2
+    return 1
+  }
+  parent="$(dirname "$dir")"
+  if _path_has_symlink_component_below_project "$dir"; then
+    printf 'Final review checkout path was outside the project or crossed a symbolic link.\n' >&2
+    return 1
+  fi
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    printf 'Final review checkout path already existed.\n' >&2
+    return 1
+  fi
+  mkdir -p "$parent" 2>/dev/null || {
+    printf 'Final review checkout parent could not be created.\n' >&2
+    return 1
+  }
+  if _path_has_symlink_component_below_project "$dir"; then
+    printf 'Final review checkout parent changed during preparation.\n' >&2
+    return 1
+  fi
+  resolved_commit="$(git -C "$PROJECT_ROOT" rev-parse --verify "${commit_sha}^{commit}" 2>/dev/null)" || {
+    printf 'Final review commit could not be resolved.\n' >&2
+    return 1
+  }
+  if [[ "$resolved_commit" != "$commit_sha" ]]; then
+    printf 'Final review commit did not resolve to the requested revision.\n' >&2
+    return 1
+  fi
+  _final_review_tree_is_checkout_safe "$resolved_commit" || return 1
+
+  git_env_root="$(mktemp -d "${TMPDIR:-${TEMP:-/tmp}}/g8ldfish-final-review-git.XXXXXX" 2>/dev/null)" || {
+    printf 'Final review isolated Git environment could not be created.\n' >&2
+    return 1
+  }
+
+  if ! _final_review_git "$git_env_root/home" clone --quiet --local --no-hardlinks --no-checkout -- "$PROJECT_ROOT" "$dir" >/dev/null 2>&1; then
+    [[ ! -L "$dir" ]] && rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review standalone clone could not be created.\n' >&2
+    return 1
+  fi
+  if ! _final_review_git "$git_env_root/home" -C "$dir" remote remove origin >/dev/null 2>&1 \
+    || ! _final_review_git "$git_env_root/home" -C "$dir" checkout --quiet --detach "$resolved_commit"; then
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review standalone clone could not detach at the requested revision.\n' >&2
+    return 1
+  fi
+
+  actual_head="$(_final_review_git "$git_env_root/home" -C "$dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || {
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout HEAD could not be read after cloning.\n' >&2
+    return 1
+  }
+  actual_root="$(_final_review_git "$git_env_root/home" -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || {
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout root could not be read after cloning.\n' >&2
+    return 1
+  }
+  git_dir="$(_final_review_git "$git_env_root/home" -C "$dir" rev-parse --git-dir 2>/dev/null)" || {
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout Git directory could not be read after cloning.\n' >&2
+    return 1
+  }
+  common_dir="$(_final_review_git "$git_env_root/home" -C "$dir" rev-parse --git-common-dir 2>/dev/null)" || {
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout common Git directory could not be read after cloning.\n' >&2
+    return 1
+  }
+  if [[ "$actual_head" != "$resolved_commit" ]]; then
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout HEAD changed during preparation.\n' >&2
+    return 1
+  fi
+  if [[ ! "$actual_root" -ef "$dir" ]]; then
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout root did not match its isolated destination.\n' >&2
+    return 1
+  fi
+  if [[ ! -d "$dir/.git" || -L "$dir/.git" || "$git_dir" != '.git' || "$common_dir" != '.git' ]]; then
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout shared Git metadata with another worktree.\n' >&2
+    return 1
+  fi
+  if [[ -n "$(_final_review_git "$git_env_root/home" -C "$dir" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)" ]]; then
+    rm -rf "$dir" 2>/dev/null
+    rm -rf "$git_env_root"
+    printf 'Final review checkout was not clean immediately after cloning.\n' >&2
+    return 1
+  fi
+  rm -rf "$git_env_root"
+
+  printf '%s\n' "$dir"
+}
+
+_final_review_tracked_checkout_fingerprint() {
+  local checkout="$1" expected_head="$2" temp_base temp_dir tree_file records_file
+  local record metadata path tree_mode object_type expected_oid actual_path actual_mode actual_oid fingerprint rc=0
+
+  temp_base="${TMPDIR:-${TEMP:-/tmp}}"
+  if _path_within_dir "$temp_base" "$checkout" 2>/dev/null; then
+    temp_base='/tmp'
+  fi
+  temp_dir="$(mktemp -d "$temp_base/g8ldfish-final-review-tree.XXXXXX" 2>/dev/null)" || return 1
+  tree_file="$temp_dir/tree"
+  records_file="$temp_dir/records"
+  git -C "$checkout" ls-tree -r -z --full-tree "$expected_head" > "$tree_file" 2>/dev/null || rc=$?
+  : > "$records_file"
+
+  if [[ "$rc" -eq 0 ]]; then
+    while IFS= read -r -d '' record; do
+      [[ "$record" == *$'\t'* ]] || { rc=1; break; }
+      metadata="${record%%$'\t'*}"
+      path="${record#*$'\t'}"
+      IFS=' ' read -r tree_mode object_type expected_oid <<< "$metadata"
+      [[ -n "$path" && "$path" != /* && "$path" != '..' && "$path" != ../* && "$path" != */../* ]] || { rc=1; break; }
+      actual_path="$checkout/$path"
+      actual_mode='absent'
+      actual_oid=''
+
+      case "$tree_mode:$object_type" in
+        100*:blob)
+          [[ -f "$actual_path" && ! -L "$actual_path" ]] || { rc=1; break; }
+          actual_oid="$(git hash-object --no-filters -- "$actual_path")" || { rc=1; break; }
+          actual_mode="$(_path_mode_bits "$actual_path")" || { rc=1; break; }
+          ;;
+        *)
+          rc=1
+          break
+          ;;
+      esac
+      # The trusted tree supplies path, type, mode, and blob identity. Record the
+      # checkout's raw bytes separately because checkout filters such as
+      # core.autocrlf may legitimately differ from the committed blob bytes.
+      # Comparing this combined baseline after review still detects mutations
+      # hidden from the index (for example, skip-worktree changes).
+      printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$path" "$tree_mode" "$object_type" "$expected_oid" "$actual_mode" "$actual_oid" >> "$records_file" || { rc=1; break; }
+    done < "$tree_file"
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    fingerprint="$(git hash-object --stdin < "$records_file")" || rc=$?
+  fi
+  rm -rf "$temp_dir"
+  [[ "$rc" -eq 0 && -n "${fingerprint:-}" ]] || return 1
+  printf '%s\n' "$fingerprint"
+}
+
+_final_review_checkout_integrity_error() {
+  local checkout="$1" expected_head="$2" expected_metadata_fingerprint="${3:-}" expected_tracked_fingerprint="${4:-}" expected_filesystem_fingerprint="${5:-}"
+  local actual_head status_output topology_error metadata_fingerprint tracked_fingerprint filesystem_fingerprint
+
+  topology_error="$(_final_review_checkout_topology_error "$checkout")"
+  if [[ -n "$topology_error" ]]; then
+    printf '%s' "$topology_error"
+    return 0
+  fi
+  metadata_fingerprint="$(_final_review_checkout_metadata_fingerprint "$checkout" 2>/dev/null || true)"
+  if [[ -z "$expected_metadata_fingerprint" || -z "$metadata_fingerprint" || "$metadata_fingerprint" != "$expected_metadata_fingerprint" ]]; then
+    printf 'Final reviewer changed or obscured standalone checkout Git metadata.'
+    return 0
+  fi
+
+  actual_head="$(git -C "$checkout" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || {
+    printf 'Final review checkout HEAD could not be read.'
+    return 0
+  }
+  if [[ "$actual_head" != "$expected_head" ]]; then
+    printf 'Final reviewer committed or checked out a different revision.'
+    return 0
+  fi
+  tracked_fingerprint="$(_final_review_tracked_checkout_fingerprint "$checkout" "$expected_head" 2>/dev/null || true)"
+  if [[ -z "$expected_tracked_fingerprint" || -z "$tracked_fingerprint" || "$tracked_fingerprint" != "$expected_tracked_fingerprint" ]]; then
+    printf 'Final reviewer changed tracked checkout bytes, paths, or modes relative to the reviewed commit.'
+    return 0
+  fi
+  filesystem_fingerprint="$(_filesystem_boundary_fingerprint "$checkout" "$checkout/.git" 2>/dev/null || true)"
+  if [[ -z "$expected_filesystem_fingerprint" || -z "$filesystem_fingerprint" || "$filesystem_fingerprint" != "$expected_filesystem_fingerprint" ]]; then
+    printf 'Final reviewer changed standalone checkout filesystem state.'
+    return 0
+  fi
+  status_output="$(git -C "$checkout" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null)" || {
+    printf 'Final review checkout inventory could not be inspected.'
+    return 0
+  }
+  if [[ -n "$status_output" ]]; then
+    printf 'Final reviewer created tracked, staged, untracked, or ignored worktree state.'
+    return 0
+  fi
+  printf ''
+}
+
+_final_review_checkout_topology_error() {
+  local checkout="$1" actual_root git_dir common_dir inside bare worktree_output worktree_count worktree_path
+
+  [[ -d "$checkout" && ! -L "$checkout" && -d "$checkout/.git" && ! -L "$checkout/.git" ]] || {
+    printf 'Final review checkout or its private Git directory was replaced.'
+    return 0
+  }
+  _path_has_symlink_component_below_project "$checkout" && {
+    printf 'Final review checkout path crossed a symbolic link.'
+    return 0
+  }
+  actual_root="$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" || {
+    printf 'Final review checkout root could not be read.'
+    return 0
+  }
+  git_dir="$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null)" || {
+    printf 'Final review checkout Git directory could not be read.'
+    return 0
+  }
+  common_dir="$(git -C "$checkout" rev-parse --git-common-dir 2>/dev/null)" || {
+    printf 'Final review checkout common Git directory could not be read.'
+    return 0
+  }
+  [[ "$common_dir" == /* ]] || common_dir="$checkout/$common_dir"
+  inside="$(git -C "$checkout" rev-parse --is-inside-work-tree 2>/dev/null)" || inside='false'
+  bare="$(git -C "$checkout" rev-parse --is-bare-repository 2>/dev/null)" || bare='true'
+  if [[ "$(_path_identity_abs "$actual_root")" != "$(_path_identity_abs "$checkout")" \
+    || "$(_path_identity_abs "$git_dir")" != "$(_path_identity_abs "$checkout/.git")" \
+    || "$(_path_identity_abs "$common_dir")" != "$(_path_identity_abs "$checkout/.git")" \
+    || "$inside" != 'true' || "$bare" != 'false' ]]; then
+    printf 'Final review checkout no longer had standalone repository topology.'
+    return 0
+  fi
+  if git -C "$checkout" symbolic-ref -q HEAD >/dev/null 2>&1; then
+    printf 'Final reviewer attached the checkout to a branch.'
+    return 0
+  fi
+  worktree_output="$(git -C "$checkout" worktree list --porcelain 2>/dev/null)" || {
+    printf 'Final review checkout worktree topology could not be read.'
+    return 0
+  }
+  worktree_count="$(printf '%s\n' "$worktree_output" | awk '$1 == "worktree" { count++ } END { print count + 0 }')"
+  worktree_path="$(printf '%s\n' "$worktree_output" | awk '$1 == "worktree" { sub(/^worktree /, ""); print; exit }')"
+  if [[ "$worktree_count" != '1' || "$(_path_identity_abs "$worktree_path")" != "$(_path_identity_abs "$checkout")" ]]; then
+    printf 'Final reviewer changed standalone checkout worktree topology.'
+    return 0
+  fi
+  printf ''
+}
+
+_final_review_checkout_metadata_fingerprint() {
+  local checkout="$1" topology_error git_files_fingerprint
+
+  topology_error="$(_final_review_checkout_topology_error "$checkout")"
+  [[ -z "$topology_error" ]] || return 1
+  git_files_fingerprint="$(_filesystem_boundary_fingerprint "$checkout/.git" "$checkout/.git/index")" || return 1
+  {
+    printf 'git-files\0%s\0' "$git_files_fingerprint"
+    printf 'head\0'
+    git -C "$checkout" rev-parse --verify 'HEAD^{commit}' || return 1
+    printf 'refs\0'
+    git -C "$checkout" for-each-ref --format='%(refname)%00%(objectname)' || return 1
+    printf 'config\0'
+    git -C "$checkout" config --local --null --list || return 1
+    printf 'worktrees\0'
+    git -C "$checkout" worktree list --porcelain || return 1
+    printf 'remotes\0'
+    git -C "$checkout" remote || return 1
+    printf 'shallow\0'
+    git -C "$checkout" rev-parse --is-shallow-repository || return 1
+  } | git hash-object --stdin
+}
+
+_remove_final_review_checkout() {
+  local run_id="$1" attempt="$2" checkout="$3" expected
+
+  expected="$(_final_review_checkout_path "$run_id" "$attempt")" || return 1
+  [[ "$(_path_identity_abs "$checkout")" == "$(_path_identity_abs "$expected")" ]] || return 1
+  _path_has_symlink_component_below_project "$checkout" && return 1
+  [[ ! -L "$checkout" ]] || return 1
+  rm -rf "$checkout" >/dev/null 2>&1 || return 1
+  [[ ! -e "$checkout" && ! -L "$checkout" ]]
 }
 
 # ── Commit And Integration ────────────────────────────────────────────────────

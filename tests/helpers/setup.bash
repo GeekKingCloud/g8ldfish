@@ -71,6 +71,7 @@ setup_test_repo() {
   export ORCHESTRATOR_TEST_ADAPTER_BODY_FILE="$ORCHESTRATOR_REPO/tests/helpers/stub-adapter.bash"
   export ORCHESTRATOR_TEST_ADAPTER_STORE_FILE="$TEST_ROOT/stub-adapter/tickets.json"
   export ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG="$TEST_ROOT/stub-adapter/operations.jsonl"
+  export G8LDFISH_TEST_REVIEW_WORKER_PATH="$TEST_ROOT/final-review-worker.sh"
   export G8LDFISH_ROOT="$PROJECT_ROOT/.g8ldfish"
   export CONFIG_ROOT="$G8LDFISH_ROOT"
   export CONFIG_FILE="$G8LDFISH_ROOT/config.env"
@@ -107,10 +108,13 @@ SCRIPT
 set -euo pipefail
 
 if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
-  printf '{"managed":false,"json_stream":false,"session_resume":false}\n'
+  printf '{"managed":false,"json_stream":false,"session_resume":false,"read_only_containment":true,"read_only_containment_kind":"test_fixture"}\n'
   exit 0
 fi
 
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" == "reevaluate" ]]; then
+  exec "${G8LDFISH_TEST_REVIEW_WORKER_PATH:?missing external final-review worker}"
+fi
 exec "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh"
@@ -421,6 +425,8 @@ exit "\$worker_status"
 EOF
   chmod +x "$PROJECT_ROOT/worker.sh"
   chmod +x "$worker_body_file"
+  cp "$PROJECT_ROOT/worker.sh" "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
+  chmod +x "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
 }
 
 # ── Managed Coding-Agent CLI Fixture ──────────────────────────────────────────

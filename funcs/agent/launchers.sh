@@ -671,6 +671,21 @@ _launcher_capabilities_json() {
   printf '%s\n' "$output" | jq -c '.'
 }
 
+_final_review_adapter_capabilities_json() (
+  local output shell_path
+
+  _load_orchestrator_coding_agent
+  shell_path="${BASH:-bash}"
+  output="$(ORCHESTRATOR_LAUNCHER_SELF_TEST=1 "$shell_path" "$SELECTED_CODING_AGENT_RUNNER_FILE" 2>/dev/null)" || return 1
+  printf '%s\n' "$output" | jq -ce '
+    select(
+      type == "object"
+      and (.read_only_containment == true)
+      and ((.read_only_containment_kind // "") | type == "string" and length > 0 and . != "none")
+    )
+  '
+)
+
 # ── Managed Coding-Agent Commands ─────────────────────────────────────────────
 _build_managed_coding_agent_command() {
   local cmd="$1"
@@ -1061,7 +1076,7 @@ _run_ai_agent_command() {
 
 _run_ai_agent_command_cleaning_integration_worktree() {
   local worktree="$1" soft_timeout_seconds="$2" log_file="$3" agent_id="$4" phase="$5" primary_report_file="${6:-}" secondary_report_file="${7:-}" label="$8"
-  local rc=0 cleanup_worktree='false'
+  local rc=0 cleanup_worktree='false' mutation_detected='false'
 
   case "$worktree" in
     "$ORCHESTRATOR_ROOT"/worktrees/*/integration)
@@ -1069,14 +1084,28 @@ _run_ai_agent_command_cleaning_integration_worktree() {
       ;;
   esac
 
+  if [[ "$cleanup_worktree" == 'true' ]] && ! _git_worktree_is_clean "$worktree"; then
+    printf 'Error: %s requires a clean integration worktree; existing changes were preserved.\n' "$label" >> "$log_file"
+    return 87
+  fi
+
   if _run_ai_agent_command "$soft_timeout_seconds" "$log_file" "$agent_id" "$phase" "$primary_report_file" "$secondary_report_file" "$label"; then
     rc=0
   else
     rc=$?
   fi
-  if [[ "$cleanup_worktree" == 'true' && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]]; then
-    git -C "$worktree" reset --hard HEAD > /dev/null 2>&1 || true
-    git -C "$worktree" clean -fd > /dev/null 2>&1 || true
+  if [[ "$cleanup_worktree" == 'true' && ( -d "$worktree/.git" || -f "$worktree/.git" ) ]] && ! _git_worktree_is_clean "$worktree"; then
+    mutation_detected='true'
+    if ! git -C "$worktree" reset --hard HEAD > /dev/null 2>&1 \
+      || ! git -C "$worktree" clean -fd > /dev/null 2>&1 \
+      || ! _git_worktree_is_clean "$worktree"; then
+      printf 'Error: %s modified the integration worktree and Goldfish could not restore the exact reviewed commit.\n' "$label" >> "$log_file"
+      return 88
+    fi
+  fi
+  if [[ "$mutation_detected" == 'true' ]]; then
+    printf 'Error: %s modified the integration worktree; its result was rejected and the owned worktree was restored.\n' "$label" >> "$log_file"
+    return 86
   fi
   return "$rc"
 }
@@ -1236,21 +1265,303 @@ _run_verifier_agent() {
   )
 }
 
+_final_review_packet_path() {
+  local attempt="$1"
+  [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s/tmp/final-review/attempt-%s\n' "$RUN_DIR" "$attempt"
+}
+
+_final_review_copy_input() {
+  local source_file="$1" destination_file="$2"
+
+  _path_has_symlink_component_below_project "$source_file" && return 1
+  [[ ! -L "$source_file" ]] || return 1
+  if [[ -e "$source_file" ]]; then
+    [[ -f "$source_file" ]] || return 1
+    _final_review_publish_file "$source_file" "$destination_file"
+  else
+    printf '' | _final_review_atomic_replace_artifact "$destination_file"
+  fi
+}
+
+_final_review_files_content_seal() {
+  local label path content_hash
+
+  (($# > 0 && $# % 2 == 0)) || return 1
+  while (($# > 0)); do
+    label="$1"
+    path="$2"
+    shift 2
+    _path_has_symlink_component_below_project "$path" && return 1
+    [[ ! -L "$path" ]] || return 1
+    if [[ -e "$path" ]]; then
+      [[ -f "$path" ]] || return 1
+      content_hash="$(git hash-object --no-filters -- "$path")" || return 1
+    else
+      content_hash="$(printf '' | git hash-object --stdin)" || return 1
+    fi
+    printf '%s\0%s\0' "$label" "$content_hash"
+  done | git hash-object --stdin
+}
+
+_final_review_source_inputs_content_seal() {
+  _final_review_files_content_seal \
+    spec "$(_shared_spec_file)" \
+    project_context "$(_shared_project_context_current_file)" \
+    changelog "$(_shared_changelog_file)" \
+    research "$(_shared_research_file)" \
+    state "$(_run_state_file)" \
+    synthesis "$(_run_synthesis_file)"
+}
+
+_final_review_packet_inputs_content_seal() {
+  local packet_root="$1"
+  _final_review_files_content_seal \
+    spec "$packet_root/input/spec.md" \
+    project_context "$packet_root/input/project-context.md" \
+    changelog "$packet_root/input/changelog.md" \
+    research "$packet_root/input/research.md" \
+    state "$packet_root/input/state.json" \
+    synthesis "$packet_root/input/synthesis.md"
+}
+
+_final_review_reserve_canonical_artifact() {
+  local target="$1"
+
+  _path_has_symlink_component_below_project "$target" && return 1
+  [[ ! -L "$target" ]] || return 1
+  if [[ -e "$target" ]]; then
+    [[ -f "$target" ]]
+    return $?
+  fi
+  mkdir -p "$(dirname "$target")" 2>/dev/null || return 1
+  _path_has_symlink_component_below_project "$target" && return 1
+  (umask 077; set -o noclobber; : > "$target") 2>/dev/null
+}
+
+_final_review_atomic_replace_artifact() {
+  local target="$1" tmp
+
+  _path_has_symlink_component_below_project "$target" && return 1
+  [[ ! -L "$target" ]] || return 1
+  if [[ -e "$target" && ! -f "$target" ]]; then
+    return 1
+  fi
+  mkdir -p "$(dirname "$target")" 2>/dev/null || return 1
+  tmp="$(mktemp "${target}.final-review.XXXXXX" 2>/dev/null)" || return 1
+  [[ -f "$tmp" && ! -L "$tmp" ]] || { rm -f "$tmp" 2>/dev/null; return 1; }
+  if ! cat > "$tmp"; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
+  if _path_has_symlink_component_below_project "$target" || [[ -L "$target" ]] || [[ -e "$target" && ! -f "$target" ]]; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
+  mv -f "$tmp" "$target" 2>/dev/null
+}
+
+_final_review_publish_file() {
+  local source_file="$1" target="$2"
+
+  _path_has_symlink_component_below_project "$source_file" && return 1
+  [[ -f "$source_file" && ! -L "$source_file" ]] || return 1
+  _final_review_atomic_replace_artifact "$target" < "$source_file"
+}
+
+_final_review_append_text() {
+  local target="$1" text="$2"
+
+  _path_has_symlink_component_below_project "$target" && return 1
+  [[ -f "$target" && ! -L "$target" ]] || return 1
+  {
+    cat "$target" || exit 1
+    printf '%s' "$text"
+  } | _final_review_atomic_replace_artifact "$target"
+}
+
+_final_review_append_file() {
+  local target="$1" source_file="$2"
+
+  _path_has_symlink_component_below_project "$source_file" && return 1
+  [[ -f "$source_file" && ! -L "$source_file" ]] || return 1
+  _path_has_symlink_component_below_project "$target" && return 1
+  [[ -f "$target" && ! -L "$target" ]] || return 1
+  {
+    cat "$target" || exit 1
+    cat "$source_file" || exit 1
+  } | _final_review_atomic_replace_artifact "$target"
+}
+
+_final_review_write_report_from_json() {
+  local reevaluation_json="$1" target="$2" tmp
+
+  _final_review_reserve_canonical_artifact "$target" || return 1
+  tmp="$(mktemp "${target}.render.XXXXXX" 2>/dev/null)" || return 1
+  if ! _write_spec_reevaluation_report_from_json "$reevaluation_json" "$tmp" \
+    || ! _final_review_publish_file "$tmp" "$target"; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
+  rm -f "$tmp"
+}
+
+_prepare_final_review_packet() {
+  local attempt="$1" packet_root packet_parent source_seal_before source_seal_after packet_source_seal
+
+  packet_root="$(_final_review_packet_path "$attempt")" || return 1
+  packet_parent="$(dirname "$packet_root")"
+  _path_has_symlink_component_below_project "$packet_root" && return 1
+  [[ ! -e "$packet_root" && ! -L "$packet_root" ]] || return 1
+  mkdir -p "$packet_parent" 2>/dev/null || return 1
+  _path_has_symlink_component_below_project "$packet_root" && return 1
+  mkdir "$packet_root" 2>/dev/null || return 1
+  mkdir "$packet_root/input" "$packet_root/output" "$packet_root/temp" 2>/dev/null || return 1
+
+  source_seal_before="$(_final_review_source_inputs_content_seal)" || {
+    _remove_final_review_packet "$attempt" "$packet_root" || true
+    return 1
+  }
+
+  if ! {
+    _final_review_copy_input "$(_shared_spec_file)" "$packet_root/input/spec.md" \
+      && _final_review_copy_input "$(_shared_project_context_current_file)" "$packet_root/input/project-context.md" \
+      && _final_review_copy_input "$(_shared_changelog_file)" "$packet_root/input/changelog.md" \
+      && _final_review_copy_input "$(_shared_research_file)" "$packet_root/input/research.md" \
+      && _final_review_copy_input "$(_run_state_file)" "$packet_root/input/state.json" \
+      && _final_review_copy_input "$(_run_synthesis_file)" "$packet_root/input/synthesis.md"
+  }; then
+    _remove_final_review_packet "$attempt" "$packet_root" || true
+    return 1
+  fi
+
+  packet_source_seal="$(_final_review_packet_inputs_content_seal "$packet_root")" || {
+    _remove_final_review_packet "$attempt" "$packet_root" || true
+    return 1
+  }
+  source_seal_after="$(_final_review_source_inputs_content_seal)" || {
+    _remove_final_review_packet "$attempt" "$packet_root" || true
+    return 1
+  }
+  if [[ "$source_seal_before" != "$source_seal_after" || "$source_seal_before" != "$packet_source_seal" ]]; then
+    _remove_final_review_packet "$attempt" "$packet_root" || true
+    return 1
+  fi
+
+  printf '%s\n' "$packet_root"
+}
+
+_write_private_final_review_prompt() {
+  local source_prompt="$1" destination_prompt="$2" packet_root="$3"
+  local rendered
+
+  rendered="$(cat "$source_prompt")" || return 1
+  rendered="${rendered//"$(_shared_spec_file)"/"$packet_root/input/spec.md"}"
+  rendered="${rendered//"$(_shared_project_context_current_file)"/"$packet_root/input/project-context.md"}"
+  rendered="${rendered//"$(_shared_changelog_file)"/"$packet_root/input/changelog.md"}"
+  rendered="${rendered//"$(_shared_research_file)"/"$packet_root/input/research.md"}"
+  rendered="${rendered//"$(_run_state_file)"/"$packet_root/input/state.json"}"
+  rendered="${rendered//"$(_run_synthesis_file)"/"$packet_root/input/synthesis.md"}"
+  printf '%s\n' "$rendered" | _final_review_atomic_replace_artifact "$destination_prompt"
+}
+
+_final_review_packet_seal() {
+  local packet_root="$1" relative path prompt_hash prompt_mode input_mode input_fingerprint
+  local -a immutable_paths=(
+    'prompt.md'
+    'input/spec.md'
+    'input/project-context.md'
+    'input/changelog.md'
+    'input/research.md'
+    'input/state.json'
+    'input/synthesis.md'
+  )
+
+  for relative in "${immutable_paths[@]}"; do
+    path="$packet_root/$relative"
+    _path_has_symlink_component_below_project "$path" && return 1
+    [[ -f "$path" && ! -L "$path" ]] || return 1
+  done
+  input_fingerprint="$(_filesystem_boundary_fingerprint "$packet_root/input")" || return 1
+  input_mode="$(_path_mode_bits "$packet_root/input")" || return 1
+  prompt_hash="$(git hash-object --no-filters -- "$packet_root/prompt.md")" || return 1
+  prompt_mode="$(_path_mode_bits "$packet_root/prompt.md")" || return 1
+  printf 'input\0%s\0%s\0prompt\0%s\0%s\0' "$input_mode" "$input_fingerprint" "$prompt_mode" "$prompt_hash" \
+    | git hash-object --stdin
+}
+
+_final_review_packet_integrity_error() {
+  local packet_root="$1" json_file="$2" report_file="$3" expected_seal="${4:-}"
+  local symlink_path actual_seal
+
+  _path_has_symlink_component_below_project "$packet_root" && {
+    printf 'Final review packet path crossed a symbolic link.'
+    return 0
+  }
+  [[ -d "$packet_root" && ! -L "$packet_root" ]] || {
+    printf 'Final review packet directory was replaced or removed.'
+    return 0
+  }
+  symlink_path="$(find "$packet_root" -type l -print -quit 2>/dev/null)" || {
+    printf 'Final review packet inventory could not be inspected.'
+    return 0
+  }
+  if [[ -n "$symlink_path" ]]; then
+    printf 'Final reviewer created a symbolic link in coordinator-owned output or temp state.'
+    return 0
+  fi
+  if [[ -e "$json_file" && ! -f "$json_file" ]] || [[ -e "$report_file" && ! -f "$report_file" ]]; then
+    printf 'Final reviewer replaced a coordinator-owned output with a non-regular file.'
+    return 0
+  fi
+  actual_seal="$(_final_review_packet_seal "$packet_root" 2>/dev/null || true)"
+  if [[ -z "$expected_seal" || -z "$actual_seal" || "$actual_seal" != "$expected_seal" ]]; then
+    printf 'Final reviewer changed or obscured sealed packet inputs or prompt.'
+    return 0
+  fi
+  printf ''
+}
+
+_remove_final_review_packet() {
+  local attempt="$1" packet_root="$2" expected
+
+  expected="$(_final_review_packet_path "$attempt")" || return 1
+  [[ "$(_path_identity_abs "$packet_root")" == "$(_path_identity_abs "$expected")" ]] || return 1
+  _path_has_symlink_component_below_project "$packet_root" && return 1
+  [[ ! -L "$packet_root" ]] || return 1
+  rm -rf "$packet_root" >/dev/null 2>&1 || return 1
+  [[ ! -e "$packet_root" && ! -L "$packet_root" ]]
+}
+
 _run_reevaluation_agent() {
-  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6" timeout_seconds="${7:-${SYNTHESIS_TIMEOUT:-300}}"
+  local worktree="$1" prompt_file="$2" log_file="$3" agent_id="$4" reevaluation_json_file="$5" reevaluation_report_file="$6" timeout_seconds="${7:-${SYNTHESIS_TIMEOUT:-300}}" packet_root="$8" attempt="${9:-1}" reviewed_commit_sha="${10:-}"
 
   [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
 
   (
     _load_orchestrator_coding_agent
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
-    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    PROJECT_ROOT="$worktree"
+    CONFIG_ROOT="$packet_root/input"
+    ORCHESTRATOR_ROOT="$packet_root/runtime"
+    RUN_DIR="$packet_root"
+    INTEGRATION_DIR=''
+    INTEGRATION_BRANCH=''
+    G8LDFISH_ROOT="$packet_root/config"
+    CONFIG_FILE="$packet_root/config.env"
+    WORKER_ROOT="$packet_root/runtime/worker"
+    AGENT_TEMP_ROOT="$packet_root/runtime/worker/temp"
+    mkdir -p "$ORCHESTRATOR_ROOT" "$WORKER_ROOT" "$AGENT_TEMP_ROOT"
+    export -n PROJECT_ROOT CONFIG_ROOT ORCHESTRATOR_ROOT RUN_DIR INTEGRATION_DIR INTEGRATION_BRANCH 2>/dev/null || true
+    export -n G8LDFISH_ROOT CONFIG_FILE WORKER_ROOT AGENT_TEMP_ROOT 2>/dev/null || true
+    unset ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE ORCHESTRATOR_REQUESTS_DIR ORCHESTRATOR_TICKET_SCRATCHPAD_DIR
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
+    export ORCHESTRATOR_CONFIG_ROOT="$packet_root/input"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
-    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
-    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
-    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
-    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
-    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
+    export ORCHESTRATOR_RUN_DIR="$packet_root"
+    export ORCHESTRATOR_RUN_STATE_FILE="$packet_root/input/state.json"
+    export ORCHESTRATOR_SCRATCHPAD_DIR="$packet_root/temp"
+    export ORCHESTRATOR_SYNTHESIS_FILE="$packet_root/input/synthesis.md"
+    export ORCHESTRATOR_SPEC_FILE="$packet_root/input/spec.md"
     export ORCHESTRATOR_REEVALUATION_JSON_FILE="$reevaluation_json_file"
     export ORCHESTRATOR_REEVALUATION_REPORT_FILE="$reevaluation_report_file"
     export ORCHESTRATOR_WORKTREE="$worktree"
@@ -1258,9 +1569,17 @@ _run_reevaluation_agent() {
     export ORCHESTRATOR_AGENT_ID="$agent_id"
     export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="reevaluate"
+    export ORCHESTRATOR_ATTEMPT="$attempt"
+    export ORCHESTRATOR_REVIEWED_COMMIT_SHA="$reviewed_commit_sha"
+    export ORCHESTRATOR_ACTIVE_POLICY_MODE="approval-aware"
+    export ORCHESTRATOR_TEMP_ROOT="$packet_root/temp"
     export ORCHESTRATOR_TIMEOUT="$timeout_seconds"
+    export TMPDIR="$packet_root/temp"
+    export TMP="$packet_root/temp"
+    export TEMP="$packet_root/temp"
+    _export_git_safe_directories "$worktree" "$packet_root"
     cd "$worktree"
-    _run_ai_agent_command_cleaning_integration_worktree "$worktree" "$timeout_seconds" "$log_file" "$agent_id" 'reevaluate' "$reevaluation_report_file" '' 'Spec reevaluation worker'
+    _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" 'reevaluate' "$reevaluation_report_file" '' 'Spec reevaluation worker'
   )
 }
 
@@ -1342,8 +1661,12 @@ _run_spec_reevaluation() {
   local worktree="$1" processed_json="$2" failed_json="$3" blocked_json="$4"
   local prompt_file log_file reevaluation_json_file reevaluation_report_file reevaluation_agent_id
   local attempt_json_file attempt_report_file
-  local reevaluation_rc reevaluation_json timeout_meta_file timeout_meta_json summary_text pr_summary
+  local reevaluation_rc reevaluation_json timeout_meta_file timeout_meta_json summary_text pr_summary infrastructure_error
   local max_attempts attempt timeout_seconds attempts_json attempt_json attempt_status
+  local packet_root private_prompt_file private_json_file private_report_file private_log_file review_checkout review_head prepare_error_file
+  local checkout_error packet_error authoritative_head authoritative_fingerprint_before authoritative_fingerprint_after
+  local review_metadata_fingerprint review_tracked_fingerprint review_filesystem_fingerprint packet_seal boundary_fingerprint_before boundary_fingerprint_after timeout_meta_root
+  local source_prompt_file source_seal packet_source_seal adapter_capabilities_json containment_kind canonical_artifacts_safe='true' attempt_artifacts_safe
 
   prompt_file="$RUN_DIR/notes/spec-reevaluation.prompt.md"
   log_file="$RUN_DIR/logs/spec-reevaluation.log"
@@ -1355,8 +1678,10 @@ _run_spec_reevaluation() {
     max_attempts=3
   fi
 
-  rm -f "$reevaluation_json_file"
-  : > "$reevaluation_report_file"
+  if ! _final_review_reserve_canonical_artifact "$reevaluation_json_file" \
+    || ! _final_review_reserve_canonical_artifact "$reevaluation_report_file"; then
+    canonical_artifacts_safe='false'
+  fi
 
   for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     timeout_seconds="$(_reevaluation_timeout_seconds "$attempt")"
@@ -1369,18 +1694,147 @@ _run_spec_reevaluation() {
       log_file="$RUN_DIR/logs/spec-reevaluation.attempt-${attempt}.log"
     fi
 
-    rm -f "$attempt_json_file" "$timeout_meta_file"
-    : > "$attempt_report_file"
-    _write_spec_reevaluation_prompt "$prompt_file" "$attempt_json_file" "$attempt_report_file" "$processed_json" "$failed_json" "$blocked_json"
+    rm -f "$timeout_meta_file"
+    attempt_artifacts_safe='true'
+    if ! _final_review_reserve_canonical_artifact "$prompt_file" \
+      || ! _final_review_reserve_canonical_artifact "$log_file" \
+      || ! _final_review_reserve_canonical_artifact "$attempt_json_file" \
+      || ! _final_review_reserve_canonical_artifact "$attempt_report_file"; then
+      attempt_artifacts_safe='false'
+      canonical_artifacts_safe='false'
+    else
+      printf '' | _final_review_atomic_replace_artifact "$log_file" || attempt_artifacts_safe='false'
+      printf '' | _final_review_atomic_replace_artifact "$attempt_json_file" || attempt_artifacts_safe='false'
+      printf '' | _final_review_atomic_replace_artifact "$attempt_report_file" || attempt_artifacts_safe='false'
+    fi
     _run_logf 'Final spec reevaluation attempt %s/%s started (budget=%ss).' "$attempt" "$max_attempts" "$timeout_seconds"
 
-    if _run_reevaluation_agent "$worktree" "$prompt_file" "$log_file" "$reevaluation_agent_id" "$attempt_json_file" "$attempt_report_file" "$timeout_seconds"; then
-      reevaluation_rc=0
+    reevaluation_rc=89
+    infrastructure_error=''
+    review_checkout=''
+    packet_root=''
+    authoritative_head="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+    authoritative_fingerprint_before="$(_git_worktree_inventory_fingerprint "$worktree" 2>/dev/null || true)"
+    adapter_capabilities_json="$(_final_review_adapter_capabilities_json 2>/dev/null || true)"
+    containment_kind="$(printf '%s\n' "$adapter_capabilities_json" | jq -r '.read_only_containment_kind // empty' 2>/dev/null || true)"
+    if [[ "$canonical_artifacts_safe" != 'true' || "$attempt_artifacts_safe" != 'true' ]]; then
+      infrastructure_error='Final review refused a linked or non-regular canonical report, prompt, or log path.'
+      reevaluation_rc=89
+    elif [[ -z "$adapter_capabilities_json" ]]; then
+      infrastructure_error='Final review requires a coding-agent adapter that attests enforced read-only containment.'
+      _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+      reevaluation_rc=89
+    elif [[ -n "$authoritative_head" && -n "$authoritative_fingerprint_before" ]] \
+      && packet_root="$(_prepare_final_review_packet "$attempt")"; then
+      private_prompt_file="$packet_root/prompt.md"
+      private_json_file="$packet_root/output/reevaluation.json"
+      private_report_file="$packet_root/output/reevaluation.md"
+      private_log_file="$packet_root/output/reviewer.log"
+      if ! _final_review_reserve_canonical_artifact "$private_json_file" \
+        || ! _final_review_reserve_canonical_artifact "$private_report_file" \
+        || ! _final_review_reserve_canonical_artifact "$private_log_file"; then
+        infrastructure_error='Final review could not reserve private output paths safely.'
+        _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+        reevaluation_rc=89
+      fi
+      source_prompt_file="$packet_root/temp/source-prompt.md"
+      _write_spec_reevaluation_prompt "$source_prompt_file" "$private_json_file" "$private_report_file" "$processed_json" "$failed_json" "$blocked_json"
+      if ! _final_review_publish_file "$source_prompt_file" "$prompt_file"; then
+        infrastructure_error='Final review canonical prompt could not be published safely.'
+        _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+        reevaluation_rc=89
+      fi
+      prepare_error_file="$packet_root/temp/checkout-prepare-error.txt"
+      if [[ "$reevaluation_rc" -eq 89 && -n "$infrastructure_error" ]]; then
+        :
+      elif ! _write_private_final_review_prompt "$source_prompt_file" "$private_prompt_file" "$packet_root"; then
+        infrastructure_error='Final review private prompt could not be created.'
+        _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+        reevaluation_rc=89
+      elif ! review_checkout="$(_prepare_final_review_checkout "$RUN_ID" "$attempt" "$authoritative_head" 2>"$prepare_error_file")"; then
+        infrastructure_error="$(sed -n '1p' "$prepare_error_file" 2>/dev/null || true)"
+        infrastructure_error="${infrastructure_error:-Final review standalone checkout could not be prepared.}"
+        _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+        reevaluation_rc=89
+      else
+        review_head="$authoritative_head"
+        review_metadata_fingerprint="$(_final_review_checkout_metadata_fingerprint "$review_checkout" 2>/dev/null || true)"
+        review_tracked_fingerprint="$(_final_review_tracked_checkout_fingerprint "$review_checkout" "$review_head" 2>/dev/null || true)"
+        review_filesystem_fingerprint="$(_filesystem_boundary_fingerprint "$review_checkout" "$review_checkout/.git" 2>/dev/null || true)"
+        packet_seal="$(_final_review_packet_seal "$packet_root" 2>/dev/null || true)"
+        source_seal="$(_final_review_source_inputs_content_seal 2>/dev/null || true)"
+        packet_source_seal="$(_final_review_packet_inputs_content_seal "$packet_root" 2>/dev/null || true)"
+        boundary_fingerprint_before="$(_filesystem_boundary_fingerprint "$PROJECT_ROOT" "$packet_root" "$review_checkout" 2>/dev/null || true)"
+        if [[ -z "$review_metadata_fingerprint" || -z "$review_tracked_fingerprint" || -z "$review_filesystem_fingerprint" \
+          || -z "$packet_seal" || -z "$source_seal" || "$source_seal" != "$packet_source_seal" \
+          || -z "$boundary_fingerprint_before" ]]; then
+          infrastructure_error='Final review could not seal its clone, packet, and authoritative project boundary before launch.'
+          _final_review_append_text "$log_file" "Error: $infrastructure_error"$'\n' || true
+          reevaluation_rc=89
+        else
+          timeout_meta_root="$packet_root/runtime/worker/temp"
+          timeout_meta_file="$timeout_meta_root/${reevaluation_agent_id}_TIMEOUT.json"
+          if _run_reevaluation_agent "$review_checkout" "$private_prompt_file" "$private_log_file" "$reevaluation_agent_id" "$private_json_file" "$private_report_file" "$timeout_seconds" "$packet_root" "$attempt" "$authoritative_head"; then
+            reevaluation_rc=0
+          else
+            reevaluation_rc=$?
+          fi
+
+          boundary_fingerprint_after="$(_filesystem_boundary_fingerprint "$PROJECT_ROOT" "$packet_root" "$review_checkout" 2>/dev/null || true)"
+          checkout_error="$(_final_review_checkout_integrity_error "$review_checkout" "$review_head" "$review_metadata_fingerprint" "$review_tracked_fingerprint" "$review_filesystem_fingerprint")"
+          packet_error="$(_final_review_packet_integrity_error "$packet_root" "$private_json_file" "$private_report_file" "$packet_seal")"
+          authoritative_fingerprint_after="$(_git_worktree_inventory_fingerprint "$worktree" 2>/dev/null || true)"
+          if [[ -z "$packet_error" && -f "$private_log_file" && ! -L "$private_log_file" ]]; then
+            _final_review_append_file "$log_file" "$private_log_file" || {
+              packet_error='Final review log could not be published safely.'
+            }
+          fi
+          if [[ -z "$boundary_fingerprint_after" || "$boundary_fingerprint_after" != "$boundary_fingerprint_before" ]]; then
+            _final_review_append_text "$log_file" 'Error: final review changed authoritative project or runtime state; Goldfish detected the mutation but did not restore authoritative files.'$'\n' || true
+            reevaluation_rc=88
+          elif [[ -n "$packet_error" ]]; then
+            _final_review_append_text "$log_file" "Error: $packet_error"$'\n' || true
+            reevaluation_rc=89
+          elif [[ -z "$authoritative_fingerprint_after" || "$authoritative_fingerprint_after" != "$authoritative_fingerprint_before" ]]; then
+            _final_review_append_text "$log_file" 'Error: final review changed authoritative integration state; exact restoration was not proven.'$'\n' || true
+            reevaluation_rc=88
+          elif [[ -n "$checkout_error" ]]; then
+            _final_review_append_text "$log_file" "Error: $checkout_error The disposable review checkout was rejected."$'\n' || true
+            reevaluation_rc=86
+          else
+            if [[ -s "$private_json_file" ]] && ! _final_review_publish_file "$private_json_file" "$attempt_json_file"; then
+              _final_review_append_text "$log_file" 'Error: final review JSON could not be published safely.'$'\n' || true
+              reevaluation_rc=89
+            fi
+            if [[ -s "$private_report_file" ]] && ! _final_review_publish_file "$private_report_file" "$attempt_report_file"; then
+              _final_review_append_text "$log_file" 'Error: final review report could not be published safely.'$'\n' || true
+              reevaluation_rc=89
+            fi
+          fi
+        fi
+      fi
+
+      if [[ -n "$review_checkout" ]]; then
+        if ! _remove_final_review_checkout "$RUN_ID" "$attempt" "$review_checkout"; then
+          _final_review_append_text "$log_file" 'Error: Goldfish could not remove the disposable final-review checkout.'$'\n' || true
+          reevaluation_rc=88
+        fi
+      fi
     else
-      reevaluation_rc=$?
+      if [[ "$attempt_artifacts_safe" == 'true' ]]; then
+        _final_review_append_text "$log_file" 'Error: final review could not snapshot authoritative state or refused a planted output/temp path.'$'\n' || true
+      fi
+      reevaluation_rc=89
     fi
 
     timeout_meta_json="$(_read_timeout_meta_file "$timeout_meta_file")"
+    if [[ -n "$packet_root" ]] && ! _remove_final_review_packet "$attempt" "$packet_root"; then
+      _final_review_append_text "$log_file" 'Error: Goldfish could not remove the disposable final-review packet.'$'\n' || true
+      reevaluation_rc=88
+    fi
+    if [[ "$reevaluation_rc" -ge 86 && "$reevaluation_rc" -le 89 && "$attempt_artifacts_safe" == 'true' ]]; then
+      infrastructure_error="$(grep '^Error:' "$log_file" 2>/dev/null | tail -n 1 | sed 's/^Error: //' || true)"
+    fi
     attempt_json="$(jq -nc \
       --argjson attempt "$attempt" \
       --argjson timeout "$timeout_seconds" \
@@ -1388,6 +1842,7 @@ _run_spec_reevaluation() {
       --arg log_file "$log_file" \
       --arg json_file "$attempt_json_file" \
       --arg report_file "$attempt_report_file" \
+      --arg infrastructure_error "$infrastructure_error" \
       --argjson timeout_meta "$timeout_meta_json" \
       '{
         attempt:$attempt,
@@ -1396,6 +1851,7 @@ _run_spec_reevaluation() {
         log_file:$log_file,
         json_file:$json_file,
         report_file:$report_file,
+        infrastructure_error:(if $infrastructure_error == "" then null else $infrastructure_error end),
         timed_out:($rc == 124),
         timeout_meta:$timeout_meta
       }')"
@@ -1409,25 +1865,52 @@ _run_spec_reevaluation() {
           $attempts[]
           | if .attempt == $attempt then . + {validation_status:$validation_status} else . end
         ]')"
-        _write_spec_reevaluation_report_from_json "$reevaluation_json" "$attempt_report_file"
+        _final_review_write_report_from_json "$reevaluation_json" "$attempt_report_file" || {
+          reevaluation_rc=89
+          infrastructure_error='Final review invalid-artifact report could not be published safely.'
+          break
+        }
         _run_logf 'Final spec reevaluation attempt %s/%s produced invalid or missing JSON; retrying if budget remains.' "$attempt" "$max_attempts"
         reevaluation_rc=1
         continue
       fi
-      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" '
+      if [[ ! -s "$attempt_report_file" ]]; then
+        _final_review_write_report_from_json "$reevaluation_json" "$attempt_report_file" || {
+          reevaluation_rc=89
+          infrastructure_error='Final review report could not be derived and published safely.'
+          break
+        }
+      fi
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" --arg containment_kind "$containment_kind" '
         .attempts = $attempts
         | .final_review_attempt = ($attempts | length)
         | .final_review_attempts = ($attempts | length)
         | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
         | .review_infrastructure_status = "completed"
-      ')"
-      printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
-      cp "$attempt_report_file" "$reevaluation_report_file"
+          | .review_containment = {
+              standalone_checkout:true,
+              sealed_packet:true,
+              authoritative_mutation_detection:true,
+              read_only_containment:true,
+              containment_kind:$containment_kind,
+              os_sandbox_enforced:true
+            }
+        ')"
+      _final_review_publish_file "$attempt_report_file" "$reevaluation_report_file" || {
+        reevaluation_rc=89
+        infrastructure_error='Final review canonical report could not be published safely.'
+        break
+      }
       _run_logf 'Final spec reevaluation attempt %s/%s finished cleanly.' "$attempt" "$max_attempts"
       break
     fi
 
     _run_logf 'Final spec reevaluation attempt %s/%s failed with exit code %s.' "$attempt" "$max_attempts" "$reevaluation_rc"
+    # Exit 86-89 are review-policy violations. Retrying with the same review
+    # environment cannot make those ownership conditions safer.
+    if [[ "$reevaluation_rc" -ge 86 && "$reevaluation_rc" -le 89 ]]; then
+      break
+    fi
   done
 
   if [[ "$reevaluation_rc" -ne 0 ]]; then
@@ -1436,26 +1919,55 @@ _run_spec_reevaluation() {
     if [[ "$reevaluation_rc" -eq 124 ]]; then
       summary_text='Final review timed out before it could confirm whether the integrated branch satisfies the shared spec.'
       pr_summary='The run integrated all scheduled tickets, but the final review timed out. Treat the branch as implementation-complete but not PR-ready until an agent or human reruns the end-to-end spec review.'
+    elif [[ "$reevaluation_rc" -eq 86 ]]; then
+      summary_text='Final review was rejected because the reviewer modified its disposable checkout.'
+      pr_summary='The run integrated all scheduled tickets, but the final reviewer changed the isolated code it was meant to inspect. Goldfish discarded that checkout and rejected the review without changing the integration worktree. Treat the branch as implementation-complete but not PR-ready until final review runs read-only.'
+    elif [[ "$reevaluation_rc" -eq 87 ]]; then
+      summary_text='Final review was not started because the integration worktree already contained uncommitted changes.'
+      pr_summary='The run integrated all scheduled tickets, but Goldfish preserved pre-existing integration-worktree changes and did not run final review. Treat the branch as not PR-ready until those changes are resolved deliberately.'
+    elif [[ "$reevaluation_rc" -eq 88 ]]; then
+      summary_text='Final review detected authoritative project or runtime mutation, or could not prove exact disposable-state cleanup.'
+      pr_summary='The run integrated all scheduled tickets, but Goldfish detected an authoritative project/runtime mismatch or could not prove exact cleanup of its disposable review state. Goldfish did not restore authoritative files. Treat the branch as not PR-ready and inspect the reported paths before continuing.'
+    elif [[ "$reevaluation_rc" -eq 89 ]]; then
+      summary_text='Final review was blocked because its disposable checkout, output, or temp path was unsafe.'
+      pr_summary='The run integrated all scheduled tickets, but Goldfish found a planted path, symbolic link, or replaced coordinator-owned review output. It stopped without retrying or trusting reviewer output. Treat the branch as implementation-complete but not PR-ready until the unsafe review state is inspected.'
     fi
     reevaluation_json="$(_default_spec_reevaluation_json 'unconfirmed' "$summary_text" "$pr_summary")"
-    reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" '
+    reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c --argjson attempts "$attempts_json" --arg containment_kind "$containment_kind" '
       .attempts = $attempts
       | .final_review_attempt = ($attempts | length)
       | .final_review_attempts = ($attempts | length)
       | .final_review_budget_seconds = ($attempts[-1].timeout_seconds // null)
       | .review_infrastructure_status = "failed"
+        | .review_containment = {
+            standalone_checkout:true,
+            sealed_packet:true,
+            authoritative_mutation_detection:true,
+            read_only_containment:($containment_kind != ""),
+            containment_kind:(if $containment_kind == "" then null else $containment_kind end),
+            os_sandbox_enforced:($containment_kind != "")
+          }
       | .evidence += ($attempts | map(
           "Final review attempt " + (.attempt | tostring) + " exited " + (.exit_code | tostring)
           + " after a " + (.timeout_seconds | tostring) + "s budget."
           + (if ((.validation_status // "") != "") then " Artifact validation: " + .validation_status + "." else "" end)
           + (if ((.timeout_meta.timeout_summary // "") != "") then " " + .timeout_meta.timeout_summary else "" end)
+          + (if ((.infrastructure_error // "") != "") then " " + .infrastructure_error else "" end)
         ))
     ')"
-    printf '%s\n' "$reevaluation_json" > "$reevaluation_json_file"
+    if [[ "$reevaluation_rc" -eq 86 ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"reviewer_mutated_worktree"}')"
+    elif [[ "$reevaluation_rc" -eq 87 ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"integration_worktree_dirty"}')"
+    elif [[ "$reevaluation_rc" -eq 88 ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"reviewer_cleanup_unconfirmed"}')"
+    elif [[ "$reevaluation_rc" -eq 89 ]]; then
+      reevaluation_json="$(printf '%s\n' "$reevaluation_json" | jq -c '. + {failure_reason:"reviewer_environment_unsafe"}')"
+    fi
   fi
 
-  if [[ ! -s "$reevaluation_report_file" ]]; then
-    _write_spec_reevaluation_report_from_json "$reevaluation_json" "$reevaluation_report_file"
+  if [[ "$canonical_artifacts_safe" == 'true' && ! -s "$reevaluation_report_file" ]]; then
+    _final_review_write_report_from_json "$reevaluation_json" "$reevaluation_report_file" || canonical_artifacts_safe='false'
   fi
 
   jq -n \
@@ -1484,7 +1996,17 @@ _run_recovery_assessment() {
 
   rm -f "$recovery_json_file" "$timeout_meta_file"
   : > "$recovery_plan_file"
-  printf '%s\n' "$spec_reevaluation_json" > "$(_run_spec_reevaluation_json_file)"
+  if ! _final_review_reserve_canonical_artifact "$(_run_spec_reevaluation_json_file)" \
+    || ! printf '%s\n' "$spec_reevaluation_json" | _final_review_atomic_replace_artifact "$(_run_spec_reevaluation_json_file)"; then
+    recovery_json="$(_default_recovery_assessment_json 'manual_review_required' 'review_artifact_unsafe' 'Recovery assessment was not started because the canonical final-review JSON path was linked or non-regular.')"
+    jq -n \
+      --arg report_file "$recovery_plan_file" \
+      --arg json_file "$recovery_json_file" \
+      --arg log_file "$log_file" \
+      --argjson recovery "$recovery_json" \
+      '$recovery + {report_file:$report_file,json_file:$json_file,log_file:$log_file}'
+    return 0
+  fi
   _write_recovery_prompt "$prompt_file" "$recovery_json_file" "$recovery_plan_file" "$(_run_spec_reevaluation_json_file)" "$processed_json" "$failed_json" "$blocked_json"
 
   if _run_recovery_agent "$worktree" "$prompt_file" "$log_file" "$recovery_agent_id" "$recovery_json_file" "$recovery_plan_file"; then

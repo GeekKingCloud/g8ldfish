@@ -80,6 +80,15 @@ _run_ticket_cohort_file_for_id() {
   printf '%s/%s/ticket-cohort.json' "$(_orchestrator_runs_root)" "$run_id"
 }
 
+_run_finalization_trust_root() {
+  printf '%s/runtime/run-trust' "$ORCHESTRATOR_ROOT"
+}
+
+_run_finalization_trust_file_for_id() {
+  local run_id="$1"
+  printf '%s/%s.json' "$(_run_finalization_trust_root)" "$run_id"
+}
+
 _run_ticket_cohort_file_is_valid() {
   local cohort_file="$1" expected_run_id="$2"
 
@@ -109,6 +118,102 @@ _run_ticket_cohort_file_is_valid() {
          ($ticket.approval_entry.id | tostring) == $ticket.id))) and
     [.tickets[].id] == .ticket_ids
   ' "$cohort_file" > /dev/null 2>&1
+}
+
+_run_finalization_trust_json_is_valid() {
+  local trust_file="$1" expected_run_id="$2"
+  local cohort_file cohort_oid recorded_oid branch
+
+  [[ -f "$trust_file" && ! -L "$trust_file" ]] || return 1
+  _path_has_symlink_component_below_project "$trust_file" && return 1
+  jq -e --arg run_id "$expected_run_id" '
+    type == "object" and
+    .schema_version == 1 and
+    .run_id == $run_id and
+    (.captured_at | type == "string" and length > 0) and
+    (.integration_branch | type == "string" and length > 0) and
+    (.integration_head | type == "string" and test("^[0-9a-fA-F]{40,64}$")) and
+    (.cohort | type == "object") and
+    (.cohort.oid | type == "string" and test("^[0-9a-fA-F]{40,64}$")) and
+    (.cohort.ticket_ids | type == "array") and
+    all(.cohort.ticket_ids[]?; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")) and
+    (.base | type == "object") and
+    (.base.ref | type == "string" and length > 0) and
+    (.base.commit | type == "string" and test("^[0-9a-fA-F]{40,64}$"))
+  ' "$trust_file" > /dev/null 2>&1 || return 1
+
+  branch="$(_jq_text '.integration_branch' "$trust_file")"
+  git -C "$PROJECT_ROOT" check-ref-format "refs/heads/$branch" > /dev/null 2>&1 || return 1
+  cohort_file="$(_run_ticket_cohort_file_for_id "$expected_run_id")"
+  [[ -f "$cohort_file" && ! -L "$cohort_file" ]] || return 1
+  _path_has_symlink_component_below_project "$cohort_file" && return 1
+  _run_ticket_cohort_file_is_valid "$cohort_file" "$expected_run_id" || return 1
+  cohort_oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$cohort_file" 2>/dev/null || true)"
+  recorded_oid="$(_jq_text '.cohort.oid' "$trust_file")"
+  [[ -n "$cohort_oid" && "$cohort_oid" == "$recorded_oid" ]] || return 1
+  jq -e --slurpfile cohort "$cohort_file" '
+    .base == $cohort[0].base and .cohort.ticket_ids == $cohort[0].ticket_ids
+  ' "$trust_file" > /dev/null 2>&1
+}
+
+_run_finalization_trust_matches() {
+  local run_id="$1" branch="$2" head="$3" trust_file
+
+  trust_file="$(_run_finalization_trust_file_for_id "$run_id")"
+  _run_finalization_trust_json_is_valid "$trust_file" "$run_id" || return 1
+  jq -e --arg branch "$branch" --arg head "$head" \
+    '.integration_branch == $branch and .integration_head == $head' \
+    "$trust_file" > /dev/null 2>&1
+}
+
+_ensure_run_finalization_trust() {
+  local run_id="$1" branch="$2" head="$3"
+  local trust_root trust_file cohort_file cohort_oid trust_json
+
+  [[ "$run_id" =~ ^[0-9]+$ ]] || _error "Cannot establish finalization trust for invalid run id: $run_id"
+  [[ "$head" =~ ^[0-9a-fA-F]{40,64}$ ]] || _error "Cannot establish finalization trust without an exact integration head."
+  git -C "$PROJECT_ROOT" check-ref-format "refs/heads/$branch" > /dev/null 2>&1 \
+    || _error "Cannot establish finalization trust for invalid integration branch: $branch"
+  cohort_file="$(_run_ticket_cohort_file_for_id "$run_id")"
+  [[ -f "$cohort_file" && ! -L "$cohort_file" ]] \
+    || _error "Cannot establish finalization trust without a regular immutable ticket cohort."
+  _path_has_symlink_component_below_project "$cohort_file" \
+    && _error "Refusing to establish finalization trust through a symbolic-link cohort path: $cohort_file"
+  _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" \
+    || _error "Cannot establish finalization trust without a valid immutable ticket cohort."
+  cohort_oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$cohort_file")"
+  trust_root="$(_run_finalization_trust_root)"
+  trust_file="$(_run_finalization_trust_file_for_id "$run_id")"
+  _path_has_symlink_component_below_project "$trust_file" \
+    && _error "Refusing to establish finalization trust through a symbolic-link path: $trust_file"
+  mkdir -p "$trust_root"
+
+  if [[ -e "$trust_file" || -L "$trust_file" ]]; then
+    _run_finalization_trust_matches "$run_id" "$branch" "$head" \
+      || _error "Run $run_id finalization trust is invalid or conflicts with the current integration identity."
+    return 0
+  fi
+
+  trust_json="$(jq -nc \
+    --argjson schema_version 1 \
+    --arg run_id "$run_id" \
+    --arg captured_at "$(_timestamp)" \
+    --arg integration_branch "$branch" \
+    --arg integration_head "$head" \
+    --arg cohort_oid "$cohort_oid" \
+    --slurpfile cohort "$cohort_file" \
+    '{
+      schema_version:$schema_version,
+      run_id:$run_id,
+      captured_at:$captured_at,
+      integration_branch:$integration_branch,
+      integration_head:$integration_head,
+      cohort:{oid:$cohort_oid,ticket_ids:$cohort[0].ticket_ids},
+      base:$cohort[0].base
+    }')"
+  printf '%s\n' "$trust_json" | _atomic_replace_canonical_file "$trust_file" 'run finalization trust'
+  _run_finalization_trust_matches "$run_id" "$branch" "$head" \
+    || _error "Run $run_id finalization trust did not verify after installation."
 }
 
 _write_run_ticket_cohort() {
@@ -183,7 +288,18 @@ _tickets_backlog_complete() {
 }
 
 _load_existing_run_metadata() {
-  local run_file="$RUN_DIR/run.json" integration_branch_established
+  local run_file="$RUN_DIR/run.json" trust_file integration_branch_established
+
+  trust_file="$(_run_finalization_trust_file_for_id "$RUN_ID")"
+  if _run_finalization_trust_json_is_valid "$trust_file" "$RUN_ID"; then
+    RUN_BASE_REF="$(_jq_text '.base.ref' "$trust_file")"
+    RUN_BASE_COMMIT="$(_jq_text '.base.commit' "$trust_file")"
+    INTEGRATION_BASE_COMMIT="$RUN_BASE_COMMIT"
+    INTEGRATION_BRANCH="$(_jq_text '.integration_branch' "$trust_file")"
+    INTEGRATION_DIR="$(_canonical_run_integration_worktree_path "$RUN_ID")"
+    export RUN_BASE_REF RUN_BASE_COMMIT INTEGRATION_BASE_COMMIT INTEGRATION_BRANCH INTEGRATION_DIR
+    return 0
+  fi
 
   [[ -f "$run_file" ]] || return 0
   RUN_BASE_REF="$(_jq_text '.base.ref // empty' "$run_file")"
@@ -321,11 +437,48 @@ _ensure_run_integration_worktree() {
   _write_run_metadata
 }
 
+_ensure_canonical_final_review_worktree() {
+  local branch_head trust_file
+
+  if [[ -z "${INTEGRATION_BRANCH:-}" ]]; then
+    INTEGRATION_DIR=''
+    _ensure_run_integration_worktree
+  fi
+  branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$INTEGRATION_BRANCH^{commit}" 2>/dev/null || true)"
+  [[ "$branch_head" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+    || _error 'Final review could not resolve the integration branch head.'
+  trust_file="$(_run_finalization_trust_file_for_id "$RUN_ID")"
+  if [[ -e "$trust_file" || -L "$trust_file" ]]; then
+    _run_finalization_trust_matches "$RUN_ID" "$INTEGRATION_BRANCH" "$branch_head" \
+      || _error 'Final review could not match the integration branch to immutable run trust.'
+  else
+    _run_integration_branch_ownership_is_valid "$RUN_ID" "$INTEGRATION_BRANCH" \
+      || _error 'Final review could not prove that the integration branch belongs to this run.'
+    _ensure_run_finalization_trust "$RUN_ID" "$INTEGRATION_BRANCH" "$branch_head"
+  fi
+  INTEGRATION_DIR="$(_prepare_existing_integration_worktree_canonical "$RUN_ID" "$INTEGRATION_BRANCH" "$branch_head")"
+  export INTEGRATION_DIR
+}
+
+_assert_canonical_final_review_commit() {
+  local expected_head="$1" branch_head assigned
+
+  branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$INTEGRATION_BRANCH^{commit}" 2>/dev/null || true)"
+  [[ "$branch_head" == "$expected_head" ]] \
+    || _error 'The integration branch moved during final review.'
+  _run_finalization_trust_matches "$RUN_ID" "$INTEGRATION_BRANCH" "$expected_head" \
+    || _error 'The immutable run finalization trust no longer matches the integration branch and head.'
+  assigned="$(_worktree_path_for_branch "$INTEGRATION_BRANCH" 2>/dev/null || true)"
+  _canonical_integration_worktree_is_valid "$RUN_ID" "$INTEGRATION_BRANCH" "$expected_head" "$assigned" \
+    || _error "The canonical final-review worktree no longer matches its branch, head, and Git assignment. ${CANONICAL_INTEGRATION_WORKTREE_ERROR:-Validation failed without a specific reason.}"
+}
+
 _write_pr_message_artifact() {
   local reevaluation_json="$1" recovery_json="$2" processed_json="$3" failed_json="$4" blocked_json="$5"
-  local pr_message_file
+  local pr_message_file reviewed_commit_sha
 
   pr_message_file="$(_run_pr_message_file)"
+  reviewed_commit_sha="$(printf '%s\n' "$reevaluation_json" | jq -r '.reviewed_commit_sha // empty')"
   {
     printf '# PR Draft\n\n'
     printf '## Overview\n\n'
@@ -333,6 +486,7 @@ _write_pr_message_artifact() {
     printf '\n## Run Snapshot\n\n'
     printf -- '- Run: %s\n' "$RUN_ID"
     printf -- '- Integration branch: %s\n' "${INTEGRATION_BRANCH:-}"
+    printf -- '- Reviewed commit: %s\n' "${reviewed_commit_sha:-not reviewed}"
     printf -- '- Goal status: %s\n' "${RUN_GOAL_STATUS:-not_accomplished}"
     printf -- '- Ready for PR: %s\n' "${RUN_READY_FOR_PR:-false}"
     printf -- '- Processed tickets: %s\n' "$(printf '%s\n' "$processed_json" | jq -r 'if length == 0 then "none" else join(", ") end')"
@@ -377,12 +531,12 @@ _write_pr_message_artifact() {
       cat "$(_shared_changelog_file)"
       printf '\n'
     fi
-  } > "$pr_message_file"
+  } | _atomic_replace_canonical_file "$pr_message_file" 'PR message'
 }
 
 _run_final_goal_gate_if_needed() {
   local backlog_complete="$1" processed_json="$2" failed_json="$3" blocked_json="$4" pending_proof_json="${5:-[]}"
-  local pending_proof_count
+  local persist_guard="${6:-}" defer_persistence="${7:-false}" pending_proof_count reviewed_commit_sha
 
   RUN_SPEC_REEVALUATION_JSON="$(_default_run_spec_reevaluation_json)"
   RUN_GOAL_STATUS='not_accomplished'
@@ -391,8 +545,6 @@ _run_final_goal_gate_if_needed() {
   RUN_PR_MESSAGE_FILE=''
 
   if [[ "$backlog_complete" != 'true' ]]; then
-    _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
-    _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
     return 0
   fi
 
@@ -402,15 +554,25 @@ _run_final_goal_gate_if_needed() {
       'not_run' \
       'Spec reevaluation is skipped while target-runtime proof is pending.' \
       'This run is not PR-ready yet because target-runtime proof is still pending.')"
-    _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
-    _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
     _run_logf 'Final spec reevaluation skipped: %s ticket(s) still need target-runtime proof.' "$pending_proof_count"
     return 0
   fi
 
-  _ensure_run_integration_worktree
+  _ensure_canonical_final_review_worktree
+  reviewed_commit_sha="$(git -C "$INTEGRATION_DIR" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  [[ "$reviewed_commit_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+    || _error 'Final spec reevaluation could not resolve the exact integration commit.'
   _run_log 'Final spec reevaluation started.'
   RUN_SPEC_REEVALUATION_JSON="$(_run_spec_reevaluation "$INTEGRATION_DIR" "$processed_json" "$failed_json" "$blocked_json")"
+  RUN_SPEC_REEVALUATION_JSON="$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -c --arg reviewed_commit_sha "$reviewed_commit_sha" '. + {reviewed_commit_sha:$reviewed_commit_sha}')"
+  if _final_review_reserve_canonical_artifact "$(_run_spec_reevaluation_json_file)"; then
+    printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" \
+      | _final_review_atomic_replace_artifact "$(_run_spec_reevaluation_json_file)" \
+      || _error 'Final-review JSON could not be published atomically.'
+  else
+    _run_log 'Final-review JSON was not published because its canonical path was linked or non-regular.'
+  fi
+  _assert_canonical_final_review_commit "$reviewed_commit_sha"
   RUN_GOAL_STATUS="$(_goal_status_from_reevaluation_json "$RUN_SPEC_REEVALUATION_JSON")"
   _run_logf 'Final spec reevaluation finished: %s.' "$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -r '.status // "unknown"')"
   if [[ "$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -r '.goal_accomplished')" == 'true' ]]; then
@@ -420,10 +582,17 @@ _run_final_goal_gate_if_needed() {
     RUN_RECOVERY_JSON="$(_post_reevaluation_recovery_json "$RUN_SPEC_REEVALUATION_JSON" "$processed_json" "$failed_json" "$blocked_json")"
     _run_logf 'Final recovery assessment finished: %s.' "$(printf '%s\n' "$RUN_RECOVERY_JSON" | jq -r '.status // "unknown"')"
   fi
-  _state_record_run_spec_reevaluation "$RUN_SPEC_REEVALUATION_JSON"
-  _state_record_run_outcome "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
-  _write_pr_message_artifact "$RUN_SPEC_REEVALUATION_JSON" "$RUN_RECOVERY_JSON" "$processed_json" "$failed_json" "$blocked_json"
+  if [[ -n "$persist_guard" ]]; then
+    "$persist_guard"
+  fi
   RUN_PR_MESSAGE_FILE="$(_run_pr_message_file)"
+  if [[ "$defer_persistence" != 'true' ]]; then
+    _assert_canonical_final_review_commit "$reviewed_commit_sha"
+    if [[ -n "$persist_guard" ]]; then
+      "$persist_guard"
+    fi
+    _write_pr_message_artifact "$RUN_SPEC_REEVALUATION_JSON" "$RUN_RECOVERY_JSON" "$processed_json" "$failed_json" "$blocked_json"
+  fi
 }
 
 # ── Issue Detail Rendering ────────────────────────────────────────────────────
@@ -571,7 +740,7 @@ _summary_issue_details_json() {
 # ── Run Summary Writer ────────────────────────────────────────────────────────
 _write_run_summary() {
   local summary_status="$1" backlog_complete="$2" rolled_up_branch="$3" processed_json="$4" failed_json="$5" blocked_json="$6"
-  local approval_needed_json issues_json pending_proof_json restart_json='null'
+  local approval_needed_json issues_json pending_proof_json reviewed_commit_sha restart_json='null'
 
   if [[ -f "$RUN_DIR/run.json" ]] && jq -e 'type == "object"' "$RUN_DIR/run.json" > /dev/null 2>&1; then
     restart_json="$(jq -c '.restart // null' "$RUN_DIR/run.json")"
@@ -590,6 +759,10 @@ _write_run_summary() {
   summary_status="$(_summary_status_with_approval "$summary_status" "$failed_json" "$blocked_json" "$approval_needed_json")"
   if [[ "$backlog_complete" == 'true' && -z "$rolled_up_branch" && -n "${INTEGRATION_BRANCH:-}" ]]; then
     rolled_up_branch="$INTEGRATION_BRANCH"
+  fi
+  if [[ "${RUN_READY_FOR_PR:-false}" == 'true' ]]; then
+    reviewed_commit_sha="$(printf '%s\n' "$RUN_SPEC_REEVALUATION_JSON" | jq -r '.reviewed_commit_sha // empty')"
+    _assert_canonical_final_review_commit "$reviewed_commit_sha"
   fi
 
   SUMMARY_JSON=$(jq -n \
@@ -639,7 +812,10 @@ _write_run_summary() {
       recovery:$recovery,
       restart:$restart
     }')
-  printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
+  if [[ "${RUN_READY_FOR_PR:-false}" == 'true' ]]; then
+    _assert_canonical_final_review_commit "$reviewed_commit_sha"
+  fi
+  printf '%s\n' "$SUMMARY_JSON" | _atomic_replace_canonical_file "$RUN_DIR/summary.json" 'run summary'
 }
 
 # ── Run Creation And Metadata ─────────────────────────────────────────────────

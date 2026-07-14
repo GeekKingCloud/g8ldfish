@@ -24,6 +24,7 @@
   "spec_reevaluation": {
     "status": "accomplished",
     "goal_accomplished": true,
+    "reviewed_commit_sha": "2222222222222222222222222222222222222222",
     "summary": "The sample project exposes a notes contract and a deterministic verification command.",
     "why_not": [],
     "evidence": [

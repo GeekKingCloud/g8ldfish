@@ -102,7 +102,6 @@ EOF
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"VERIFICATION_LEVEL=medium"* ]]
-  [[ "$output" == *"CHECK_TIMEOUT=300"* ]]
   [[ "$output" == *"SYNTHESIS_TIMEOUT=300"* ]]
   [[ "$output" == *"REEVALUATION_MAX_ATTEMPTS=3"* ]]
   [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_2=420"* ]]
@@ -440,7 +439,6 @@ JSON
   [[ "$output" == *"VERIFY_CMD_TIMEOUT=300"* ]]
   [[ "$output" == *"WORKER_TIMEOUT_FAIL_BUFFER=300"* ]]
   [[ "$output" == *"VERIFICATION_LEVEL=medium"* ]]
-  [[ "$output" == *"CHECK_TIMEOUT=300"* ]]
   [[ "$output" == *"REEVALUATION_TIMEOUT_ATTEMPT_3=600"* ]]
 }
 
@@ -488,14 +486,13 @@ WORKER_WRAPUP_TIMEOUT=7
 WORKER_TIMEOUT_FAIL_BUFFER=11
 VERIFY_CMD_TIMEOUT=8
 ADAPTER_TIMEOUT=9
-CHECK_TIMEOUT=12
 SYNTHESIS_TIMEOUT=10
 VERBOSE_OUTPUT=true
 EOF
 
   run_config_helper '
     _load_config
-    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\ncheck=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$CHECK_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
+    printf "wrap=%s\nbuffer=%s\ng8ldfish_branch=%s\ntimezone=%s\nverify_cmd=%s\nadapter=%s\nsynthesis=%s\nverbose=%s\n" "$WORKER_WRAPUP_TIMEOUT" "$WORKER_TIMEOUT_FAIL_BUFFER" "$G8LDFISH_BRANCH" "$TIMEZONE" "$VERIFY_CMD_TIMEOUT" "$ADAPTER_TIMEOUT" "$SYNTHESIS_TIMEOUT" "$VERBOSE_OUTPUT"
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"wrap=7"* ]]
@@ -504,7 +501,6 @@ EOF
   [[ "$output" == *"timezone=MEXICO"* ]]
   [[ "$output" == *"verify_cmd=8"* ]]
   [[ "$output" == *"adapter=9"* ]]
-  [[ "$output" == *"check=12"* ]]
   [[ "$output" == *"synthesis=10"* ]]
   [[ "$output" == *"verbose=true"* ]]
 }

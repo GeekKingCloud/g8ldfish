@@ -21,7 +21,7 @@ Reevaluate the fully integrated worktree after ticket integration and decide whe
 
 ## Output Contract
 
-Write structured JSON to `__REEVALUATION_JSON_FILE__` with this exact shape:
+Return structured JSON with this exact shape:
 
 ```json
 {
@@ -34,7 +34,7 @@ Write structured JSON to `__REEVALUATION_JSON_FILE__` with this exact shape:
 }
 ```
 
-Write a concise Markdown report to `__REEVALUATION_REPORT_FILE__` with these exact sections: `# Spec Reevaluation`, `## Outcome`, `## Evidence`, `## Remaining Gaps`, `## PR Summary`.
+Do not write or modify any file. Your final response must contain only the structured JSON object from the contract above. Goldfish captures that response through the read-only adapter and derives the Markdown report itself.
 
 ## Assessment Rules
 

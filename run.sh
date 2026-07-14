@@ -63,6 +63,32 @@ normalize_run_selector() {
   esac
 }
 
+_run_final_review_human_summary() {
+  case "${1:-}" in
+    accomplished) printf 'Final review passed for the recorded integration commit.\n' ;;
+    partially_accomplished) printf 'Final review found remaining product or proof work; inspect the run artifacts before opening a PR.\n' ;;
+    not_accomplished) printf 'Final review found that the recorded integration commit does not meet the product goal.\n' ;;
+    unconfirmed) printf 'Final review could not produce a trusted verdict; the branch is not PR-ready.\n' ;;
+    *) printf 'Final review has not produced a PR-ready verdict.\n' ;;
+  esac
+}
+
+_print_run_final_review_recovery() {
+  local run_id="$1" attempts="$2"
+
+  [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+  _out ''
+  print_section 'Recovery Guidance'
+  print_field 'What happened' 'The final review did not produce a trusted PR-ready verdict.'
+  print_field 'What Goldfish tried' "Goldfish completed $attempts bounded final-review attempt(s) and preserved the run evidence."
+  print_field 'What remains' 'The integration commit still needs a trusted final-review verdict.'
+  print_field 'Recommended fix' 'Inspect the deterministic check result, then use bounded final-review recovery only when it is eligible.'
+  _out ''
+  print_section 'Reusable Agent Prompt'
+  _out "Inspect g8ldfish run $run_id final-review evidence without trusting agent-authored prose or serialized paths. Preserve repository state, resolve only the recorded final-review blocker, then run: g8ldfish check $run_id --fix"
+  print_field 'Next command' "g8ldfish check $run_id --fix"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --restart)
@@ -151,6 +177,10 @@ _load_config
 if [[ -n "$verification_level_override" ]]; then
   VERIFICATION_LEVEL="$(_validate_verification_level "$verification_level_override" '--verify')"
   export VERIFICATION_LEVEL
+fi
+max_parallel="${max_parallel:-${MAX_PARALLEL:-1}}"
+if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
+  _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
 _require_git_repo
 if [[ -n "$restart_requested" ]]; then
@@ -270,16 +300,14 @@ fi
 if [[ -z "${RUN_ID:-}" ]]; then
   _create_run "$run_requested" "$initial_tickets_json"
 fi
+_state_init
+_state_prepare_run_finalization
 if [[ "$internal_retry_launch" == 'true' || -n "$restart_requested" ]]; then
   INTEGRATION_BRANCH="$(_integration_branch_name "$RUN_ID")"
   INTEGRATION_DIR="$(_orchestrator_worktrees_root)/$RUN_ID/integration"
   export INTEGRATION_BRANCH INTEGRATION_DIR
   _write_run_metadata
   unset INTEGRATION_BRANCH INTEGRATION_DIR
-fi
-max_parallel="${max_parallel:-${MAX_PARALLEL:-1}}"
-if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
-  _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
 fi
 if [[ -n "$tickets_csv" ]]; then
   _run_logf 'Starting orchestration (parallel=%s, verification=%s, ticket_scope=%s).' "$max_parallel" "$VERIFICATION_LEVEL" "$tickets_csv"
@@ -313,7 +341,24 @@ else
       capability_preflight: (.capability_preflight // null)
     }' <<< "$SUMMARY_JSON")"
 fi
-printf '%s\n' "$SUMMARY_JSON" > "$RUN_DIR/summary.json"
+finalized_reviewed_commit_sha="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.reviewed_commit_sha // empty')"
+if [[ -n "$finalized_reviewed_commit_sha" ]]; then
+  _assert_canonical_final_review_commit "$finalized_reviewed_commit_sha"
+fi
+printf '%s\n' "$SUMMARY_JSON" | _atomic_replace_canonical_file "$RUN_DIR/summary.json" 'run summary'
+if [[ -n "$finalized_reviewed_commit_sha" ]]; then
+  _assert_canonical_final_review_commit "$finalized_reviewed_commit_sha"
+fi
+# Readiness is the last durable finalization write. Any earlier fault leaves
+# state non-ready even if a diagnostic summary from the attempt exists.
+_state_record_run_final_outcome "$RUN_SPEC_REEVALUATION_JSON" "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+if [[ -n "$finalized_reviewed_commit_sha" ]]; then
+  _assert_canonical_final_review_commit "$finalized_reviewed_commit_sha"
+fi
+# Finalized worktrees are disposable only after the exact reviewed commit,
+# summary, and readiness state are all durable. The latest integration branch
+# remains as the operator's PR source.
+_cleanup_finalized_git_state
 if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status // empty')" == 'completed' ]]; then
   _clean_abandon_run_scratch_json "$(jq -nc --arg id "$RUN_ID" '[$id]')" > /dev/null
 fi
@@ -341,13 +386,20 @@ else
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file // empty')" != '' ]]; then
     _out ''
     print_section 'PR Message'
-    printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.pr_summary // "No PR summary was generated."'
-    print_field 'PR message file' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file')"
+    _out "$(_run_final_review_human_summary "$raw_review_status")"
+    pr_message_path="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file')"
+    if _path_within_dir "$pr_message_path" "$PROJECT_ROOT" \
+      && ! _path_has_symlink_component_below_project "$pr_message_path"; then
+      pr_message_path="$(_path_relative_to "$PROJECT_ROOT" "$pr_message_path")"
+    else
+      pr_message_path='stored in canonical run artifacts'
+    fi
+    print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")"
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
   CHECK_REPORT_JSON="$(jq -nc --argjson summary "$SUMMARY_JSON" --argjson next_steps "$check_next_steps_json" '$summary + {next_steps:$next_steps, summary:$summary}')"
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
-    _print_check_recovery_guidance "$CHECK_REPORT_JSON"
+    _print_run_final_review_recovery "$RUN_ID" "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.final_review_attempts // 0')"
   fi
   _print_check_issues "$CHECK_REPORT_JSON"
   _print_check_next_steps "$CHECK_REPORT_JSON"
