@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-# spec.sh — Aggregate future-state spec material for g8ldfish
+# spec.sh — Internal future-state context aggregation pipeline
 #
-# Usage:
-#   g8ldfish spec --from PATH_OR_HINT [--from PATH_OR_HINT ...] [options] [project-path]
-#
-# Aliases: case, eval
-#
-# Options:
-#   --from <path-or-hint>  Use future-state source material; repeat for multiple sources
-#   --form <path-or-hint>  Alias for --from
+# Internal options:
+#   --g8ldfish-internal-source <path-or-hint>  Add future-state source material
 # Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -24,13 +18,17 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 # ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
 spec_source_inputs=()
+internal_run_preflight='false'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --from|--form)
+    --g8ldfish-internal-source)
       [[ $# -ge 2 && "${2:-}" != --* ]] || _error "Missing value for $1"
       spec_source_inputs+=("$2")
       shift 2 ;;
+    --g8ldfish-internal-run-preflight)
+      internal_run_preflight='true'
+      shift ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
       export ORCHESTRATOR_JSON
@@ -54,7 +52,11 @@ done
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
 _ensure_config
-_acquire_project_command_lock spec
+if [[ "$internal_run_preflight" != 'true' ]]; then
+  _acquire_project_command_lock spec
+else
+  _assert_internal_run_context_handoff
+fi
 _load_config
 
 spec_target="$(_shared_spec_file)"
@@ -85,15 +87,15 @@ _resolve_spec_source_inputs() {
     done < <(_source_hint_resolve_paths 'spec' "$source_path")
   done
 
-  [[ "${#resolved_sources[@]}" -gt 0 ]] || _error 'No spec sources resolved from --from values.'
+  [[ "${#resolved_sources[@]}" -gt 0 ]] || _error 'No spec sources resolved from internal source values.'
   spec_source_inputs=("${resolved_sources[@]}")
 }
 
 _collect_spec_sources_interactive() {
   local hint resolved_path added_count=0
 
-  [[ "${ORCHESTRATOR_JSON:-false}" != 'true' ]] || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
-  _stdin_is_tty || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
+  [[ "${ORCHESTRATOR_JSON:-false}" != 'true' ]] || _error 'Internal spec aggregation requires a source input.'
+  _stdin_is_tty || _error 'Internal spec aggregation requires a source input.'
 
   print_banner 'g8ldfish spec'
   _out '  Point me toward product goals, design notes, architecture docs, diagrams, schemas, or proof expectations.'
@@ -111,7 +113,7 @@ _collect_spec_sources_interactive() {
     done < <(_source_hint_resolve_paths 'spec' "$hint")
   done
 
-  [[ "$added_count" -gt 0 ]] || _error 'g8ldfish spec requires --from PATH_OR_HINT.'
+  [[ "$added_count" -gt 0 ]] || _error 'Internal spec aggregation requires a source input.'
 }
 
 _require_readable_spec_source() {

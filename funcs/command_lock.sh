@@ -33,6 +33,58 @@ _command_lock_record_json() {
     }'
 }
 
+_command_lock_token_hash() {
+  local token="$1"
+  printf '%s' "$token" | git hash-object --stdin
+}
+
+_command_lock_enable_context_handoff() {
+  local lock_root="${ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT:-}" lock_file temp_file
+  local owner_pid owner_command owner_identity token token_hash
+  [[ -n "$lock_root" ]] || _error 'Run context handoff requires the active project command lock.'
+  lock_file="$lock_root/info.json"
+  [[ -f "$lock_file" ]] || _error 'Run context handoff requires a valid project command lock record.'
+
+  owner_pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
+  owner_command="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
+  owner_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  [[ "$owner_pid" == "$$" && "$owner_command" == 'run' ]] \
+    || _error 'Run context handoff is not owned by the active run command.'
+  [[ "$(_process_identity_status "$owner_pid" "$owner_identity")" == 'matched' ]] \
+    || _error 'Run context handoff could not verify the active run process identity.'
+
+  token="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d '[:space:]')"
+  [[ "$token" =~ ^[0-9a-fA-F]{64}$ ]] || _error 'Could not create a secure run context handoff token.'
+  token_hash="$(_command_lock_token_hash "$token")"
+  temp_file="$lock_root/info.json.tmp.$$"
+  if ! jq --arg token_hash "$token_hash" '.context_handoff_token_hash=$token_hash' "$lock_file" > "$temp_file"; then
+    rm -f "$temp_file"
+    _error 'Could not prepare the run context handoff lock record.'
+  fi
+  mv "$temp_file" "$lock_file"
+  G8LDFISH_CONTEXT_HANDOFF_TOKEN="$token"
+  export G8LDFISH_CONTEXT_HANDOFF_TOKEN
+}
+
+_assert_internal_run_context_handoff() {
+  local lock_file owner_pid owner_command owner_identity expected_hash actual_hash
+  lock_file="$(_command_lock_root)/info.json"
+  [[ -f "$lock_file" ]] || _error 'Internal context aggregation requires the active run lock.'
+  owner_pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
+  owner_command="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
+  owner_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  expected_hash="$(jq -r '.context_handoff_token_hash // empty' "$lock_file" 2>/dev/null || true)"
+  [[ "$owner_pid" =~ ^[0-9]+$ && "$PPID" == "$owner_pid" && "$owner_command" == 'run' ]] \
+    || _error 'Internal context aggregation is not a direct child of the active run command.'
+  [[ "$(_process_identity_status "$owner_pid" "$owner_identity")" == 'matched' ]] \
+    || _error 'Internal context aggregation could not verify the active run process identity.'
+  [[ -n "${G8LDFISH_CONTEXT_HANDOFF_TOKEN:-}" && -n "$expected_hash" ]] \
+    || _error 'Internal context aggregation is missing its run handoff token.'
+  actual_hash="$(_command_lock_token_hash "$G8LDFISH_CONTEXT_HANDOFF_TOKEN")"
+  [[ "$actual_hash" == "$expected_hash" ]] \
+    || _error 'Internal context aggregation received an invalid run handoff token.'
+}
+
 _describe_command_lock_holder() {
   local lock_file="$1" pid command_name started_at
   pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"

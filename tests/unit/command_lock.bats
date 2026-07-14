@@ -53,7 +53,7 @@ SCRIPT
   write_command_lock_for_pid "$LOCK_TEST_PID"
   write_spec_source
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"Another g8ldfish command is already running for this project"* ]]
@@ -64,7 +64,7 @@ SCRIPT
   write_command_lock_for_pid 999999
   write_spec_source
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -eq 0 ]
   [ "$(jq -r '.ok' <<< "$output")" = "true" ]
@@ -82,6 +82,45 @@ SCRIPT
   '
 
   [ "$status" -eq 0 ]
+}
+
+@test "run context handoff accepts only the direct child with the secret token" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _acquire_project_command_lock run
+    _command_lock_enable_context_handoff
+    env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" G8LDFISH_CONTEXT_HANDOFF_TOKEN="$G8LDFISH_CONTEXT_HANDOFF_TOKEN" "'"$(test_bash)"'" -c '\''
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _assert_internal_run_context_handoff
+    '\''
+  '
+
+  [ "$status" -eq 0 ]
+}
+
+@test "run context handoff rejects a forged secret from the direct child" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _acquire_project_command_lock run
+    _command_lock_enable_context_handoff
+    env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" G8LDFISH_CONTEXT_HANDOFF_TOKEN="forged" "'"$(test_bash)"'" -c '\''
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _assert_internal_run_context_handoff
+    '\''
+  '
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"invalid run handoff token"* ]]
 }
 
 @test "live registered worker process blocks a new g8ldfish command" {
@@ -112,7 +151,7 @@ SCRIPT
       started_at: "2026-04-27T00:00:00Z"
     }' > "$ORCHESTRATOR_ROOT/runtime/processes/$LOCK_TEST_PID.json"
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"Another g8ldfish process is already active for this project"* ]]
@@ -182,7 +221,7 @@ SCRIPT
       phase: "implement"
     }' > "$ORCHESTRATOR_ROOT/runtime/processes/$LOCK_TEST_PID.json"
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -eq 0 ]
   kill -0 "$LOCK_TEST_PID"
@@ -197,7 +236,7 @@ SCRIPT
   mv "$TEST_ROOT/lock.json" "$ORCHESTRATOR_ROOT/runtime/command-lock/info.json"
   write_spec_source
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -eq 0 ]
   kill -0 "$LOCK_TEST_PID"
@@ -212,7 +251,7 @@ SCRIPT
   mv "$TEST_ROOT/lock.json" "$ORCHESTRATOR_ROOT/runtime/command-lock/info.json"
   write_spec_source
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"Another g8ldfish command is already running"* ]]
@@ -232,7 +271,7 @@ SCRIPT
     phase:"implement"
   }' > "$ORCHESTRATOR_ROOT/runtime/processes/$LOCK_TEST_PID.json"
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json
 
   [ "$status" -eq 0 ]
   kill -0 "$LOCK_TEST_PID"

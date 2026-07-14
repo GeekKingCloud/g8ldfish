@@ -125,21 +125,24 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].execution_started_at == .tickets["12"].phase_history[1].timestamp')" = "true" ]
 }
 
-@test "proof auto-repair count is independent from the overall worker attempt" {
+@test "proof auto-repair usage increments only when scheduled verification starts" {
   run_state_helper '
     _state_init
     _state_register_ticket "$TEST_ROOT/fixtures/ticket.json" "implement" "dispatch_worker" 3
-    _state_schedule_ticket_proof_auto_repair "12"
+    _state_schedule_ticket_proof_auto_repair "12" 2 explicit
     printf "%s\n" "$(_state_scheduled_ticket_proof_auto_repair_ids)"
-    _state_record_ticket_attempt "12" "4" "verify" "running"
+    jq -r ".tickets[\"12\"] | [.proof_auto_repair_count // 0, .proof_auto_repair_scheduled_count, .proof_auto_repair_allowed, .proof_auto_repair_policy_source] | @tsv" "$RUN_DIR/state.json"
+    _state_record_ticket_attempt "12" "4" "proof_verify" "running"
     printf "%s\n" "$(_state_scheduled_ticket_proof_auto_repair_ids)"
-    _state_mark_ticket_proof_auto_repair_started "12"
-    jq -r ".tickets[\"12\"] | [.attempt, .proof_auto_repair_count, .proof_auto_repair_scheduled, .phase, .next_action] | @tsv" "$RUN_DIR/state.json"
+    _state_mark_ticket_proof_auto_repair_started "12" "4"
+    _state_mark_ticket_proof_auto_repair_started "12" "4"
+    jq -r ".tickets[\"12\"] | [.attempt, .implementation_attempt_count, .proof_auto_repair_count, .proof_auto_repair_scheduled, .proof_auto_repair_attempt_id, .phase, .next_action] | @tsv" "$RUN_DIR/state.json"
   '
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | sed -n '1p')" = '["12"]' ]
-  [ "$(printf '%s\n' "$output" | sed -n '2p')" = '["12"]' ]
-  [ "$(printf '%s\n' "$output" | sed -n '3p')" = $'4\t1\tfalse\tverify\trunning' ]
+  [ "$(printf '%s\n' "$output" | sed -n '2p')" = $'0\t1\t2\texplicit' ]
+  [ "$(printf '%s\n' "$output" | sed -n '3p')" = '["12"]' ]
+  [ "$(printf '%s\n' "$output" | sed -n '4p')" = $'4\t0\t1\tfalse\t12:4\tproof_verify\trunning' ]
 }
 
 @test "_state_ticket_elapsed_text excludes queued dependency wait" {

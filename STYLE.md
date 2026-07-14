@@ -5,7 +5,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 ## Architecture
 
 - `g8ldfish.sh` is the primary CLI dispatcher.
-- Each user-facing command lives in its own `*.sh` script.
+- Each user-facing command lives in its own `*.sh` script; `scan.sh` and `spec.sh` are internal context pipeline units invoked by fresh `run` preflight.
 - Shared bootstrap helpers live in `funcs/helpers.sh`.
 - Config loading lives in `funcs/config.sh`.
 - Adapter selection and folder-name path resolution live in `funcs/config.sh`.
@@ -14,7 +14,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Ticket and ordering helpers live in `funcs/tickets.sh`.
 - Worker prompts, contracts, and launch flow live in `funcs/agent/*.sh`.
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.
-- `scan` and `spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, and reference copying; the agent owns aggregation and summaries.
+- `run --scan` and `run --spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, and reference copying; the agent owns aggregation and summaries.
 - Worktree and branch operations live in `funcs/git.sh`.
 - Scheduling and orchestration state live in `funcs/orchestration/*.sh`.
 - Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate non-destructive queue/process prep there instead of duplicating it.

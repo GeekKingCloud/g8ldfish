@@ -6,10 +6,29 @@
 # ── Ticket Markdown Readers ───────────────────────────────────────────────────
 # These deterministic readers are the fallback path when optional agent
 # assessment is unavailable or returns invalid output.
+_ticket_canonical_markdown_text() {
+  jq -Rsr '
+    def decode_json_string:
+      . as $value
+      | try (("\"" + $value + "\"") | fromjson) catch $value;
+    (gsub("\r\n"; "\n") | gsub("\r"; "\n")) as $raw
+    | if ($raw | contains("\n")) then $raw
+      elif (($raw | startswith("## "))
+        and (($raw | contains("\\n## "))
+          or ($raw | contains("\\\\n## "))
+          or ($raw | contains("\\n\\n## "))
+          or ($raw | contains("\\\\n\\\\n## ")))) then
+        reduce range(0; 4) as $pass ($raw;
+          if contains("\n") then . else decode_json_string end)
+      else $raw end
+  '
+}
+
 _ticket_markdown_section_body() {
   local body="$1"
   local heading="$2"
 
+  body="$(printf '%s' "$body" | _ticket_canonical_markdown_text)"
   printf '%s\n' "$body" | awk -v heading="$heading" '
     $0 == heading { capture=1; next }
     capture && /^## / { exit }
@@ -318,8 +337,11 @@ _ticket_execution_policy_json() {
   local section_present='false'
   local required='false'
   local inferred='false'
+  local attempts_source='none'
+  local max_auto_repair_attempts="${MAX_FAILURES:-3}"
 
   description="$(jq -r '.description // ""' "$ticket_file")"
+  description="$(printf '%s' "$description" | _ticket_canonical_markdown_text)"
   section_body="$(_ticket_markdown_section_body "$description" "## Execution Policy")"
 
   if [[ -n "${section_body//[[:space:]]/}" ]]; then
@@ -328,6 +350,12 @@ _ticket_execution_policy_json() {
     continue_policy="$(_ticket_markdown_field_value "$description" "## Execution Policy" "Continue Policy")"
     proof_auto_repair_attempts="$(_ticket_markdown_field_value "$description" "## Execution Policy" "Proof Auto-Repair Attempts")"
     required='true'
+    if [[ "$proof_auto_repair_attempts" =~ ^[0-9]+$ ]]; then
+      attempts_source='explicit'
+    else
+      attempts_source='safe_default'
+      proof_auto_repair_attempts='1'
+    fi
   fi
 
   if [[ "$required" != 'true' ]] && _ticket_requires_verification_contract "$ticket_file"; then
@@ -339,10 +367,18 @@ _ticket_execution_policy_json() {
     ticket_model='single_ticket_phased'
     continue_policy='allow_non_proof_dependents'
     proof_auto_repair_attempts='1'
+    attempts_source='inferred'
   elif [[ "$section_present" != 'true' ]]; then
     ticket_model=''
     continue_policy=''
     proof_auto_repair_attempts='0'
+    attempts_source='none'
+  fi
+
+  [[ "$max_auto_repair_attempts" =~ ^[1-9][0-9]*$ ]] || max_auto_repair_attempts=3
+  if [[ "$proof_auto_repair_attempts" =~ ^[0-9]+$ ]] && (( proof_auto_repair_attempts > max_auto_repair_attempts )); then
+    proof_auto_repair_attempts="$max_auto_repair_attempts"
+    attempts_source="${attempts_source}_bounded"
   fi
 
   jq -nc \
@@ -352,12 +388,14 @@ _ticket_execution_policy_json() {
     --arg ticket_model "$ticket_model" \
     --arg continue_policy "$continue_policy" \
     --arg proof_auto_repair_attempts "$proof_auto_repair_attempts" \
+    --arg proof_auto_repair_attempts_source "$attempts_source" \
     '{
       required: $required,
       section_present: $section_present,
       inferred: $inferred,
       ticket_model: $ticket_model,
       continue_policy: $continue_policy,
+      proof_auto_repair_attempts_source: $proof_auto_repair_attempts_source,
       proof_auto_repair_attempts: (
         if ($proof_auto_repair_attempts | test("^[0-9]+$")) then
           ($proof_auto_repair_attempts | tonumber)

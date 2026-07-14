@@ -14,6 +14,38 @@ _pending_prioritize_scheduled_proof_repairs() {
   '
 }
 
+_restore_recoverable_proof_blocked_tickets() {
+  local state_file ticket_id ticket_file result_file execution_policy_json allowed used policy_source
+
+  state_file="$(_run_state_file)"
+  [[ -f "$state_file" ]] || return 0
+
+  while IFS= read -r ticket_id; do
+    [[ -n "$ticket_id" ]] || continue
+    ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
+    result_file="$RUN_DIR/results/${ticket_id}.json"
+    [[ -f "$ticket_file" && -f "$result_file" ]] || continue
+
+    execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
+    allowed="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
+    policy_source="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts_source // "unknown"')"
+    used="$(_state_get_ticket_proof_auto_repair_count "$ticket_id")"
+    if [[ "$(_result_allows_auto_proof_repair "$result_file" "$allowed" "$used")" == 'true' ]]; then
+      _result_update "$result_file" --argjson policy "$execution_policy_json" '.execution_policy = $policy'
+      _state_sync_result_metadata "$ticket_id" "$result_file"
+      _state_schedule_ticket_proof_auto_repair "$ticket_id" "$allowed" "$policy_source"
+      _run_logf 'Ticket #%s has saved code and remaining proof-repair budget; scheduling verification-only recovery.' "$ticket_id"
+    fi
+  done < <(jq -r '
+    .tickets // {} | to_entries[]
+    | select(.value.phase == "blocked")
+    | select(.value.next_action == "proof_blocked")
+    | select(.value.provisional_integration == true)
+    | select((.value.proof_auto_repair_scheduled // false) == false)
+    | .key
+  ' "$state_file")
+}
+
 # ── Retry Phase Policy ────────────────────────────────────────────────────────
 _worker_retry_mode_for_reason() {
   local reason="$1" attempt="$2"
@@ -78,7 +110,7 @@ _worker_retry_mode_for_result() {
 
 _worker_execution_phase_for_result() {
   local result_file="${1:-}" retry_mode="${2:-fresh}"
-  local reason proof_status unmet_proof_count implementation_status local_verification_status
+  local reason proof_status unmet_proof_count implementation_status local_verification_status provisional_integration
 
   if [[ "$retry_mode" != 'continue' || -z "$result_file" || ! -f "$result_file" ]]; then
     printf 'implement\n'
@@ -90,6 +122,7 @@ _worker_execution_phase_for_result() {
   unmet_proof_count="$(jq -r '(.unmet_proof // []) | length' "$result_file")"
   implementation_status="$(jq -r '.implementation_status // "incomplete"' "$result_file")"
   local_verification_status="$(jq -r '.local_verification_status // "not_run"' "$result_file")"
+  provisional_integration="$(jq -r '.provisional_integration // false' "$result_file")"
 
   case "$reason" in
     worker_verify_failed|independent_verify_failed|independent_verify_timed_out|integration_verify_failed|integration_verify_timed_out|worker_commit_failed|worker_history_invalid|no_changes)
@@ -101,7 +134,11 @@ _worker_execution_phase_for_result() {
   if [[ "$implementation_status" == 'complete' && "$local_verification_status" == 'passed' \
     && ( "$proof_status" == 'failed' || "$proof_status" == 'blocked' ) \
     && "$unmet_proof_count" -gt 0 ]]; then
-    printf 'verify\n'
+    if [[ "$provisional_integration" == 'true' ]]; then
+      printf 'proof_verify\n'
+    else
+      printf 'verify\n'
+    fi
     return 0
   fi
 
@@ -115,7 +152,8 @@ _worker_execution_phase_for_result() {
 _result_allows_auto_proof_repair() {
   local result_file="$1" auto_repair_attempts="$2" repair_count="${3:-0}"
   local status="" reason="" proof_status="" unmet_proof_count="" recommended_next_step=""
-  local implementation_status="" local_verification_status=""
+  local implementation_status="" local_verification_status="" provisional_integration=""
+  local requires_manual_follow_up="" block_classification=""
 
   status="$(jq -r '.status // empty' "$result_file")"
   reason="$(jq -r '.reason // empty' "$result_file")"
@@ -124,15 +162,34 @@ _result_allows_auto_proof_repair() {
   recommended_next_step="$(jq -r '.recommended_next_step // empty' "$result_file")"
   implementation_status="$(jq -r '.implementation_status // "incomplete"' "$result_file")"
   local_verification_status="$(jq -r '.local_verification_status // "not_run"' "$result_file")"
+  provisional_integration="$(jq -r '.provisional_integration // false' "$result_file")"
+  requires_manual_follow_up="$(jq -r '.completion_report.requires_manual_follow_up // false' "$result_file")"
+  block_classification="$(jq -r '.block_classification // .completion_report.block_classification // "unknown"' "$result_file")"
 
   if [[ "$status" != 'blocked' \
     || ( "$reason" != 'proof_harness_failure' && "$reason" != 'proof_inconclusive' ) \
     || ( "$proof_status" != 'failed' && "$proof_status" != 'blocked' ) \
     || "$unmet_proof_count" -eq 0 \
-    || "$recommended_next_step" != 'retry_continue' ]]; then
+    || ( "$recommended_next_step" != 'retry_continue' && "$recommended_next_step" != 'proof_blocked' ) ]]; then
     printf 'false\n'
     return 0
   fi
+
+  if [[ "$recommended_next_step" == 'proof_blocked' && "$provisional_integration" != 'true' ]]; then
+    printf 'false\n'
+    return 0
+  fi
+
+  if [[ "$requires_manual_follow_up" == 'true' ]]; then
+    printf 'false\n'
+    return 0
+  fi
+  case "$block_classification" in
+    host_mismatch|product_behavior_failed|external_blocker|permission_required|bootstrap_required|runtime_required)
+      printf 'false\n'
+      return 0
+      ;;
+  esac
 
   if [[ "$implementation_status" != 'complete' || "$local_verification_status" != 'passed' ]]; then
     printf 'false\n'
@@ -441,6 +498,21 @@ _latest_worker_result_snapshot() {
 # ── Worker Job Execution ──────────────────────────────────────────────────────
 # This owns one ticket attempt: launch, local verification, completion gate,
 # independent verification, and the result JSON consumed by orchestration.
+_proof_verify_worktree_is_immutable() {
+  local worktree="$1" expected_sha="$2" actual_sha status_text
+  actual_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
+  [[ -n "$actual_sha" && "$actual_sha" == "$expected_sha" ]] || return 1
+  status_text="$(git -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null || true)"
+  [[ -z "$status_text" ]]
+}
+
+_reset_proof_verify_worktree() {
+  local worktree="$1" expected_sha="$2"
+  _abort_in_progress_git_operation "$worktree"
+  git -C "$worktree" reset --hard "$expected_sha" > /dev/null 2>&1 || return $?
+  git -C "$worktree" clean -fdx > /dev/null 2>&1
+}
+
 _execute_worker_job() {
   local ticket_file="$1" result_file="$2" base_sha="$3" attempt="${4:-1}" retry_mode="${5:-fresh}" previous_result_file="${6:-}" execution_phase="${7:-implement}" _g8ldfish_activity_disabled="${8:-false}"
   local ticket_id ticket_title branch worktree prompt_file log_file commit_sha candidate_sha status reason agent_id agent_changelog_file agent_lessons_file
@@ -458,6 +530,8 @@ _execute_worker_job() {
   local explicit_implementation_status explicit_local_verification_status explicit_cleanup_status
   local coding_agent_selection_json selected_coding_agent selected_coding_agent_model
   local orchestrator_brief_json orchestrator_brief_file
+  local reconstruct_proof_candidate='false' integrated_candidate_sha='' proof_target_sha='' proof_worktree_mutated='false'
+  local result_provisional_integration='false' result_integrated_commit_sha='' result_integration_branch=''
   local worker_data=() line
 
   ticket_id=$(_jq_text '.id' "$ticket_file")
@@ -507,7 +581,31 @@ _execute_worker_job() {
     branch=$(jq -r '.branch // empty' "$previous_result_file")
     worktree=$(jq -r '.worktree // empty' "$previous_result_file")
     agent_id=$(jq -r '.agent_id // empty' "$previous_result_file")
-    if [[ -n "$worktree" ]]; then
+    if [[ "$execution_phase" == 'proof_verify' \
+      && "$(jq -r '.provisional_integration // false' "$previous_result_file")" == 'true' \
+    ]]; then
+      integrated_candidate_sha="$(jq -r '.integrated_commit_sha // empty' "$previous_result_file")"
+      if [[ ! "$integrated_candidate_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+        || ! git -C "$INTEGRATION_DIR" cat-file -e "${integrated_candidate_sha}^{commit}" 2>/dev/null \
+        || ! git -C "$INTEGRATION_DIR" merge-base --is-ancestor "$integrated_candidate_sha" HEAD 2>/dev/null; then
+        _write_worker_setup_failure_result "$result_file" "$ticket_file" "$attempt" "$branch" "$integrated_candidate_sha"
+        return 0
+      fi
+      # Proof recovery validates the authoritative current integration tree,
+      # not merely the older ticket commit that first introduced the code.
+      proof_target_sha="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+      base_sha="$proof_target_sha"
+      result_provisional_integration='true'
+      result_integrated_commit_sha="$integrated_candidate_sha"
+      result_integration_branch="$(jq -r '.integration_branch // empty' "$previous_result_file")"
+      if [[ -n "$worktree" || -n "$branch" ]]; then
+        _cleanup_worker_result_git_state "$previous_result_file" "$RUN_ID"
+      fi
+      branch=''
+      worktree=''
+      agent_id=''
+      reconstruct_proof_candidate='true'
+    elif [[ -n "$worktree" ]]; then
       base_sha="$(jq -r '.assigned_base_sha // empty' "$previous_result_file")"
       if [[ -z "$base_sha" ]] || ! _worktree_matches_assignment "$RUN_ID" "$worktree" "$branch"; then
         _write_worker_setup_failure_result "$result_file" "$ticket_file" "$attempt" "$branch" "$base_sha"
@@ -521,7 +619,11 @@ _execute_worker_job() {
   fi
 
   if [[ -z "$worktree" || ! -d "$worktree" ]]; then
-    _run_verbose_logf 'Worker ticket #%s preparing fresh worktree.' "$ticket_id"
+    if [[ "$reconstruct_proof_candidate" == 'true' ]]; then
+      _run_verbose_logf 'Worker ticket #%s rebuilding immutable proof verification from integration commit %s.' "$ticket_id" "$proof_target_sha"
+    else
+      _run_verbose_logf 'Worker ticket #%s preparing fresh worktree.' "$ticket_id"
+    fi
     while IFS= read -r line || [[ -n "$line" ]]; do
       worker_data+=("$line")
     done < <(_prepare_worker_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$base_sha" "$attempt")
@@ -529,9 +631,11 @@ _execute_worker_job() {
     branch="${worker_data[0]}"
     worktree="${worker_data[1]}"
     agent_id="$(_worker_agent_id "$ticket_id" "$attempt")"
-    retry_mode='fresh'
-    execution_phase='implement'
-    result_phase='implement'
+    if [[ "$reconstruct_proof_candidate" != 'true' ]]; then
+      retry_mode='fresh'
+      execution_phase='implement'
+      result_phase='implement'
+    fi
   elif [[ -z "$agent_id" ]]; then
     agent_id="$(_worker_agent_id "$ticket_id" "$attempt")"
   fi
@@ -600,6 +704,19 @@ _execute_worker_job() {
     worker_rc=$?
   fi
   unset ORCHESTRATOR_ASSIGNED_BASE_SHA
+  if [[ "$execution_phase" == 'proof_verify' ]] \
+    && ! _proof_verify_worktree_is_immutable "$worktree" "$proof_target_sha"; then
+    proof_worktree_mutated='true'
+    worker_rc=65
+    status='failed'
+    reason='proof_candidate_modified'
+    summary='Proof recovery changed the saved implementation, so Goldfish rejected the attempt.'
+    recommended_next_step='retry_continue'
+    failure_error='The proof-only worker changed tracked or untracked files in its immutable checkout.'
+    failure_recommended_fix='Rerun proof recovery without changing product code, tests, fixtures, configuration, or proof harness files.'
+    failure_agent_fix_prompt="Verify ticket $ticket_id in run $RUN_ID against the supplied checkout without modifying it. Put all disposable proof files under ORCHESTRATOR_TEMP_ROOT, then run: g8ldfish resume $RUN_ID"
+    _reset_proof_verify_worktree "$worktree" "$proof_target_sha" || true
+  fi
   if [[ "$worker_rc" -eq 0 ]]; then
     _run_verbose_logf 'Worker ticket #%s agent finished with exit code %s.' "$ticket_id" "$worker_rc"
   else
@@ -620,8 +737,9 @@ _execute_worker_job() {
       worker_rc=0
     fi
   fi
-  request_lookup_rc=0
-  if request_json="$(_latest_capability_request_from_inbox "$ticket_id" "$attempt" 2>/dev/null)"; then
+  request_lookup_rc=1
+  if [[ "$proof_worktree_mutated" != 'true' ]]; then
+    if request_json="$(_latest_capability_request_from_inbox "$ticket_id" "$attempt" 2>/dev/null)"; then
     local request_type="" request_decision="" capability_commit_sha=""
     _run_logf 'Worker ticket #%s submitted a capability request.' "$ticket_id"
     decision_json="$(_capability_request_decision_json "$request_json")"
@@ -663,9 +781,10 @@ _execute_worker_job() {
       "$agent_changelog_file" "$agent_lessons_file" "$completion_report_file" "$retry_mode" "$verification_contract_json" "$completion_report_json" \
       "$implementation_status" "$local_verification_status" "$cleanup_status" "$request_json" "$decision_json" "$capability_commit_sha" "$worker_commit_failure_reason" "$base_sha"
     _run_logf 'Worker ticket #%s paused after capability request.' "$ticket_id"
-    return 0
-  else
-    request_lookup_rc=$?
+      return 0
+    else
+      request_lookup_rc=$?
+    fi
   fi
   if [[ "$request_lookup_rc" -eq 2 ]]; then
     worker_rc=65
@@ -710,6 +829,20 @@ _execute_worker_job() {
     else
       verify_rc=$?
     fi
+    if [[ "$execution_phase" == 'proof_verify' ]] \
+      && ! _proof_verify_worktree_is_immutable "$worktree" "$proof_target_sha"; then
+      proof_worktree_mutated='true'
+      worker_rc=65
+      verify_rc=65
+      status='failed'
+      reason='proof_candidate_modified'
+      summary='Local proof verification changed the saved implementation, so Goldfish rejected the attempt.'
+      recommended_next_step='retry_continue'
+      failure_error='The proof-only verification command changed tracked or untracked files in its immutable checkout.'
+      failure_recommended_fix='Run proof tools against a disposable copy under ORCHESTRATOR_TEMP_ROOT instead of writing into the saved implementation.'
+      failure_agent_fix_prompt="Repair the proof command for ticket $ticket_id in run $RUN_ID so it writes only under ORCHESTRATOR_TEMP_ROOT, then run: g8ldfish resume $RUN_ID"
+      _reset_proof_verify_worktree "$worktree" "$proof_target_sha" || true
+    fi
     if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
       verify_cmd_rc="$verify_rc"
     fi
@@ -736,7 +869,13 @@ _execute_worker_job() {
       cleanup_status="$(printf '%s\n' "$contract_gate_json" | jq -r '.cleanup_status // "not_run"')"
       block_classification="$(printf '%s\n' "$contract_gate_json" | jq -r '.block_classification // empty')"
       commit_candidate="$(printf '%s\n' "$contract_gate_json" | jq -r '.commit_candidate // false')"
-      if [[ "$status" == 'success' || "$commit_candidate" == 'true' ]]; then
+      if [[ "$execution_phase" == 'proof_verify' && "$status" == 'success' ]]; then
+        commit_sha=''
+        reason='already_satisfied'
+        summary="$(_result_summary_for_reason 'already_satisfied' 'verify')"
+        recommended_next_step="$(_recommended_next_step_for_reason 'already_satisfied')"
+        _run_verbose_logf 'Worker ticket #%s proved the current integration tree without changing it.' "$ticket_id"
+      elif [[ "$status" == 'success' || "$commit_candidate" == 'true' ]]; then
         local allow_empty_commit='false'
         if _ticket_allows_empty_commit "$ticket_file"; then
           allow_empty_commit='true'
@@ -780,7 +919,7 @@ _execute_worker_job() {
       else
         commit_sha=''
       fi
-    else
+    elif [[ "$proof_worktree_mutated" != 'true' ]]; then
       if [[ "$verify_rc" -eq 124 ]]; then
         reason='worker_verify_timed_out'
       else
@@ -788,12 +927,12 @@ _execute_worker_job() {
       fi
     fi
   elif [[ "$worker_rc" -eq 124 ]]; then
-    if [[ "$execution_phase" == 'verify' ]]; then
+    if [[ "$execution_phase" == 'verify' || "$execution_phase" == 'proof_verify' ]]; then
       reason='worker_verify_timed_out'
     else
       reason='agent_timed_out'
     fi
-  elif [[ "$execution_phase" == 'verify' ]]; then
+  elif [[ "$execution_phase" == 'verify' || "$execution_phase" == 'proof_verify' ]]; then
     reason='worker_verify_failed'
   fi
 
@@ -805,7 +944,7 @@ _execute_worker_job() {
   fi
   if [[ -f "$completion_report_file" ]]; then
     completion_report_json="$(_read_completion_report_json "$completion_report_file")"
-  elif [[ "$execution_phase" == 'verify' && -f "$previous_result_file" ]]; then
+  elif [[ ( "$execution_phase" == 'verify' || "$execution_phase" == 'proof_verify' ) && -f "$previous_result_file" ]]; then
     completion_report_json="$previous_completion_report_json"
   fi
   phase_meta_json="$(_completion_phase_metadata_json "$completion_report_json" "$verification_contract_json")"
@@ -814,7 +953,7 @@ _execute_worker_job() {
   cleanup_status="$(printf '%s\n' "$phase_meta_json" | jq -r '.cleanup_status // "not_run"')"
   block_classification="$(printf '%s\n' "$phase_meta_json" | jq -r '.block_classification // empty')"
 
-  if [[ "$execution_phase" == 'verify' && ! -f "$completion_report_file" && -f "$previous_result_file" ]]; then
+  if [[ ( "$execution_phase" == 'verify' || "$execution_phase" == 'proof_verify' ) && ! -f "$completion_report_file" && -f "$previous_result_file" ]]; then
     implementation_status="$previous_implementation_status"
     local_verification_status="$previous_local_verification_status"
     cleanup_status="$previous_cleanup_status"
@@ -961,8 +1100,11 @@ _execute_worker_job() {
     --arg local_verification_status "$local_verification_status" \
     --arg cleanup_status "$cleanup_status" \
     --arg block_classification "$block_classification" \
+    --arg integrated_commit_sha "$result_integrated_commit_sha" \
+    --arg integration_branch "$result_integration_branch" \
+    --arg proof_target_sha "$proof_target_sha" \
     --argjson commit_candidate "$(if [[ "$commit_candidate" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
-    --argjson provisional_integration 'false' \
+    --argjson provisional_integration "$result_provisional_integration" \
     --argjson attempt "$attempt" \
     --argjson evidence "$evidence_json" \
     --argjson verification_contract "$verification_contract_json" \
@@ -1003,6 +1145,9 @@ _execute_worker_job() {
       block_classification:(if $block_classification == "" then null else $block_classification end),
       commit_candidate:$commit_candidate,
       provisional_integration:$provisional_integration,
+      integrated_commit_sha:(if $integrated_commit_sha == "" then null else $integrated_commit_sha end),
+      integration_branch:(if $integration_branch == "" then null else $integration_branch end),
+      proof_target_sha:(if $proof_target_sha == "" then null else $proof_target_sha end),
       verification_contract:$verification_contract,
       completion_report:$completion_report
     }' > "$result_tmp"
@@ -1596,6 +1741,7 @@ _run_orchestration() {
     return 1
   fi
   _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
+  _restore_recoverable_proof_blocked_tickets
   scheduled_proof_repair_ids="$(_state_scheduled_ticket_proof_auto_repair_ids)"
   if [[ "$(printf '%s\n' "$scheduled_proof_repair_ids" | jq 'length')" -gt 0 ]]; then
     while IFS= read -r scheduled_proof_repair_id; do
@@ -1744,7 +1890,16 @@ _run_orchestration() {
 
     # Conflict assessment can reduce the parallel set, but shell still enforces
     # runtime/proof serialization and deterministic batch selection.
-    if [[ "$(printf '%s\n' "$research_now_json" | jq 'length')" -gt 0 ]]; then
+    local scheduled_proof_ready_json
+    scheduled_proof_ready_json="$(jq -nc \
+      --argjson ready "$ready_now_json" \
+      --argjson scheduled "$(_state_scheduled_ticket_proof_auto_repair_ids)" \
+      '[$ready[] as $id | select($scheduled | index($id)) | $id]')"
+    if [[ "$(printf '%s\n' "$scheduled_proof_ready_json" | jq 'length')" -gt 0 ]]; then
+      # Proof-only recovery validates one immutable integration revision at a
+      # time so parallel workers cannot advance the authoritative proof target.
+      batch_json="$(printf '%s\n' "$scheduled_proof_ready_json" | jq '.[0:1]')"
+    elif [[ "$(printf '%s\n' "$research_now_json" | jq 'length')" -gt 0 ]]; then
       assessment_json="$(_run_batch_conflict_assessment "$research_now_json" "$((batch_number + 1))" "$max_parallel")"
       batch_json="$(_select_conflict_locked_batch_json "$research_now_json" "$max_parallel" "$assessment_json")"
       _log_runtime_locked_batch_selection "$research_now_json" "$batch_json" "$max_parallel"
@@ -1816,6 +1971,7 @@ _run_orchestration() {
         execution_phase='implement'
       fi
       _state_record_ticket_attempt "$ticket_id" "$attempt" "$execution_phase" 'running'
+      _state_mark_ticket_proof_auto_repair_started "$ticket_id" "$attempt"
       worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
       _run_verbose_logf 'Assigning ticket #%s attempt %s (%s, %s).' "$ticket_id" "$attempt" "$execution_phase" "$retry_mode"
       _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
@@ -1828,7 +1984,6 @@ _run_orchestration() {
         exit "$worker_rc"
       ) &
       pids+=("$!")
-      _state_mark_ticket_proof_auto_repair_started "$ticket_id"
       result_files+=("$result_file")
       worker_ticket_ids+=("$ticket_id")
       worker_done_files+=("$worker_done_file")
@@ -2343,7 +2498,7 @@ _run_orchestration() {
         # Blocked tickets can still carry useful implementation commits. Only
         # policy-approved proof/runtime blockers are allowed through as
         # provisional or pending-proof integration.
-        local execution_policy_json auto_repair_attempts proof_auto_repair_count provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file consecutive_capability_grants total_capability_grants previous_capability_result_file
+        local execution_policy_json auto_repair_attempts proof_auto_repair_count proof_auto_repair_policy_source provisional_commit_sha provisional_summary provisional_assigned_base_sha provisional_transaction_file consecutive_capability_grants total_capability_grants previous_capability_result_file auto_proof_repair_eligible
         if [[ "$(jq -r '.reason // empty' "$result_file")" == 'capability_request_granted' ]]; then
           _collect_worker_reports "$result_file" false
           previous_capability_result_file="$RUN_DIR/results/${ticket_id}.attempt-$((result_attempt - 1)).json"
@@ -2383,17 +2538,16 @@ _run_orchestration() {
         fi
         execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
         auto_repair_attempts="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
+        proof_auto_repair_policy_source="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts_source // "unknown"')"
         proof_auto_repair_count="$(_state_get_ticket_proof_auto_repair_count "$ticket_id")"
+        _result_update "$result_file" --argjson policy "$execution_policy_json" '.execution_policy = $policy'
+        _state_sync_result_metadata "$ticket_id" "$result_file"
+        auto_proof_repair_eligible='false'
         if [[ "$(_result_allows_auto_proof_repair "$result_file" "$auto_repair_attempts" "$proof_auto_repair_count")" == 'true' ]]; then
           _collect_worker_reports "$result_file" false
-          _state_schedule_ticket_proof_auto_repair "$ticket_id"
-          _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
-          if ! _adapter_operation_post_ticket_comment "$ticket_id" "Worker hit a proof-only blocker during run $RUN_ID. Retrying the same ticket in phased continue mode before starting unrelated tickets." "$worker_actor"; then
-            _run_logf 'Ticket #%s proof retry was scheduled, but its progress comment could not be posted.' "$ticket_id"
-          fi
-          pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
-          _run_logf 'Ticket #%s proof blocker is repairable; retrying before starting unrelated tickets.' "$ticket_id"
-        elif [[ "$(_result_allows_pending_proof_success "$result_file")" == 'true' || "$(_result_allows_provisional_integration "$result_file")" == 'true' ]]; then
+          auto_proof_repair_eligible='true'
+        fi
+        if [[ "$auto_proof_repair_eligible" == 'true' || "$(_result_allows_pending_proof_success "$result_file")" == 'true' || "$(_result_allows_provisional_integration "$result_file")" == 'true' ]]; then
           local integration_rc integration_reason integration_stage pending_proof_success provisional_integrated_commit_sha
           pending_proof_success="$(_result_allows_pending_proof_success "$result_file")"
           good_sha=$(git -C "$INTEGRATION_DIR" rev-parse HEAD)
@@ -2443,6 +2597,26 @@ _run_orchestration() {
                  | .pending_proof = true'
               _state_sync_result_metadata "$ticket_id" "$result_file"
               _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
+            elif [[ "$auto_proof_repair_eligible" == 'true' ]]; then
+              provisional_summary='Implementation integrated provisionally; Goldfish will retry only the remaining proof against this immutable integration state.'
+              _result_update "$result_file" \
+                --arg phase 'blocked' \
+                --arg summary "$provisional_summary" \
+                --arg recommended_next_step 'proof_blocked' \
+                '.phase = $phase
+                 | .summary = $summary
+                 | .recommended_next_step = $recommended_next_step
+                 | .provisional_integration = true'
+              _state_sync_result_metadata "$ticket_id" "$result_file"
+              _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
+              _state_schedule_ticket_proof_auto_repair "$ticket_id" "$auto_repair_attempts" "$proof_auto_repair_policy_source"
+              _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
+              if ! _adapter_operation_post_ticket_comment "$ticket_id" "Goldfish saved the implementation on $INTEGRATION_BRANCH during run $RUN_ID. Retrying only the remaining proof against that immutable state before starting unrelated tickets." "$worker_actor"; then
+                _run_logf 'Ticket #%s proof retry was scheduled, but its progress comment could not be posted.' "$ticket_id"
+              fi
+              pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
+              _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
+              _run_logf 'Ticket #%s implementation is saved; retrying only the remaining proof before starting unrelated tickets.' "$ticket_id"
             else
               blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
               provisional_summary='Implementation integrated provisionally; ticket remains proof-blocked until target-runtime proof and cleanup finish.'

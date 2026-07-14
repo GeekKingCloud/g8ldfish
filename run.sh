@@ -8,6 +8,9 @@
 #
 # Options:
 #   --restart [run]    Restore the complete source cohort (default: latest)
+#   --scan <source>     Refresh current-state context; repeat for multiple sources
+#   --spec <source>     Refresh future-state context; repeat for multiple sources
+#   --backlog           Promote every current Backlog ticket to Ready before cohort selection
 #   --parallel <n>      Maximum concurrent workers (1-5)
 #   --tickets <ids>     Comma-separated ticket ids to run
 #   --verify <level>   Verification level: low, medium, or heavy
@@ -35,6 +38,9 @@ tickets_csv=''
 max_parallel=''
 verification_level_override=''
 dangerous_mode='false'
+run_backlog='false'
+run_scan_inputs=()
+run_spec_inputs=()
 internal_retry_launch='false'
 internal_resume='false'
 stale_process_records_json='[]'
@@ -99,6 +105,17 @@ while [[ $# -gt 0 ]]; do
         restart_requested='latest'
         shift
       fi ;;
+    --scan)
+      [[ $# -ge 2 && "${2:-}" != --* ]] || _error '--scan requires a path or source hint.'
+      run_scan_inputs+=("$2")
+      shift 2 ;;
+    --spec)
+      [[ $# -ge 2 && "${2:-}" != --* ]] || _error '--spec requires a path or source hint.'
+      run_spec_inputs+=("$2")
+      shift 2 ;;
+    --backlog)
+      run_backlog='true'
+      shift ;;
     --parallel)
       [[ $# -lt 2 ]] && _error '--parallel requires a value.'
       max_parallel="$2"
@@ -151,6 +168,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$restart_requested" || "$internal_retry_launch" == 'true' || "$internal_resume" == 'true' ]]; then
+  [[ "${#run_scan_inputs[@]}" -eq 0 ]] || _error '--scan is only valid for fresh runs.'
+  [[ "${#run_spec_inputs[@]}" -eq 0 ]] || _error '--spec is only valid for fresh runs.'
+  [[ "$run_backlog" != 'true' ]] || _error '--backlog is only valid for fresh runs.'
+fi
+
 G8LDFISH_INTERNAL_RETRY_LAUNCH="$internal_retry_launch"
 export G8LDFISH_INTERNAL_RETRY_LAUNCH
 unset INTEGRATION_BRANCH_OVERRIDE INTEGRATION_BASE_COMMIT
@@ -192,6 +215,7 @@ if [[ -f "$(_clean_ticket_prep_transaction_file)" ]] || _restart_has_nonterminal
   allow_registered_process_recovery='true'
 fi
 _acquire_project_command_lock run "$allow_registered_process_recovery"
+_command_lock_enable_context_handoff
 _restart_recover_incomplete_transactions
 _clean_recover_incomplete_ticket_prep
 _assert_no_live_registered_project_processes
@@ -258,6 +282,66 @@ if [[ "$internal_resume" == 'true' && -z "$tickets_csv" ]]; then
 fi
 
 _run_context_preflight
+
+_run_promote_current_backlog_tickets() {
+  local backlog_status ready_status tickets_json backlog_ids_json promoted_ids_json='[]'
+  local ticket_id actor mutation_error rollback_error rollback_failures_json='[]' verification_failures_json rollback_verification_failures_json
+  backlog_status="$(_adapter_operation_backlog_status)" || return $?
+  ready_status="$(_adapter_operation_ready_status)" || return $?
+  tickets_json="$(_adapter_operation_load_all_tickets)" || return $?
+  actor="$(_adapter_operation_normalize_mutation_actor "${ORCHESTRATOR_AGENT_ID:-}")"
+  backlog_ids_json="$(printf '%s\n' "$tickets_json" | jq -c --arg status "$backlog_status" '[.[]? | select(.status == $status) | .id | tostring] | unique')"
+
+  while IFS= read -r ticket_id; do
+    ticket_id="${ticket_id%$'\r'}"
+    [[ -n "$ticket_id" ]] || continue
+    if ! mutation_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor" 2>&1)"; then
+      while IFS= read -r promoted_id; do
+        [[ -n "$promoted_id" ]] || continue
+        if ! rollback_error="$(_adapter_operation_set_ticket_status "$promoted_id" "$backlog_status" "$actor" 2>&1)"; then
+          rollback_failures_json="$(jq -nc --argjson failures "$rollback_failures_json" --arg id "$promoted_id" --arg error "$rollback_error" '$failures + [{ticket_id:$id,error:$error}]')"
+        fi
+      done < <(printf '%s\n' "$promoted_ids_json" | jq -r 'reverse[]')
+      _adapter_operation_clear_all_tickets_cache
+      tickets_json="$(_adapter_operation_load_all_tickets)" \
+        || _error 'run --backlog could not verify compensation after a promotion failure.'
+      rollback_verification_failures_json="$(jq -nc --argjson ids "$promoted_ids_json" --argjson tickets "$tickets_json" --arg status "$backlog_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
+      [[ "$(printf '%s\n' "$rollback_verification_failures_json" | jq 'length')" -eq 0 ]] \
+        || _error "run --backlog failed while promoting ticket $ticket_id and compensation could not be verified for ticket(s) $rollback_verification_failures_json."
+      [[ "$(printf '%s\n' "$rollback_failures_json" | jq 'length')" -eq 0 ]] \
+        || _error "run --backlog failed while promoting ticket $ticket_id and could not restore every prior promotion: $rollback_failures_json"
+      _error "run --backlog failed while promoting ticket $ticket_id; prior promotions were restored to $backlog_status. $mutation_error"
+    fi
+    promoted_ids_json="$(jq -nc --argjson ids "$promoted_ids_json" --arg id "$ticket_id" '$ids + [$id]')"
+  done < <(printf '%s\n' "$backlog_ids_json" | jq -r '.[]')
+
+  _adapter_operation_clear_all_tickets_cache
+  tickets_json="$(_adapter_operation_load_all_tickets)" || return $?
+  verification_failures_json="$(jq -nc --argjson ids "$backlog_ids_json" --argjson tickets "$tickets_json" --arg status "$ready_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
+  if [[ "$(printf '%s\n' "$verification_failures_json" | jq 'length')" -gt 0 ]]; then
+    while IFS= read -r ticket_id; do
+      [[ -n "$ticket_id" ]] || continue
+      if ! rollback_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor" 2>&1)"; then
+        rollback_failures_json="$(jq -nc --argjson failures "$rollback_failures_json" --arg id "$ticket_id" --arg error "$rollback_error" '$failures + [{ticket_id:$id,error:$error}]')"
+      fi
+    done < <(printf '%s\n' "$promoted_ids_json" | jq -r 'reverse[]')
+    _adapter_operation_clear_all_tickets_cache
+    tickets_json="$(_adapter_operation_load_all_tickets)" \
+      || _error 'run --backlog could not verify compensation after promotion verification failed.'
+    rollback_verification_failures_json="$(jq -nc --argjson ids "$promoted_ids_json" --argjson tickets "$tickets_json" --arg status "$backlog_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
+    [[ "$(printf '%s\n' "$rollback_verification_failures_json" | jq 'length')" -eq 0 ]] \
+      || _error "run --backlog compensation could not be verified for ticket(s) $rollback_verification_failures_json."
+    [[ "$(printf '%s\n' "$rollback_failures_json" | jq 'length')" -eq 0 ]] \
+      || _error "run --backlog could not verify promotion and could not restore every promoted ticket: $rollback_failures_json"
+    _error "run --backlog could not verify the Ready status for ticket(s) $verification_failures_json; all promotions were restored to $backlog_status."
+  fi
+
+  _run_logf 'Fresh-run backlog opt-in promoted %s ticket(s) from %s to %s.' "$(printf '%s\n' "$promoted_ids_json" | jq 'length')" "$backlog_status" "$ready_status"
+}
+
+if [[ "$run_backlog" == 'true' ]]; then
+  _run_promote_current_backlog_tickets
+fi
 
 if [[ -n "$restart_requested" ]]; then
   stale_recovered_attempts_json='[]'
@@ -397,7 +481,8 @@ else
     print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")"
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
-  CHECK_REPORT_JSON="$(jq -nc --argjson summary "$SUMMARY_JSON" --argjson next_steps "$check_next_steps_json" '$summary + {next_steps:$next_steps, summary:$summary}')"
+  raw_check_report_json="$(jq -nc --argjson summary "$SUMMARY_JSON" --argjson next_steps "$check_next_steps_json" '$summary + {next_steps:$next_steps, summary:$summary}')"
+  CHECK_REPORT_JSON="$(_check_normalize_report_json "$RUN_ID" "$raw_check_report_json")"
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
     _print_run_final_review_recovery "$RUN_ID" "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.final_review_attempts // 0')"
   fi

@@ -21,7 +21,7 @@ _terminal_safe_line() { printf '%s' "$1"; }
 SCRIPT
 
   local command_name
-  for command_name in init scan spec run resume retry clean check cancel install update uninstall; do
+  for command_name in init run resume retry clean check cancel install update uninstall; do
     cat > "$stub_repo/$command_name.sh" <<SCRIPT
 #!/usr/bin/env bash
 printf '%s\n' "$command_name"
@@ -37,8 +37,8 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" == *"Usage"* ]]
   [[ "$output" == *"init"* ]]
-  [[ "$output" == *"scan"* ]]
-  [[ "$output" == *"spec"* ]]
+  [[ "$output" != *"  scan"* ]]
+  [[ "$output" != *"  spec"* ]]
   [[ "$output" != *"  context"* ]]
   [[ "$output" == *"run"* ]]
   [[ "$output" == *"resume"* ]]
@@ -56,8 +56,6 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" help
   [ "$status" -eq 0 ]
   [[ "$output" == *"  init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project"* ]]
-  [[ "$output" == *"  scan       | snoop      | probe      — Create or distill worker-facing project context"* ]]
-  [[ "$output" == *"  spec       | case       | eval       — Aggregate future-state spec material"* ]]
   [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
   [[ "$output" == *"  resume     | awaken     | unpause    — Resume an existing run without retry prep"* ]]
   [[ "$output" == *"  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets"* ]]
@@ -85,10 +83,6 @@ boot:init
 patch:update
 flush:uninstall
 purge:uninstall
-snoop:scan
-probe:scan
-case:spec
-eval:spec
 swim:run
 execute:run
 awaken:resume
@@ -104,10 +98,13 @@ terminate:cancel
 EOF
 }
 
-@test "g8ldfish.sh does not expose removed context command" {
-  run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" context
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"unknown command: context"* ]]
+@test "g8ldfish.sh does not expose context pipeline commands or aliases" {
+  local command_name
+  for command_name in scan snoop probe spec case eval; do
+    run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" "$command_name"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unknown command: $command_name"* ]]
+  done
 }
 
 @test "g8ldfish.sh does not expose removed continue alias" {

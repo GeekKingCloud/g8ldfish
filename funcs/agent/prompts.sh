@@ -246,7 +246,9 @@ _write_worker_prompt() {
   } >> "$prompt_file"
   _prompt_append_progress_markers "$prompt_file" "$execution_phase"
   verify_phase_instructions=''
-  if [[ "$execution_phase" == 'verify' ]]; then
+  if [[ "$execution_phase" == 'proof_verify' ]]; then
+    verify_phase_instructions="$(_prompt_render_file_with_replacements 'prompts/worker/PROOF_VERIFY_RETRY.md')"
+  elif [[ "$execution_phase" == 'verify' ]]; then
     verify_phase_instructions="$(_prompt_render_file_with_replacements 'prompts/worker/WORKER_VERIFY_RETRY.md')"
   fi
   retry_instructions=''

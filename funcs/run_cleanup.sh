@@ -1759,17 +1759,21 @@ _clean_apply_ticket_plan_json() {
 
 _clean_prepare_runs_json() {
   local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}" archive_runs="${9:-true}"
-  local protected_ticket_ids_json="${10:-[]}" recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
+  local protected_ticket_ids_json="${10:-[]}" history_only="${11:-false}" recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
   local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local staged_runs_json='[]' archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' clean_run_id
   local archived_worktrees_json archived_worktrees_count runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
   local preflight_plan_json final_plan_json
 
-  # Reject invalid ticket selection/backlog/scale requests before stopping live
-  # work. The plan is recomputed after stale recovery under quiescence.
-  if ! preflight_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" '[]' "$protected_ticket_ids_json")"; then
-    [[ -z "$preflight_plan_json" ]] || printf '%s\n' "$preflight_plan_json"
-    return 1
+  # Retry validates ticket preparation before stopping live work. Public clean
+  # selects history-only mode and bypasses every ticket mutation path.
+  if [[ "$history_only" == 'true' ]]; then
+    preflight_plan_json='{"ticket_ids":[],"scale_ids":[]}'
+  else
+    if ! preflight_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" '[]' "$protected_ticket_ids_json")"; then
+      [[ -z "$preflight_plan_json" ]] || printf '%s\n' "$preflight_plan_json"
+      return 1
+    fi
   fi
 
   registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
@@ -1799,7 +1803,13 @@ _clean_prepare_runs_json() {
     fi
   fi
 
-  if ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json" "$protected_ticket_ids_json")"; then
+  if [[ "$history_only" == 'true' ]]; then
+    recovered_attempts_json='[]'
+    recovered_ticket_ids_json='[]'
+    repaired_results_json='[]'
+    recovered_attempts_count=0
+    repaired_results_count=0
+  elif ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json" "$protected_ticket_ids_json")"; then
     [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
     return 1
   fi
@@ -1813,7 +1823,7 @@ _clean_prepare_runs_json() {
     _run_logf 'Recovered %s stale completed worker attempt(s) before prep.' "$recovered_attempts_count"
   fi
 
-  if ! repaired_results_json="$(_clean_repair_missing_result_files "$run_ids_json")"; then
+  if [[ "$history_only" != 'true' ]] && ! repaired_results_json="$(_clean_repair_missing_result_files "$run_ids_json")"; then
     [[ -z "$repaired_results_json" ]] || printf '%s\n' "$repaired_results_json"
     return 1
   fi
@@ -1830,7 +1840,11 @@ _clean_prepare_runs_json() {
     fi
   fi
 
-  final_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" "$recovered_ticket_ids_json" "$protected_ticket_ids_json")" || return 1
+  if [[ "$history_only" == 'true' ]]; then
+    final_plan_json='{"ticket_ids":[],"scale_ids":[]}'
+  else
+    final_plan_json="$(_clean_ticket_plan_json "$run_ids_json" "$selected_ticket_ids_json" "$backlog_mode" "$scale_enabled" "$include_scale_ids" "$include_run_candidates" "$recovered_ticket_ids_json" "$protected_ticket_ids_json")" || return 1
+  fi
   ticket_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.ticket_ids')"
   scale_ids_json="$(printf '%s\n' "$final_plan_json" | jq -c '.scale_ids')"
 
@@ -1849,9 +1863,8 @@ _clean_prepare_runs_json() {
   fi
   _run_verbose_logf 'Archived %s run artifact set(s).' "$archived_run_count"
 
-  # Ticket state changes happen only after the selected run evidence is durable.
-  # Retry uses this helper with archiving disabled and retains its existing order.
-  if ! ticket_json="$(_clean_apply_ticket_plan_json "$run_ids_json" "$ticket_ids_json" "$label" "$scale_enabled" "$scale_ids_json")"; then
+  # Retry changes ticket state only after its selected evidence is durable.
+  if [[ "$history_only" != 'true' ]] && ! ticket_json="$(_clean_apply_ticket_plan_json "$run_ids_json" "$ticket_ids_json" "$label" "$scale_enabled" "$scale_ids_json")"; then
     [[ -z "$ticket_json" ]] || printf '%s\n' "$ticket_json"
     return 1
   fi

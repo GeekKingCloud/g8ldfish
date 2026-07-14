@@ -192,11 +192,14 @@ _state_scheduled_ticket_proof_auto_repair_ids() {
 }
 
 _state_schedule_ticket_proof_auto_repair() {
-  local ticket_id="$1" timestamp
+  local ticket_id="$1" allowed="${2:-0}" policy_source="${3:-unknown}" timestamp
   [[ -f "$(_run_state_file)" ]] || _state_init
   timestamp="$(_timestamp)"
-  jq --arg id "$ticket_id" --arg timestamp "$timestamp" '
-    .tickets[$id].proof_auto_repair_count = ((.tickets[$id].proof_auto_repair_count // 0) + 1)
+  [[ "$allowed" =~ ^[0-9]+$ ]] || allowed=0
+  jq --arg id "$ticket_id" --arg timestamp "$timestamp" --arg policy_source "$policy_source" --argjson allowed "$allowed" '
+    .tickets[$id].proof_auto_repair_scheduled_count = ((.tickets[$id].proof_auto_repair_scheduled_count // 0) + 1)
+    | .tickets[$id].proof_auto_repair_allowed = $allowed
+    | .tickets[$id].proof_auto_repair_policy_source = $policy_source
     | .tickets[$id].phase = "retrying"
     | .tickets[$id].next_action = "retry_continue"
     | .tickets[$id].proof_auto_repair_scheduled = true
@@ -210,12 +213,17 @@ _state_schedule_ticket_proof_auto_repair() {
 }
 
 _state_mark_ticket_proof_auto_repair_started() {
-  local ticket_id="$1" timestamp
+  local ticket_id="$1" attempt="${2:-}" timestamp attempt_id
   [[ -f "$(_run_state_file)" ]] || return 0
+  [[ "$attempt" =~ ^[0-9]+$ ]] || return 1
   timestamp="$(_timestamp)"
-  jq --arg id "$ticket_id" --arg timestamp "$timestamp" '
-    if .tickets[$id].proof_auto_repair_scheduled == true then
+  attempt_id="${ticket_id}:${attempt}"
+  jq --arg id "$ticket_id" --arg timestamp "$timestamp" --arg attempt_id "$attempt_id" '
+    if .tickets[$id].proof_auto_repair_scheduled == true
+      and (.tickets[$id].proof_auto_repair_attempt_id // "") != $attempt_id then
       .tickets[$id].proof_auto_repair_scheduled = false
+      | .tickets[$id].proof_auto_repair_count = ((.tickets[$id].proof_auto_repair_count // 0) + 1)
+      | .tickets[$id].proof_auto_repair_attempt_id = $attempt_id
       | .tickets[$id].proof_auto_repair_started_at = $timestamp
     else . end
   ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
@@ -287,6 +295,13 @@ _state_record_ticket_attempt() {
         })
         | .phase = $phase
         | .attempt = $attempt
+        | .implementation_attempt_count = (
+            if $phase == "implement" then
+              ((.implementation_attempt_count // 0) + 1)
+            else
+              (.implementation_attempt_count // 0)
+            end
+          )
         | .next_action = $next_action
         | .updated_at = $timestamp
         | if $next_action == "running" and ((.execution_started_at | valid_execution_timestamp) | not) then
@@ -432,6 +447,7 @@ _state_sync_result_metadata() {
         | .verification_level = ($result.verification_level // null)
         | .quality_review = ($result.quality_review // null)
         | .independent_verification = ($result.independent_verification // null)
+        | .execution_policy = ($result.execution_policy // .execution_policy // null)
         | .updated_at = $timestamp
       )
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'

@@ -379,6 +379,25 @@ SCRIPT
   [ "$(jq -r '.issues[1].next_command' <<< "$output")" = "g8ldfish resume 001" ]
 }
 
+@test "proof recovery guidance matches engine eligibility and avoids exhausted resume loops" {
+  local issue normalized
+  issue='{"id":"23","title":"Capture runtime proof","category":"blocked","status":"blocked","reason":"proof_inconclusive","summary":"Proof is incomplete.","implementation_status":"complete","local_verification_status":"passed","proof_status":"blocked","provisional_integration":true,"requires_manual_follow_up":false,"block_classification":"proof_inconclusive","recommended_next_step":"proof_blocked","unmet_proof":["The browser proof is incomplete."],"proof_repair_attempts_used":0,"proof_repair_attempts_allowed":1}'
+
+  normalized="$(_check_normalize_issue_json 019 "$issue")"
+  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "true" ]
+  [ "$(printf '%s\n' "$normalized" | jq -r '.next_command')" = "g8ldfish check 019 --fix" ]
+
+  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.requires_manual_follow_up = true')")"
+  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
+
+  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.block_classification = "runtime_required"')")"
+  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
+
+  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.proof_repair_attempts_used = 1')")"
+  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
+  [ "$(printf '%s\n' "$normalized" | jq -r '.next_command')" = "g8ldfish check 019 --fix" ]
+}
+
 @test "check renders deterministic diagnosis without launching the configured agent" {
   write_checked_run
   write_worker <<'SCRIPT'
@@ -625,6 +644,35 @@ SCRIPT
   [ "$(jq -r '.next_steps[0].command' <<< "$output")" = "g8ldfish retry 001 --tickets 14 --scale" ]
   [ "$(jq -r '.check_report.report_file | endswith("/check_reports/001/report.md")' <<< "$output")" = "true" ]
   [ -f "$(jq -r '.check_report.report_file' <<< "$output")" ]
+}
+
+@test "check ticket preserves proof recovery policy fields" {
+  write_checked_run
+  rm -f "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  jq '
+    .status = "blocked"
+    | .phase = "proof_verify"
+    | .reason = "proof_inconclusive"
+    | .summary = "Proof remains incomplete."
+    | .recommended_next_step = "proof_blocked"
+    | .implementation_status = "complete"
+    | .local_verification_status = "passed"
+    | .proof_status = "blocked"
+    | .provisional_integration = true
+    | .unmet_proof = ["The browser proof is incomplete."]
+    | .block_classification = "proof_inconclusive"
+    | .completion_report = {requires_manual_follow_up:false,block_classification:"proof_inconclusive"}
+    | .execution_policy = {proof_auto_repair_attempts:1}
+  ' "$ORCHESTRATOR_ROOT/runs/001/results/14.json" > "$ORCHESTRATOR_ROOT/runs/001/results/14.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/results/14.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/results/14.json"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --ticket 14 --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.issues[0].automatic_proof_repair_available' <<< "$output")" = "true" ]
+  [ "$(jq -r '.issues[0].provisional_integration' <<< "$output")" = "true" ]
+  [ "$(jq -r '.issues[0].block_classification' <<< "$output")" = "proof_inconclusive" ]
+  [ "$(jq -r '.issues[0].next_command' <<< "$output")" = "g8ldfish check 001 --fix" ]
 }
 
 @test "check ticket preserves state-only independent verification evidence" {

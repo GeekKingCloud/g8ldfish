@@ -9,7 +9,6 @@
 # Options:
 #   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
 #   --backlog           Move all source-run Backlog tickets back to Ready
-#   --leave             Leave source-run Backlog tickets alone
 #   --scale             Increase timeout-failed tickets by one size tier
 #   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
 #   --verify <level>   Verification level for the launched run: low, medium, or heavy
@@ -34,8 +33,6 @@ unset G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIN
 run_requested='latest'
 retry_tickets_csv=''
 retry_backlog_mode='failed'
-retry_backlog_all_seen='false'
-retry_leave_seen='false'
 retry_scale='false'
 max_parallel=''
 verification_level_override=''
@@ -53,11 +50,6 @@ while [[ $# -gt 0 ]]; do
       _error "Unknown option for retry: $1" ;;
     --backlog)
       retry_backlog_mode='all'
-      retry_backlog_all_seen='true'
-      shift ;;
-    --leave)
-      retry_backlog_mode='leave'
-      retry_leave_seen='true'
       shift ;;
     --scale)
       retry_scale='true'
@@ -104,13 +96,6 @@ while [[ $# -gt 0 ]]; do
       shift ;;
   esac
 done
-
-if [[ "$retry_backlog_all_seen" == 'true' && "$retry_leave_seen" == 'true' ]]; then
-  _error 'Cannot combine --backlog and --leave.'
-fi
-if [[ "$retry_backlog_mode" == 'leave' && -n "$retry_tickets_csv" ]]; then
-  _error 'Cannot use --leave with --tickets. If g8ldfish leaves the tickets in Backlog, they cannot be worked on.'
-fi
 
 if [[ -n "$max_parallel" ]]; then
   if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then

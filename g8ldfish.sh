@@ -12,8 +12,6 @@
 #   init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project
 #   update     | patch                 — Update a local g8ldfish install
 # Usage:
-#   scan       | snoop      | probe      — Create or distill worker-facing project context
-#   spec       | case       | eval       — Aggregate future-state spec material
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
 #   resume     | awaken     | unpause    — Resume an existing run without retry prep
 #   retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets
@@ -55,8 +53,6 @@ show_help() {
   printf 'Usage: g8ldfish <command> [options]\n\n'
   printf 'Commands:\n'
   printf '  init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project\n'
-  printf '  scan       | snoop      | probe      — Create or distill worker-facing project context\n'
-  printf '  spec       | case       | eval       — Aggregate future-state spec material\n'
   printf '  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers\n'
   printf '  resume     | awaken     | unpause    — Resume an existing run without retry prep\n'
   printf '  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets\n'
@@ -98,36 +94,32 @@ show_menu() {
   printf '+--------------------------------------------------+\n'
   printf '\n'
   printf '  1) init        — Set up .g8ldfish/ runtime state for a project\n'
-  printf '  2) scan        — Create or distill worker-facing project context\n'
-  printf '  3) spec        — Aggregate future-state spec material\n'
-  printf '  4) run         — Orchestrate ready tickets with short-lived workers\n'
-  printf '  5) resume      — Resume an existing run without retry prep\n'
-  printf '  6) retry       — Prepare and rerun a failed run or selected tickets\n'
-  printf '  7) clean       — Close out eligible run state or retain retry sources\n'
-  printf '  8) check       — Report run status, issues, and next steps\n'
-  printf '  9) cancel      — Stop live g8ldfish work recorded for this project\n'
-  printf '  10) update     — Update a local g8ldfish install\n'
-  printf '  11) uninstall  — Remove a local g8ldfish install\n'
-  printf '  12) install    — Install g8ldfish locally\n'
-  printf '  13) version    — Print the g8ldfish version\n'
+  printf '  2) run         — Orchestrate ready tickets with short-lived workers\n'
+  printf '  3) resume      — Resume an existing run without retry prep\n'
+  printf '  4) retry       — Prepare and rerun a failed run or selected tickets\n'
+  printf '  5) clean       — Close out eligible run state or retain retry sources\n'
+  printf '  6) check       — Report run status, issues, and next steps\n'
+  printf '  7) cancel      — Stop live g8ldfish work recorded for this project\n'
+  printf '  8) update      — Update a local g8ldfish install\n'
+  printf '  9) uninstall   — Remove a local g8ldfish install\n'
+  printf '  10) install    — Install g8ldfish locally\n'
+  printf '  11) version    — Print the g8ldfish version\n'
   printf '\n'
   local choice=""
-  _tty_read choice 'Choose a command [1-13]: '
+  _tty_read choice 'Choose a command [1-11]: '
   printf '\n'
   case "$choice" in
     1|init|spawn|boot)                 CMD="init"       ;;
-    2|scan|snoop|probe)                CMD="scan"       ;;
-    3|spec|case|eval)                  CMD="spec"       ;;
-    4|run|swim|execute)                CMD="run"        ;;
-    5|resume|awaken|unpause)           CMD="resume"     ;;
-    6|retry|loop|stim)                 CMD="retry"      ;;
-    7|clean|scavenge|sweep)            CMD="clean"      ;;
-    8|check|peek|ping)                 CMD="check"      ;;
-    9|cancel|forget|terminate)         CMD="cancel"     ;;
-    10|update|patch)                   CMD="update"     ;;
-    11|uninstall|flush|purge)          CMD="uninstall"  ;;
-    12|install)                        CMD="install"    ;;
-    13|version)                        CMD="version"    ;;
+    2|run|swim|execute)                CMD="run"        ;;
+    3|resume|awaken|unpause)           CMD="resume"     ;;
+    4|retry|loop|stim)                 CMD="retry"      ;;
+    5|clean|scavenge|sweep)            CMD="clean"      ;;
+    6|check|peek|ping)                 CMD="check"      ;;
+    7|cancel|forget|terminate)         CMD="cancel"     ;;
+    8|update|patch)                    CMD="update"     ;;
+    9|uninstall|flush|purge)           CMD="uninstall"  ;;
+    10|install)                        CMD="install"    ;;
+    11|version)                        CMD="version"    ;;
     *)
       printf 'Error: unknown choice: %s\n' "$(_terminal_safe_line "$choice")" >&2
       exit 1
@@ -173,8 +165,6 @@ case "$CMD" in
   uninstall|flush|purge)          CMD="uninstall"  ;;
   init|spawn|boot)                CMD="init"       ;;
   update|patch)                   CMD="update"     ;;
-  scan|snoop|probe)               CMD="scan"       ;;
-  spec|case|eval)                 CMD="spec"       ;;
   run|swim|execute)               CMD="run"        ;;
   resume|awaken|unpause)          CMD="resume"     ;;
   retry|loop|stim)                CMD="retry"      ;;

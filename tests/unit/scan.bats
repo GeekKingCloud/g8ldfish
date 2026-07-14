@@ -34,7 +34,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Agent-distilled worker context.' "$CONFIG_ROOT/project_context.md"
   grep -q 'Agent-distilled worker context.' "$CONFIG_ROOT/project-context/analysis.md"
@@ -44,36 +44,6 @@ SCRIPT
   [[ "$(printf '%s\n' "$output" | jq -r '.project_context_file')" == */project-context/analysis.md ]]
   [[ "$(printf '%s\n' "$output" | jq -r '.legacy_project_context_file')" == */project_context.md ]]
   [ "$(printf '%s\n' "$output" | jq -r '.scan_sufficiency.status')" = "sufficient" ]
-}
-
-@test "scan accepts form typo alias for from" {
-  cat > "$TEST_ROOT/context.md" <<'EOF'
-# Project Context
-
-Typo alias context.
-EOF
-  write_worker <<'SCRIPT'
-#!/usr/bin/env bash
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "scan" ]]; then
-  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
-{"ok":true,"project_context":"# Project Context\n\nDistilled typo alias context.","summary":"Distilled supplied context source."}
-JSON
-  exit 0
-fi
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "scan_sufficiency" ]]; then
-  cat > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE" <<'JSON'
-{"ok":true,"status":"sufficient","summary":"Context covers the current queue.","questions":[],"missing_context":[]}
-JSON
-  exit 0
-fi
-exit 1
-SCRIPT
-
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --form "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
-  [ "$status" -eq 0 ]
-  grep -q 'Distilled typo alias context.' "$CONFIG_ROOT/project_context.md"
-  grep -q 'Distilled typo alias context.' "$CONFIG_ROOT/project-context/analysis.md"
-  [ -f "$CONFIG_ROOT/project-context/metadata.json" ]
 }
 
 @test "scan accepts repeated from flags and source folders" {
@@ -98,10 +68,16 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context-a.md" --from "$TEST_ROOT/context-folder" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context-a.md" --g8ldfish-internal-source "$TEST_ROOT/context-folder" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Merged current-state context.' "$CONFIG_ROOT/project-context/analysis.md"
   [ "$(printf '%s\n' "$output" | jq '.project_context_sources | length')" -eq 2 ]
+}
+
+@test "internal scan pipeline rejects removed form alias" {
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --form "$TEST_ROOT/context.md" "$PROJECT_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option: --form"* ]]
 }
 
 @test "scan resolves project-relative source paths from outside the project root" {
@@ -131,7 +107,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash -c 'cd "$1" && bash "$2/scan.sh" --from docs/context.md --json "$3"' bash "$TEST_ROOT" "$ORCHESTRATOR_REPO" "$PROJECT_ROOT"
+  run bash -c 'cd "$1" && bash "$2/scan.sh" --g8ldfish-internal-source docs/context.md --json "$3"' bash "$TEST_ROOT" "$ORCHESTRATOR_REPO" "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Resolved project-relative context.' "$CONFIG_ROOT/project_context.md"
   [[ "$(printf '%s\n' "$output" | jq -r '.project_context_source')" == */docs/context.md ]]
@@ -168,7 +144,7 @@ JSON
 esac
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "the current context docs" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "the current context docs" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Resolved natural-language scan source.' "$CONFIG_ROOT/project-context/analysis.md"
   [[ "$(printf '%s\n' "$output" | jq -r '.project_context_sources[0]')" == */docs/current.md ]]
@@ -195,7 +171,7 @@ JSON
 esac
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "outside context notes" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "outside context notes" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"out-of-project path"* ]]
   [[ "$output" == *"No context sources resolved"* ]]
@@ -220,7 +196,7 @@ JSON
 fi
 exit 1
 SCRIPT
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context-a.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context-a.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
 
   printf '# Project Context\n\nSecond current-state note.\n' > "$TEST_ROOT/context-b.md"
@@ -242,7 +218,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context-b.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context-b.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'First current-state note.' "$CONFIG_ROOT/project-context/analysis.md"
   grep -q 'Second current-state note.' "$CONFIG_ROOT/project-context/analysis.md"
@@ -269,7 +245,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context.md" --from "$TEST_ROOT/architecture.png" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context.md" --g8ldfish-internal-source "$TEST_ROOT/architecture.png" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   [ -f "$CONFIG_ROOT/project-context/references.json" ]
   copied_path="$(jq -r '.[] | select(.label == "Architecture diagram") | .copied_path' "$CONFIG_ROOT/project-context/references.json")"
@@ -297,7 +273,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   [ "$(jq -r '.[] | select(.label == "Outside file") | .copied_path // empty' "$CONFIG_ROOT/project-context/references.json")" = "" ]
 }
@@ -313,7 +289,7 @@ SCRIPT
 }
 
 @test "scan rejects missing source paths clearly" {
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/missing.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/missing.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Missing context source: $TEST_ROOT/missing.md"* ]]
 }
@@ -383,7 +359,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/project-context" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/project-context" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Distilled bundled context.' "$CONFIG_ROOT/project-context/analysis.md"
   [ -f "$CONFIG_ROOT/project-context/metadata.json" ]
@@ -437,7 +413,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Agent-distilled worker context.' "$CONFIG_ROOT/project_context.md"
   [ "$(printf '%s\n' "$output" | jq -r '.scan_sufficiency.status')" = "needs_input" ]
@@ -464,7 +440,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/scan.sh" --from "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/scan.sh" --g8ldfish-internal-source "$TEST_ROOT/context.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Agent-distilled worker context.' "$CONFIG_ROOT/project_context.md"
   [ "$(printf '%s\n' "$output" | jq -r '.scan_sufficiency.status')" = "failed" ]

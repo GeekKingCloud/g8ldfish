@@ -17,12 +17,12 @@ _context_project_context_status() {
     return 0
   fi
   if [[ -s "$flat_file" && -s "$analysis_file" ]] && ! cmp -s "$flat_file" "$analysis_file"; then
-    printf 'mismatched\n'
+    printf 'questionable\n'
     return 0
   fi
   if _context_file_matches_example "$flat_file" "$(_example_root)/project_context.md" \
     || _context_file_matches_example "$analysis_file" "$(_example_root)/project-context/analysis.md"; then
-    printf 'placeholder\n'
+    printf 'stale\n'
     return 0
   fi
 
@@ -38,7 +38,7 @@ _context_spec_status() {
     return 0
   fi
   if _context_file_matches_example "$spec_file" "$(_example_root)/spec/spec.md"; then
-    printf 'placeholder\n'
+    printf 'stale\n'
     return 0
   fi
 
@@ -175,20 +175,28 @@ _context_preflight_collect_sources() {
 _context_preflight_run_command() {
   local command_name="$1"
   shift
-  "${BASH:-bash}" "$ORCHESTRATOR_DIR/${command_name}.sh" --quiet "$@" "$PROJECT_ROOT"
+  "${BASH:-bash}" "$ORCHESTRATOR_DIR/${command_name}.sh" --g8ldfish-internal-run-preflight --quiet "$@" "$PROJECT_ROOT"
 }
 
 # ── Run Preflight ────────────────────────────────────────────────────────────
 _run_context_preflight() {
   local context_status spec_status source
-  local -a context_sources=() spec_sources=() args=()
+  local -a context_sources=("${run_scan_inputs[@]}") spec_sources=("${run_spec_inputs[@]}") args=()
 
   context_status="$(_context_project_context_status)"
   spec_status="$(_context_spec_status)"
 
-  if [[ "$context_status" != 'ready' ]]; then
+  if [[ "${#context_sources[@]}" -gt 0 ]]; then
+    for source in "${context_sources[@]}"; do
+      args+=(--g8ldfish-internal-source "$source")
+    done
+    _context_preflight_run_command scan "${args[@]}"
+    context_status="$(_context_project_context_status)"
+  fi
+
+  if [[ "$context_status" != 'ready' && "${#context_sources[@]}" -eq 0 ]]; then
     if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
-      _error "Project context is $context_status. Run 'g8ldfish scan --from PATH_OR_HINT' first, or run g8ldfish run interactively and choose greenfield context."
+      _error "Project context is $context_status. Pass 'g8ldfish run --scan PATH_OR_HINT', or run g8ldfish run interactively and choose greenfield context."
     fi
     mapfile -t context_sources < <(_context_preflight_collect_sources 'Project Context' 'scan' "Project context is $context_status. Point me toward current-state source material, or leave blank for a greenfield project.")
     if [[ "${#context_sources[@]}" -eq 0 ]]; then
@@ -197,16 +205,25 @@ _run_context_preflight() {
     else
       args=()
       for source in "${context_sources[@]}"; do
-        args+=(--from "$source")
+        args+=(--g8ldfish-internal-source "$source")
       done
       _context_preflight_run_command scan "${args[@]}"
     fi
   fi
 
   spec_status="$(_context_spec_status)"
-  if [[ "$spec_status" != 'ready' ]]; then
+  if [[ "${#spec_sources[@]}" -gt 0 ]]; then
+    args=()
+    for source in "${spec_sources[@]}"; do
+      args+=(--g8ldfish-internal-source "$source")
+    done
+    _context_preflight_run_command spec "${args[@]}"
+    spec_status="$(_context_spec_status)"
+  fi
+
+  if [[ "$spec_status" != 'ready' && "${#spec_sources[@]}" -eq 0 ]]; then
     if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
-      _error "Product spec is $spec_status. Run 'g8ldfish spec --from PATH_OR_HINT' first, or run g8ldfish run interactively and choose the ticket queue as the source of truth."
+      _error "Product spec is $spec_status. Pass 'g8ldfish run --spec PATH_OR_HINT', or run g8ldfish run interactively and choose the ticket queue as the source of truth."
     fi
     mapfile -t spec_sources < <(_context_preflight_collect_sources 'Product Spec' 'spec' "Product spec is $spec_status. Point me toward future-state product/spec material, or leave blank to use the ticket queue as the source of truth.")
     if [[ "${#spec_sources[@]}" -eq 0 ]]; then
@@ -215,7 +232,7 @@ _run_context_preflight() {
     else
       args=()
       for source in "${spec_sources[@]}"; do
-        args+=(--from "$source")
+        args+=(--g8ldfish-internal-source "$source")
       done
       _context_preflight_run_command spec "${args[@]}"
     fi

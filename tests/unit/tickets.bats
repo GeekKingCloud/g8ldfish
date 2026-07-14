@@ -41,6 +41,61 @@ JSON
   [ "$(printf "%s\n" "$output" | jq -r ".[0].comments[0].text")" = "legacy note" ]
 }
 
+@test "_normalize_ticket_json decodes whole-body escaped Markdown without corrupting literal backslashes" {
+  cat > "$TEST_ROOT/escaped-tickets.json" <<'JSON'
+[{"id":"23","title":"Escaped policy","description":"## Project Context\\nKeep the runtime proof honest.\\n\\n## Execution Policy\\n- Ticket Model: single_ticket_phased\\n- Proof Auto-Repair Attempts: 1\\n\\n## Local Verification\\n- Preserve the code example `\\\\n` literally.","status":"Ready"}]
+JSON
+
+  run_test_bash 'set -euo pipefail; source "'"$ORCHESTRATOR_REPO"'/funcs/tickets.sh"; _normalize_ticket_json < "'"$TEST_ROOT"'/escaped-tickets.json"'
+  [ "$status" -eq 0 ]
+  local description
+  description="$(printf '%s\n' "$output" | jq -r '.[0].description' | tr -d '\r')"
+  [[ "$description" == *$'## Execution Policy\n- Ticket Model: single_ticket_phased'* ]]
+  [[ "$description" == *'`\n` literally.'* ]]
+}
+
+@test "_normalize_ticket_json leaves ordinary literal backslash examples untouched" {
+  cat > "$TEST_ROOT/literal-tickets.json" <<'JSON'
+[{"id":"24","title":"Literal example","description":"Document the JavaScript string `\\n` without Markdown section escapes.","status":"Ready"}]
+JSON
+
+  run_test_bash 'set -euo pipefail; source "'"$ORCHESTRATOR_REPO"'/funcs/tickets.sh"; _normalize_ticket_json < "'"$TEST_ROOT"'/literal-tickets.json"'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.[0].description')" = 'Document the JavaScript string `\n` without Markdown section escapes.' ]
+}
+
+@test "_normalize_ticket_json decodes double-serialized Markdown once and remains idempotent" {
+  cat > "$TEST_ROOT/double-escaped-tickets.json" <<'JSON'
+[{"id":"23","title":"Run 019 proof policy","description":"## Project Context\\\\nPreserve the current integration tree.\\\\n\\\\n## Execution Policy\\\\n- Ticket Model: single_ticket_phased\\\\n- Proof Auto-Repair Attempts: 1\\\\n\\\\n## Local Verification\\\\n```text\\\\nliteral \\\\\\\\n stays literal\\\\n```","status":"Ready"}]
+JSON
+
+  run_test_bash '
+    set -euo pipefail
+    source "'"$ORCHESTRATOR_REPO"'/funcs/tickets.sh"
+    first="$(_normalize_ticket_json < "'"$TEST_ROOT"'/double-escaped-tickets.json")"
+    second="$(printf "%s\n" "$first" | _normalize_ticket_json)"
+    test "$first" = "$second"
+    printf "%s\n" "$first"
+  '
+  [ "$status" -eq 0 ]
+  local description
+  description="$(printf '%s\n' "$output" | jq -r '.[0].description' | tr -d '\r')"
+  [[ "$description" == *$'## Execution Policy\n- Ticket Model: single_ticket_phased'* ]]
+  [[ "$description" == *$'```text\nliteral \\n stays literal\n```'* ]]
+}
+
+@test "_normalize_ticket_json canonicalizes CRLF Markdown without changing literal inline escapes" {
+  jq -nc --arg description $'## Project Context\r\nKeep `\\n` as an inline example.\r\n\r\n## Execution Policy\r\n- Proof Auto-Repair Attempts: 1' \
+    '[{id:"24",title:"CRLF policy",description:$description,status:"Ready"}]' > "$TEST_ROOT/crlf-tickets.json"
+
+  run_test_bash 'set -euo pipefail; source "'"$ORCHESTRATOR_REPO"'/funcs/tickets.sh"; _normalize_ticket_json < "'"$TEST_ROOT"'/crlf-tickets.json"'
+  [ "$status" -eq 0 ]
+  local description
+  description="$(printf '%s\n' "$output" | jq -r '.[0].description' | tr -d '\r')"
+  [[ "$description" == *$'## Project Context\nKeep `\\n` as an inline example.\n\n## Execution Policy'* ]]
+  [[ "$description" != *$'\r'* ]]
+}
+
 @test "_sort_ticket_array orders tickets by priority, size, and id" {
   cat > "$TEST_ROOT/tickets.json" <<'JSON'
 [

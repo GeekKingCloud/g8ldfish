@@ -93,6 +93,9 @@ _check_issue_next_step() {
         printf 'g8ldfish resume %s' "$run_id"
       fi
       ;;
+    proof_blocked:*:*)
+      printf 'g8ldfish check %s --fix' "$run_id"
+      ;;
     *)
       if [[ "$category" == 'blocked' ]]; then
         printf 'g8ldfish resume %s' "$run_id"
@@ -232,6 +235,16 @@ _check_normalize_issue_json() {
   next_command="$(_check_issue_next_step "$run_id" "$issue_json")"
   agent_fix_prompt="$(_check_issue_agent_fix_prompt "$run_id" "$issue_json" "$recommended_fix" "$next_command")"
 
+  if [[ "$(printf '%s\n' "$issue_json" | jq -r '.reason // empty')" =~ ^(proof_inconclusive|proof_harness_failure)$ ]] \
+    && [[ "$(printf '%s\n' "$issue_json" | jq -r '.implementation_status // empty')" == 'complete' ]]; then
+    what_happened='The code was completed and saved, but Goldfish could not confirm all required behavior. No work was lost.'
+    what_tried="$(printf '%s\n' "$issue_json" | jq -r '
+      "Goldfish completed " + ((.implementation_attempts // .attempt // 0) | tostring)
+      + " implementation attempt(s) and used " + ((.proof_repair_attempts_used // 0) | tostring)
+      + " of " + ((.proof_repair_attempts_allowed // 0) | tostring) + " proof repair attempt(s)."
+    ')"
+  fi
+
   jq -nc \
     --argjson issue "$issue_json" \
     --arg what_happened "$what_happened" \
@@ -247,7 +260,19 @@ _check_normalize_issue_json() {
       recommended_fix:$recommended_fix,
       agent_fix_prompt:$agent_fix_prompt,
       next_command:$next_command,
-      auto_fixable:false
+      auto_fixable:false,
+      automatic_proof_repair_available: (
+        (($issue.reason // "") == "proof_inconclusive" or ($issue.reason // "") == "proof_harness_failure")
+        and (($issue.implementation_status // "") == "complete")
+        and (($issue.local_verification_status // "") == "passed")
+        and ((($issue.unmet_proof // []) | length) > 0)
+        and (($issue.recommended_next_step // "") == "retry_continue"
+          or (($issue.recommended_next_step // "") == "proof_blocked" and ($issue.provisional_integration // false) == true))
+        and (($issue.requires_manual_follow_up // false) != true)
+        and ((($issue.block_classification // "unknown")
+          | IN("host_mismatch", "product_behavior_failed", "external_blocker", "permission_required", "bootstrap_required", "runtime_required")) | not)
+        and (($issue.proof_repair_attempts_used // 0) < ($issue.proof_repair_attempts_allowed // 0))
+      )
     }'
 }
 
@@ -913,6 +938,7 @@ _check_ticket_report_json() {
     --argjson result "$result_json" \
     --argjson ticket "$ticket_json" \
     --argjson state "$state_ticket_json" \
+    --argjson completion_report "$completion_report_json" \
     '{
       id:$id,
       title: ($result.title // $ticket.title // $state.title // ""),
@@ -923,6 +949,16 @@ _check_ticket_report_json() {
       summary:$summary,
       error: ($result.error // null),
       attempt: ($result.attempt // $state.worker.attempt // 0),
+      implementation_attempts: ($state.implementation_attempt_count // $result.attempt // 0),
+      proof_repair_attempts_used: ($state.proof_auto_repair_count // 0),
+      proof_repair_attempts_allowed: ($state.proof_auto_repair_allowed // $result.execution_policy.proof_auto_repair_attempts // 0),
+      proof_repair_scheduled: ($state.proof_auto_repair_scheduled // false),
+      implementation_status: ($result.implementation_status // $state.implementation_status // null),
+      local_verification_status: ($result.local_verification_status // $state.local_verification_status // null),
+      proof_status: ($result.proof_status // $state.proof_status // null),
+      provisional_integration: ($result.provisional_integration // $state.provisional_integration // false),
+      requires_manual_follow_up: ($result.completion_report.requires_manual_follow_up // $completion_report.requires_manual_follow_up // false),
+      block_classification: ($result.block_classification // $result.completion_report.block_classification // $completion_report.block_classification // $state.block_classification // null),
       recommended_fix: ($result.recommended_fix // null),
       agent_fix_prompt: ($result.agent_fix_prompt // null),
       recommended_next_step:$recommended_next_step,
@@ -1877,14 +1913,35 @@ _print_check_issues() {
         . as $report
         | $report.issues[]
           | select((.reason // "") != "await_dependencies")
-          | "  " + (if (.id // null) == null then "Run needs attention" else "Ticket " + (.id | tostring) + " needs attention" end)
-          + "\n    What happened: " + .what_happened
-          + "\n    What Goldfish tried: " + .what_tried
-          + "\n    What remains: " + .what_remains
-          + "\n    Recommended fix: " + .recommended_fix
-          + "\n\n    Reusable agent prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      "))
-          + "\n\n    Next command: " + .next_command
-          + "\n"
+          | if (((.reason // "") == "proof_inconclusive" or (.reason // "") == "proof_harness_failure")
+              and (.implementation_status // "") == "complete") then
+              "  Ticket " + (.id | tostring) + " needs another proof check"
+              + "\n\n    The code was completed and saved. No work was lost."
+              + "\n\n    Goldfish could not confirm:"
+              + (if ((.unmet_proof // []) | length) > 0 then
+                   ((.unmet_proof // []) | map("\n      - " + .) | join(""))
+                 else "\n      - One or more required runtime checks did not produce trustworthy evidence." end)
+              + "\n\n    Implementation attempts   " + ((.implementation_attempts // .attempt // 0) | tostring)
+              + "\n    Proof repair attempts     " + ((.proof_repair_attempts_used // 0) | tostring)
+              + " of " + ((.proof_repair_attempts_allowed // 0) | tostring)
+              + (if .automatic_proof_repair_available == true then
+                   "\n\n    Goldfish will repeat only the proof check automatically."
+                 else
+                   "\n\n    Goldfish cannot safely repeat this proof check automatically. The saved code needs targeted review."
+                   + "\n\n    Reusable agent prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      "))
+                 end)
+              + "\n\n    Next command: " + .next_command
+              + "\n"
+            else
+              "  " + (if (.id // null) == null then "Run needs attention" else "Ticket " + (.id | tostring) + " needs attention" end)
+              + "\n    What happened: " + .what_happened
+              + "\n    What Goldfish tried: " + .what_tried
+              + "\n    What remains: " + .what_remains
+              + "\n    Recommended fix: " + .recommended_fix
+              + "\n\n    Reusable agent prompt:\n      " + (.agent_fix_prompt | gsub("\n"; "\n      "))
+              + "\n\n    Next command: " + .next_command
+              + "\n"
+            end
       ' | _terminal_safe_text | while IFS= read -r line; do
         _out "$line"
       done

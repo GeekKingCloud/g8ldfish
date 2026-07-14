@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed public `scan`/`spec` commands and aliases, moved repeatable context inputs to fresh `run --scan`/`--spec`, added broad `run --backlog`, removed `retry --leave`, and limited `clean` to history/artifact management while retaining retry `--backlog`, `--scale`, and `--json|-j` behavior.
 - Clarified development responsibilities across orchestration: the run-level brief now acts as Technical Product Owner and Chief Architect, workers receive discipline-specific Development Specialist guidance, quality review acts as a bounded QA Lead, and independent verification acts as an immutable-candidate Verification Engineer.
 - Bound medium-risk quality review and independent verification to one shared full-candidate-range decision, added exact candidate-SHA and bounded structured verdict validation, isolated shell-owned proof from verifier inspection state, rejected verifier mutations, and preserved actionable findings and closure conditions for retries.
 - Added bounded autonomous repair for diagnosed acceptance and product-behavior failures, carrying validated repair context into a preserved-candidate retry before a fresh-candidate retry.

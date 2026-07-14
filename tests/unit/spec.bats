@@ -33,25 +33,12 @@ Hand-authored product spec.
 EOF
   write_spec_worker $'# Product Spec\n\nHand-authored product spec.'
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Hand-authored product spec.' "$CONFIG_ROOT/spec/spec.md"
   [ "$(printf '%s\n' "$output" | jq -r '.spec_source')" = "$TEST_ROOT/spec.md" ]
   [[ "$(printf '%s\n' "$output" | jq -r '.spec_file')" == */spec/spec.md ]]
   [ "$(printf '%s\n' "$output" | jq -r '.status')" = "aggregated" ]
-}
-
-@test "spec accepts form typo alias for from" {
-  cat > "$TEST_ROOT/spec.md" <<'EOF'
-# Product Spec
-
-Typo alias spec.
-EOF
-  write_spec_worker $'# Product Spec\n\nTypo alias spec.'
-
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --form "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
-  [ "$status" -eq 0 ]
-  grep -q 'Typo alias spec.' "$CONFIG_ROOT/spec/spec.md"
 }
 
 @test "spec accepts repeated from flags and source folders" {
@@ -60,12 +47,18 @@ EOF
   printf 'wireframe notes\n' > "$TEST_ROOT/designs/wireframe.txt"
   write_spec_worker $'# Product Spec\n\nFeature target.\n\nWireframe notes.'
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec-a.md" --from "$TEST_ROOT/designs" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec-a.md" --g8ldfish-internal-source "$TEST_ROOT/designs" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Wireframe notes.' "$CONFIG_ROOT/spec/spec.md"
   [ "$(printf '%s\n' "$output" | jq '.spec_sources | length')" -eq 2 ]
   request_file="$(printf '%s\n' "$output" | jq -r '.report_dir')/request.json"
   jq -e '(.source_paths | length) == 2 and (.source_paths[0] | endswith("/spec-a.md")) and (.source_paths[1] | endswith("/designs"))' "$request_file" > /dev/null
+}
+
+@test "internal spec pipeline rejects removed form alias" {
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --form "$TEST_ROOT/spec.md" "$PROJECT_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown option for spec: --form"* ]]
 }
 
 @test "spec resolves project-relative source paths from outside the project root" {
@@ -77,7 +70,7 @@ Project-relative spec source.
 EOF
   write_spec_worker $'# Product Spec\n\nResolved project-relative spec.'
 
-  run bash -c 'cd "$1" && bash "$2/spec.sh" --from designs/spec.md --json "$3"' bash "$TEST_ROOT" "$ORCHESTRATOR_REPO" "$PROJECT_ROOT"
+  run bash -c 'cd "$1" && bash "$2/spec.sh" --g8ldfish-internal-source designs/spec.md --json "$3"' bash "$TEST_ROOT" "$ORCHESTRATOR_REPO" "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Resolved project-relative spec.' "$CONFIG_ROOT/spec/spec.md"
   [[ "$(printf '%s\n' "$output" | jq -r '.spec_source')" == */designs/spec.md ]]
@@ -107,7 +100,7 @@ JSON
 esac
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "the target design doc" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "the target design doc" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'Resolved natural-language spec source.' "$CONFIG_ROOT/spec/spec.md"
   [[ "$(printf '%s\n' "$output" | jq -r '.spec_sources[0]')" == */designs/target.md ]]
@@ -134,7 +127,7 @@ JSON
 esac
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "outside spec notes" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "outside spec notes" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"out-of-project path"* ]]
   [[ "$output" == *"No spec sources resolved"* ]]
@@ -144,7 +137,7 @@ SCRIPT
 @test "rerunning spec from a second source passes existing spec for merge" {
   printf '# Product Spec\n\nFirst target.\n' > "$TEST_ROOT/spec-a.md"
   write_spec_worker $'# Product Spec\n\nFirst target.'
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec-a.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec-a.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
 
   printf '# Product Spec\n\nSecond target.\n' > "$TEST_ROOT/spec-b.md"
@@ -160,7 +153,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec-b.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec-b.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   grep -q 'First target.' "$CONFIG_ROOT/spec/spec.md"
   grep -q 'Second target.' "$CONFIG_ROOT/spec/spec.md"
@@ -173,7 +166,7 @@ SCRIPT
   refs="$(jq -nc --arg source "$source_abs" '[{label:"Checkout wireframe",kind:"image",summary:"Shows the desired checkout screen.",source_path:$source,tags:["frontend"],disciplines:["Frontend"]},{label:"Figma board",kind:"link",summary:"External design board.",url:"https://figma.example/design"}]')"
   write_spec_worker $'# Product Spec\n\nDesign source.\n\nSee preserved references.' 'Preserved design references.' "$refs"
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --from "$TEST_ROOT/wireframe.png" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --g8ldfish-internal-source "$TEST_ROOT/wireframe.png" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   [ -f "$CONFIG_ROOT/spec/references.json" ]
   copied_path="$(jq -r '.[] | select(.label == "Checkout wireframe") | .copied_path' "$CONFIG_ROOT/spec/references.json")"
@@ -187,7 +180,7 @@ SCRIPT
 JSON
   write_spec_worker $'# Product Spec\n\nImported delivery target.' 'Imported portable target artifact.' '[]'
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/delivery-target.json" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/delivery-target.json" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   copied_path="$(jq -r '.[] | select(.label == "delivery-target.json") | .copied_path' "$CONFIG_ROOT/spec/references.json")"
   [ -f "$copied_path" ]
@@ -200,13 +193,13 @@ JSON
   refs="$(jq -nc --arg source "$TEST_ROOT/outside-secret.txt" '[{label:"Outside file",kind:"document",summary:"Should not be copied.",source_path:$source}]')"
   write_spec_worker $'# Product Spec\n\nDesign source.' 'Rejected out-of-source reference copy.' "$refs"
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 0 ]
   [ "$(jq -r '.[] | select(.label == "Outside file") | .copied_path // empty' "$CONFIG_ROOT/spec/references.json")" = "" ]
 }
 
 @test "spec rejects missing source paths clearly" {
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/missing.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/missing.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Missing spec source: $TEST_ROOT/missing.md"* ]]
 }
@@ -225,7 +218,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Spec aggregation failed"* ]]
   grep -q 'Keep existing spec.' "$CONFIG_ROOT/spec/spec.md"
@@ -235,7 +228,7 @@ SCRIPT
 @test "spec requires from source" {
   run bash "$ORCHESTRATOR_REPO/spec.sh" --json "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"g8ldfish spec requires --from PATH_OR_HINT"* ]]
+  [[ "$output" == *"Internal spec aggregation requires a source input"* ]]
 }
 
 @test "spec preserves invalid generated output without replacing canonical spec" {
@@ -250,7 +243,7 @@ fi
 exit 1
 SCRIPT
 
-  run bash "$ORCHESTRATOR_REPO/spec.sh" --from "$TEST_ROOT/spec.md" "$PROJECT_ROOT"
+  run bash "$ORCHESTRATOR_REPO/spec.sh" --g8ldfish-internal-source "$TEST_ROOT/spec.md" "$PROJECT_ROOT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Spec aggregation failed"* ]]
   [ -f "$ORCHESTRATOR_ROOT/spec_reports/001/uninstalled-output.json" ]

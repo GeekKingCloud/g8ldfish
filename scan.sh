@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-# scan.sh — Create worker-facing project context for g8ldfish
+# scan.sh — Internal current-state context aggregation pipeline
 #
-# Usage:
-#   g8ldfish scan [options] [project-path]
-#
-# Aliases: snoop, probe
-#
-# Options:
-#   --from <path-or-hint>  Use context source material; repeat for multiple sources
-#   --form <path-or-hint>  Alias for --from
+# Internal options:
+#   --g8ldfish-internal-source <path-or-hint>  Add context source material
 # Options (Output):
 #   --json|-j      Emit machine-readable output
 #   --quiet|-q     Suppress human-readable output
@@ -24,13 +18,17 @@ source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 # ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
 context_source_inputs=()
+internal_run_preflight='false'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --from|--form)
+    --g8ldfish-internal-source)
       [[ $# -ge 2 && "${2:-}" != --* ]] || _error "Missing value for $1"
       context_source_inputs+=("$2")
       shift 2 ;;
+    --g8ldfish-internal-run-preflight)
+      internal_run_preflight='true'
+      shift ;;
     --json|-j)
       ORCHESTRATOR_JSON=true
       export ORCHESTRATOR_JSON
@@ -56,7 +54,11 @@ done
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
 _ensure_config
-_acquire_project_command_lock scan
+if [[ "$internal_run_preflight" != 'true' ]]; then
+  _acquire_project_command_lock scan
+else
+  _assert_internal_run_context_handoff
+fi
 _load_config
 
 project_context_target="$(_shared_project_context_file)"
@@ -99,7 +101,7 @@ _resolve_context_source_inputs() {
     done < <(_source_hint_resolve_paths "scan" "$source_hint")
   done
 
-  [[ "${#resolved_inputs[@]}" -gt 0 ]] || _error 'No context sources resolved from --from values.'
+  [[ "${#resolved_inputs[@]}" -gt 0 ]] || _error 'No context sources resolved from internal source values.'
   context_source_inputs=("${resolved_inputs[@]}")
 }
 
@@ -694,6 +696,6 @@ else
   fi
   if [[ -z "$project_context_source" && -z "$scan_report_dir" ]]; then
     printf '\n'
-    _out '  No project context was updated. Run g8ldfish scan or pass --from PATH_OR_HINT.'
+    _out '  No project context was updated. Supply current-state input through g8ldfish run --scan PATH_OR_HINT.'
   fi
 fi

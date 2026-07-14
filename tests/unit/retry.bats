@@ -725,49 +725,6 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
 }
 
-@test "retry leave fails clearly when no source-run tickets remain" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"leave failed backlog","description":"one","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --leave --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"has no unfinished tickets left to retry"* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
-}
-
-@test "retry rejects tickets with leave because the tickets could not be worked on" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"explicit leave","description":"one","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --tickets 1 --leave --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Cannot use --leave with --tickets"* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-}
-
-@test "retry rejects conflicting backlog modes" {
-  write_backlog <<'JSON'
-{"tickets":[
-  {"id":1,"title":"conflicting modes","description":"one","status":"Backlog","priority":"P1","size":"S"}
-]}
-JSON
-  write_failed_run_summary 001 1
-
-  run bash "$ORCHESTRATOR_REPO/retry.sh" --backlog --leave --quiet --json
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Cannot combine --backlog and --leave."* ]]
-  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
-}
-
 @test "retry backlog moves all source-run backlog tickets" {
   write_backlog <<'JSON'
 {"tickets":[
@@ -796,7 +753,7 @@ JSON
 }
 
 @test "retry rejects removed flags" {
-  for flag in --run --move-ready --bump-size --size --yes --no-run --maxparallel; do
+  for flag in --run --move-ready --bump-size --size --yes --no-run --maxparallel --leave; do
     run bash "$ORCHESTRATOR_REPO/retry.sh" "$flag"
     [ "$status" -eq 1 ]
     [[ "$output" == *"Unknown option for retry: $flag"* ]]
