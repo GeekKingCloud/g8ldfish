@@ -47,15 +47,15 @@ human-facing alias inventory lives in `README.md`.
 
 Operator command groups:
 
-| Group | Commands | Required input | Main output |
-|-------|----------|----------------|-------------|
-| Setup/context | `init`, `run --scan`, `run --spec` | Project path, adapter config, and optional source files/folders | `.g8ldfish/` runtime state plus current-state and target-state context |
-| Happy path | `run` | Ready tickets from the selected adapter | Integrated worker commits, run summary, PR-ready branch when all gates pass |
-| Resume | `resume` | Existing run state | Continued scheduling inside the selected run id |
-| Diagnose/stop | `check`, `cancel` | Existing run artifacts or current project runtime state | Human report/next steps, or stopped live g8ldfish processes |
-| Retry | `retry` | Failed, blocked, or approval-held source run | Preserved source evidence and a fresh run carrying integrated successes forward |
-| Closeout | `clean` | Eligible run state, optional retained run selectors, and explicit dangerous approval when required | Archived evidence and optionally preserved complete retry state |
-| Tool install | `install`, `update`, `uninstall` | Local install target or existing checkout | Local command wrappers and updated/removed tool files |
+| Group         | Commands                           | Required input                                                                                     | Main output                                                                     |
+|---------------|------------------------------------|----------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
+| Setup/context | `init`, `run --scan`, `run --spec` | Project path, adapter config, and optional source files/folders                                    | `.g8ldfish/` runtime state plus current-state and target-state context          |
+| Happy path    | `run`                              | Ready tickets from the selected adapter                                                            | Integrated worker commits, run summary, PR-ready branch when all gates pass     |
+| Resume        | `resume`                           | Existing run state                                                                                 | Continued scheduling inside the selected run id                                 |
+| Diagnose/stop | `check`, `cancel`                  | Existing run artifacts or current project runtime state                                            | Human report/next steps, or stopped live g8ldfish processes                     |
+| Retry         | `retry`                            | Failed, blocked, or approval-held source run                                                       | Preserved source evidence and a fresh run carrying integrated successes forward |
+| Closeout      | `clean`                            | Eligible run state, optional retained run selectors, and explicit dangerous approval when required | Archived evidence and optionally preserved complete retry state                 |
+| Tool install  | `install`, `update`, `uninstall`   | Local install target or existing checkout                                                          | Local command wrappers and updated/removed tool files                           |
 
 Install behavior:
 

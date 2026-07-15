@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rerun_prep.sh - destructive full-cohort restoration for fresh runs
+# rerun_prep.sh — Destructive full-cohort restoration for fresh runs
 
 # Rerun is intentionally stricter than retry. Retry may conservatively infer
 # unfinished work, while rerun restores ticket state and therefore requires

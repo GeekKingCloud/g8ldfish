@@ -516,11 +516,6 @@ _pending_remove_id() {
   printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" 'map(select(. != $id))'
 }
 
-_pending_add_id() {
-  local pending_json="$1" ticket_id="$2"
-  printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end'
-}
-
 _pending_prepend_id() {
   local pending_json="$1" ticket_id="$2"
   printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" '[$id] + map(select(. != $id))'

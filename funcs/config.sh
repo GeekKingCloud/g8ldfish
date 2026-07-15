@@ -1198,14 +1198,6 @@ _ensure_config() {
   [[ -f "$(_shared_spec_file)" ]] || _write_default_spec_file "$(_shared_spec_file)"
 }
 
-_config_file_defines_key() {
-  local file="$1" key="$2"
-  if grep -Eq "^[[:space:]]*${key}[[:space:]]*=" "$file"; then
-    return 0
-  fi
-  return 1
-}
-
 _validate_coding_agent() {
   local cmd="${1:-}" label="${2:-CODING_AGENT_DEFAULT}"
 

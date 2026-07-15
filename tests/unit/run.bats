@@ -270,6 +270,30 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
 }
 
+@test "interrupted run backlog promotion is restored before later work" {
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"planned ticket","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  backlog_status="$(_adapter_operation_backlog_status)"
+  ready_status="$(_adapter_operation_ready_status)"
+  ticket_before_json="$(_adapter_operation_get_ticket 1 | jq -c '{id:(.id | tostring),status,size}')"
+  planned_ticket_json="$(jq -nc --argjson before "$ticket_before_json" --arg status "$ready_status" '
+    {id:$before.id,before:$before,after:{status:$status,size:$before.size},actions:{status:"promoted",size:"unchanged"}}
+  ')"
+
+  _clean_begin_ticket_prep_transaction_json '[]' '["1"]' 'run --backlog' >/dev/null
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
+  _clean_update_ticket_prep_transaction "$transaction_file" \
+    '.in_flight_ticket_id=$id | .applied_tickets = [$value]' 1 "$planned_ticket_json"
+  _adapter_operation_set_ticket_status 1 "$ready_status" >/dev/null
+
+  _clean_recover_incomplete_ticket_prep
+
+  [ "$(adapter_ticket_field 1 status)" = "$backlog_status" ]
+  [ ! -f "$transaction_file" ]
+}
+
 @test "run context and backlog flags are fresh-run only" {
   for flag in --scan --spec; do
     run bash "$ORCHESTRATOR_REPO/run.sh" --rerun latest "$flag" source --dangerous --quiet --json
@@ -395,9 +419,9 @@ JSON
 
   VERIFICATION_LEVEL=medium
   export VERIFICATION_LEVEL
-  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "false" ]
-  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "true" ]
-  [[ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.review_required')" = "false" ]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.review_required')" = "true" ]
+  [[ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
   [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '[.review_required,.verify_required] | join(",")')" = "false,false" ]
   [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '[.review_required,.verify_required] | join(",")')" = "true,true" ]
 
@@ -420,11 +444,11 @@ JSON
 
   VERIFICATION_LEVEL=low
   export VERIFICATION_LEVEL
-  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "false" ]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.review_required')" = "false" ]
 
   VERIFICATION_LEVEL=heavy
   export VERIFICATION_LEVEL
-  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "true" ]
+  [ "$(_post_worker_gate_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.review_required')" = "true" ]
 }
 
 @test "run records skipped quality gate for low verification level" {

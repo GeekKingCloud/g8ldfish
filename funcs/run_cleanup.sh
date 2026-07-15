@@ -644,7 +644,7 @@ _clean_begin_ticket_prep_transaction_json() {
      | {id:$id,status:(.status // ""),size:(.size // "")}]
   ')"
   [[ "$(printf '%s\n' "$tickets_before_json" | jq 'length')" -eq "$(printf '%s\n' "$ticket_ids_json" | jq 'length')" ]] \
-    || _error 'Retry ticket preparation could not snapshot every selected ticket.'
+    || _error 'Ticket preparation could not snapshot every selected ticket.'
 
   failure_file="$(_adapter_operation_failure_counts_file)"
   failure_counts_json='{}'
@@ -686,7 +686,7 @@ _clean_begin_ticket_prep_transaction_json() {
       }
     ')"
   transaction_file="$(_clean_ticket_prep_transaction_file)"
-  _clean_write_json_file "$transaction_file" "$transaction_json" || _error "Could not write retry ticket-preparation transaction: $transaction_file"
+  _clean_write_json_file "$transaction_file" "$transaction_json" || _error "Could not write ticket-preparation transaction: $transaction_file"
   printf '%s\n' "$transaction_json"
 }
 

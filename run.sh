@@ -7,18 +7,18 @@
 # Aliases: swim, execute
 #
 # Options:
-#   --rerun [RUN_ID|latest]  Restore the complete source cohort (default: latest)
-#   --scan <source>     Refresh current-state context; repeat for multiple sources
-#   --spec <source>     Refresh future-state context; repeat for multiple sources
-#   --backlog           Promote every current Backlog ticket to Ready before cohort selection
-#   --parallel <n>      Maximum concurrent workers (1-5)
-#   --tickets <ids>     Comma-separated ticket ids to run
-#   --verify <level>    Verification level: low, medium, or heavy
-#   --dangerous         Auto-accept worker actions by forcing dangerous worker policy mode for this run
+#   --rerun [RUN_ID|latest]   Restore the complete source cohort (default: latest)
+#   --scan <source>           Refresh current-state context; repeat for multiple sources
+#   --spec <source>           Refresh future-state context; repeat for multiple sources
+#   --backlog                 Promote every current Backlog ticket to Ready before cohort selection
+#   --parallel <n>            Maximum concurrent workers (1-5)
+#   --tickets <ids>           Comma-separated ticket ids to run
+#   --verify <level>          Verification level: low, medium, or heavy
+#   --dangerous               Auto-accept worker actions by forcing dangerous worker policy mode for this run
 # Options (Output):
-#   --json|-j           Emit machine-readable output
-#   --quiet|-q          Suppress human-readable output
-#   --help|-h           Show run usage help and exit
+#   --json|-j                 Emit machine-readable output
+#   --quiet|-q                Suppress human-readable output
+#   --help|-h                 Show run usage help and exit
 
 # Execute the long-lived command from a private script snapshot. Bash can read
 # top-level source incrementally, so replacing the installed run.sh during a
@@ -155,15 +155,11 @@ while [[ $# -gt 0 ]]; do
       max_parallel="$2"
       parallel_override_provided='true'
       shift 2 ;;
-    --maxparallel|--project)
-      _error "Unknown option for run: $1" ;;
     --tickets)
       [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
       tickets_override_provided='true'
       shift 2 ;;
-    --only)
-      _error 'Unknown option for run: --only. Use --tickets instead.' ;;
     --verify)
       [[ $# -lt 2 ]] && _error '--verify requires a level: low, medium, or heavy.'
       verification_level_override="$2"
@@ -366,59 +362,61 @@ fi
 _run_context_preflight
 
 _run_promote_current_backlog_tickets() {
-  local backlog_status ready_status tickets_json backlog_ids_json promoted_ids_json='[]'
-  local ticket_id actor mutation_error rollback_error rollback_failures_json='[]' verification_failures_json rollback_verification_failures_json
+  local backlog_status ready_status tickets_json backlog_ids_json transaction_file
+  local ticket_id actor mutation_error ticket_before_json planned_ticket_json verification_failures_json
   backlog_status="$(_adapter_operation_backlog_status)" || return $?
   ready_status="$(_adapter_operation_ready_status)" || return $?
   tickets_json="$(_adapter_operation_load_all_tickets)" || return $?
   actor="$(_adapter_operation_normalize_mutation_actor "${ORCHESTRATOR_AGENT_ID:-}")"
   backlog_ids_json="$(printf '%s\n' "$tickets_json" | jq -c --arg status "$backlog_status" '[.[]? | select(.status == $status) | .id | tostring] | unique')"
+  [[ "$(printf '%s\n' "$backlog_ids_json" | jq 'length')" -gt 0 ]] || {
+    _run_logf 'Fresh-run backlog opt-in promoted 0 ticket(s) from %s to %s.' "$backlog_status" "$ready_status"
+    return 0
+  }
+  _clean_begin_ticket_prep_transaction_json '[]' "$backlog_ids_json" 'run --backlog' >/dev/null
+  transaction_file="$(_clean_ticket_prep_transaction_file)"
 
   while IFS= read -r ticket_id; do
     ticket_id="${ticket_id%$'\r'}"
     [[ -n "$ticket_id" ]] || continue
-    if ! mutation_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor" 2>&1)"; then
-      while IFS= read -r promoted_id; do
-        [[ -n "$promoted_id" ]] || continue
-        if ! rollback_error="$(_adapter_operation_set_ticket_status "$promoted_id" "$backlog_status" "$actor" 2>&1)"; then
-          rollback_failures_json="$(jq -nc --argjson failures "$rollback_failures_json" --arg id "$promoted_id" --arg error "$rollback_error" '$failures + [{ticket_id:$id,error:$error}]')"
-        fi
-      done < <(printf '%s\n' "$promoted_ids_json" | jq -r 'reverse[]')
-      _adapter_operation_clear_all_tickets_cache
-      tickets_json="$(_adapter_operation_load_all_tickets)" \
-        || _error 'run --backlog could not verify compensation after a promotion failure.'
-      rollback_verification_failures_json="$(jq -nc --argjson ids "$promoted_ids_json" --argjson tickets "$tickets_json" --arg status "$backlog_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
-      [[ "$(printf '%s\n' "$rollback_verification_failures_json" | jq 'length')" -eq 0 ]] \
-        || _error "run --backlog failed while promoting ticket $ticket_id and compensation could not be verified for ticket(s) $rollback_verification_failures_json."
-      [[ "$(printf '%s\n' "$rollback_failures_json" | jq 'length')" -eq 0 ]] \
-        || _error "run --backlog failed while promoting ticket $ticket_id and could not restore every prior promotion: $rollback_failures_json"
-      _error "run --backlog failed while promoting ticket $ticket_id; prior promotions were restored to $backlog_status. $mutation_error"
+    ticket_before_json="$(printf '%s\n' "$tickets_json" | jq -c --arg id "$ticket_id" '.[] | select((.id | tostring) == $id) | {id:(.id | tostring),status:(.status // ""),size:(.size // "")}')"
+    planned_ticket_json="$(jq -nc --argjson before "$ticket_before_json" --arg status "$ready_status" '
+      {
+        id:$before.id,
+        before:$before,
+        after:{status:$status,size:$before.size},
+        actions:{status:"promoted",size:"unchanged"}
+      }
+    ')"
+    if ! _clean_update_ticket_prep_transaction "$transaction_file" '
+      .in_flight_ticket_id=$id
+      | .applied_tickets = ((.applied_tickets // []) + [$value])
+    ' "$ticket_id" "$planned_ticket_json"; then
+      _clean_abort_ticket_prep "$transaction_file" "run --backlog could not record ticket $ticket_id before promotion."
     fi
-    promoted_ids_json="$(jq -nc --argjson ids "$promoted_ids_json" --arg id "$ticket_id" '$ids + [$id]')"
+    if ! mutation_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor" 2>&1)"; then
+      _clean_abort_ticket_prep "$transaction_file" "run --backlog failed while promoting ticket $ticket_id. $mutation_error"
+    fi
+    if ! _clean_update_ticket_prep_transaction "$transaction_file" '
+      .applied_ticket_ids = ((.applied_ticket_ids // []) + [$id] | unique)
+      | .in_flight_ticket_id=null
+    ' "$ticket_id"; then
+      _clean_abort_ticket_prep "$transaction_file" "run --backlog could not record ticket $ticket_id after promotion."
+    fi
   done < <(printf '%s\n' "$backlog_ids_json" | jq -r '.[]')
 
   _adapter_operation_clear_all_tickets_cache
-  tickets_json="$(_adapter_operation_load_all_tickets)" || return $?
+  tickets_json="$(_adapter_operation_load_all_tickets)" \
+    || _clean_abort_ticket_prep "$transaction_file" 'run --backlog could not verify promoted tickets.'
   verification_failures_json="$(jq -nc --argjson ids "$backlog_ids_json" --argjson tickets "$tickets_json" --arg status "$ready_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
   if [[ "$(printf '%s\n' "$verification_failures_json" | jq 'length')" -gt 0 ]]; then
-    while IFS= read -r ticket_id; do
-      [[ -n "$ticket_id" ]] || continue
-      if ! rollback_error="$(_adapter_operation_set_ticket_status "$ticket_id" "$backlog_status" "$actor" 2>&1)"; then
-        rollback_failures_json="$(jq -nc --argjson failures "$rollback_failures_json" --arg id "$ticket_id" --arg error "$rollback_error" '$failures + [{ticket_id:$id,error:$error}]')"
-      fi
-    done < <(printf '%s\n' "$promoted_ids_json" | jq -r 'reverse[]')
-    _adapter_operation_clear_all_tickets_cache
-    tickets_json="$(_adapter_operation_load_all_tickets)" \
-      || _error 'run --backlog could not verify compensation after promotion verification failed.'
-    rollback_verification_failures_json="$(jq -nc --argjson ids "$promoted_ids_json" --argjson tickets "$tickets_json" --arg status "$backlog_status" '[ $ids[] as $id | select(([ $tickets[]? | select((.id | tostring) == $id and .status == $status) ] | length) != 1) | $id ]')"
-    [[ "$(printf '%s\n' "$rollback_verification_failures_json" | jq 'length')" -eq 0 ]] \
-      || _error "run --backlog compensation could not be verified for ticket(s) $rollback_verification_failures_json."
-    [[ "$(printf '%s\n' "$rollback_failures_json" | jq 'length')" -eq 0 ]] \
-      || _error "run --backlog could not verify promotion and could not restore every promoted ticket: $rollback_failures_json"
-    _error "run --backlog could not verify the Ready status for ticket(s) $verification_failures_json; all promotions were restored to $backlog_status."
+    _clean_abort_ticket_prep "$transaction_file" "run --backlog could not verify the Ready status for ticket(s) $verification_failures_json."
   fi
+  _clean_update_ticket_prep_transaction "$transaction_file" '.status="committed" | .in_flight_ticket_id=null' \
+    || _clean_abort_ticket_prep "$transaction_file" 'run --backlog could not commit ticket promotion state.'
+  rm -f "$transaction_file" || _error 'run --backlog could not clear committed ticket promotion state.'
 
-  _run_logf 'Fresh-run backlog opt-in promoted %s ticket(s) from %s to %s.' "$(printf '%s\n' "$promoted_ids_json" | jq 'length')" "$backlog_status" "$ready_status"
+  _run_logf 'Fresh-run backlog opt-in promoted %s ticket(s) from %s to %s.' "$(printf '%s\n' "$backlog_ids_json" | jq 'length')" "$backlog_status" "$ready_status"
 }
 
 if [[ "$run_backlog" == 'true' ]]; then

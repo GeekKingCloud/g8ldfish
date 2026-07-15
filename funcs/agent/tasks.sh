@@ -192,16 +192,6 @@ _agent_task_run() {
   )
 }
 
-# ── Common Output Readers ─────────────────────────────────────────────────────
-_agent_task_read_json_or_empty() {
-  local output_file="$1"
-  if [[ -s "$output_file" ]] && jq -e 'type == "object"' "$output_file" > /dev/null 2>&1; then
-    jq -c '.' "$output_file"
-  else
-    jq -nc '{ok:false,error:"Agent task did not write a valid JSON object."}'
-  fi
-}
-
 # ── Ticket Contract Assessment Validation ─────────────────────────────────────
 _agent_task_ticket_contract_default_json() {
   jq -nc '{

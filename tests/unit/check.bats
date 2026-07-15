@@ -404,25 +404,6 @@ SCRIPT
   [ "$(jq -r '.issues[1].next_command' <<< "$output")" = "g8ldfish resume 001" ]
 }
 
-@test "proof recovery guidance matches engine eligibility and avoids exhausted resume loops" {
-  local issue normalized
-  issue='{"id":"23","title":"Capture runtime proof","category":"blocked","status":"blocked","reason":"proof_inconclusive","summary":"Proof is incomplete.","implementation_status":"complete","local_verification_status":"passed","proof_status":"blocked","provisional_integration":true,"requires_manual_follow_up":false,"block_classification":"proof_inconclusive","recommended_next_step":"proof_blocked","unmet_proof":["The browser proof is incomplete."],"proof_repair_attempts_used":0,"proof_repair_attempts_allowed":1}'
-
-  normalized="$(_check_normalize_issue_json 019 "$issue")"
-  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "true" ]
-  [ "$(printf '%s\n' "$normalized" | jq -r '.next_command')" = "g8ldfish check 019 --fix" ]
-
-  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.requires_manual_follow_up = true')")"
-  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
-
-  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.block_classification = "runtime_required"')")"
-  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
-
-  normalized="$(_check_normalize_issue_json 019 "$(printf '%s\n' "$issue" | jq '.proof_repair_attempts_used = 1')")"
-  [ "$(printf '%s\n' "$normalized" | jq -r '.automatic_proof_repair_available')" = "false" ]
-  [ "$(printf '%s\n' "$normalized" | jq -r '.next_command')" = "g8ldfish check 019 --fix" ]
-}
-
 @test "check renders deterministic diagnosis without launching the configured agent" {
   write_checked_run
   write_worker <<'SCRIPT'

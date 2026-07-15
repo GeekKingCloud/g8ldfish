@@ -75,6 +75,13 @@ write_failed_run_summary() {
   [[ "$output" == *"Unknown option for retry: --not-a-real-option"* ]]
 }
 
+@test "retry rejects more than one run selector including explicit latest" {
+  run bash "$ORCHESTRATOR_REPO/retry.sh" latest 12
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Only one run id may be provided"* ]]
+}
+
 @test "retry carries the source run integration commit into the fresh run" {
   local source_sha invocation_log
   invocation_log="$ORCHESTRATOR_ROOT/retry-lineage-workers.log"

@@ -648,10 +648,6 @@ _run_integration_branch_ownership_is_valid() {
   printf '%s\n' "$integrated_commits_json" | jq -e --arg head "$branch_head" 'index($head) != null' > /dev/null
 }
 
-_run_is_finalized_success() {
-  [[ "$(_run_finalization_state "$1")" == 'finalized' ]]
-}
-
 _run_finalization_state() {
   local run_id="$1" summary_file run_file
 

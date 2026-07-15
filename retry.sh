@@ -26,12 +26,11 @@ unset G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIN
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
+run_selector_set='false'
 dangerous_mode='false'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --run|--move-ready|--bump-size|--size|--yes|-y|--no-run|--maxparallel|--tickets|--ticket|--backlog|--scale|--parallel|--verify)
-      _error "Unknown option for retry: $1" ;;
     --dangerous)
       dangerous_mode='true'
       shift ;;
@@ -49,9 +48,10 @@ while [[ $# -gt 0 ]]; do
     --*)
       _error "Unknown option for retry: $1" ;;
     *)
-      if [[ -n "$run_requested" && "$run_requested" != 'latest' ]]; then
+      if [[ "$run_selector_set" == 'true' ]]; then
         _error "Only one run id may be provided. Use: g8ldfish retry [latest|RUN_ID]."
       fi
+      run_selector_set='true'
       case "$1" in
         latest)
           run_requested='latest'

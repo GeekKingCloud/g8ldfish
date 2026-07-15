@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# capability_preflight.sh - pre-run runtime capability gate for g8ldfish
+# capability_preflight.sh — Pre-run runtime capability gate for g8ldfish
 
 _capability_preflight_file() {
   printf '%s/capability-preflight.json\n' "$RUN_DIR"

@@ -63,7 +63,7 @@ SCRIPT
   [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
   [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
   [[ "$output" == *"  install                              — Install g8ldfish locally"* ]]
-  [[ "$output" == *"  update     | patch                 — Update a local g8ldfish install"* ]]
+  [[ "$output" == *"  update     | patch                   — Update a local g8ldfish install"* ]]
   [[ "$output" == *"  uninstall  | flush      | purge      — Remove a local g8ldfish install"* ]]
   [[ "$output" != *"  install    |"* ]]
 }

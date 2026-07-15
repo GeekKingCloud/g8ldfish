@@ -10,7 +10,7 @@
 #   install                              — Install g8ldfish locally
 #   uninstall  | flush      | purge      — Remove a local g8ldfish install
 #   init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project
-#   update     | patch                 — Update a local g8ldfish install
+#   update     | patch                   — Update a local g8ldfish install
 # Usage:
 #   run        | swim       | execute    — Orchestrate ready tickets with short-lived workers
 #   resume     | awaken     | unpause    — Resume an existing run without retry prep
@@ -18,6 +18,7 @@
 #   clean      | scavenge   | sweep      — Close out eligible run state or retain retry sources
 #   check      | peek       | ping       — Report run status, issues, and next steps
 #   cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project
+#
 # Help:
 #   help       | --help     | -h         — Print the command menu
 #   version    | --version  | -v         — Print the g8ldfish version
@@ -60,7 +61,7 @@ show_help() {
   printf '  check      | peek       | ping       — Report run status, issues, and next steps\n'
   printf '  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project\n'
   printf '  install                              — Install g8ldfish locally\n'
-  printf '  update     | patch                 — Update a local g8ldfish install\n'
+  printf '  update     | patch                   — Update a local g8ldfish install\n'
   printf '  uninstall  | flush      | purge      — Remove a local g8ldfish install\n'
   printf '  help       | --help     | -h         — Print the command menu\n'
   printf '  version    | --version  | -v         — Print the g8ldfish version\n'

@@ -247,12 +247,6 @@ _post_worker_gate_decision_json() {
     '{profile:$profile,review_required:$required,verify_required:$required,reasons:$reasons,candidate_range:{base_sha:$assigned_base_sha,candidate_sha:$candidate_sha}}'
 }
 
-# Compatibility wrapper for focused helpers and older internal callers.
-_quality_review_decision_json() {
-  _post_worker_gate_decision_json "$1" "$2" \
-    | jq -c '{profile,required:.review_required,reasons,candidate_range}'
-}
-
 _run_quality_review() {
   local ticket_file="$1" result_file="$2"
   local decision_json="${3:-}" profile required reasons_json review_worktree completion_report_file completion_report_json verification_contract_json
