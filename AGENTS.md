@@ -25,7 +25,7 @@ This file is for coding agents working on g8ldfish itself.
 - Do not add direct knowledge of adapter commands or state files to g8ldfish core. Adapter-specific execution belongs under the selected adapter folder and its guide.
 - Do not define adapter-specific ticket schemas in g8ldfish core. Adapters translate into g8ldfish's canonical ticket shape before core orchestration consumes ticket data.
 - Do not reintroduce cross-OS bridge behavior. g8ldfish and its workers must run on the same machine and OS as the project they operate on.
-- Do not create coding-agent-owned scratch or capture folders inside g8ldfish runtime folders, adapter-owned state folders, generated runtime folders, or worker worktrees. Tool-owned runtime logs remain in their documented tool paths. g8ldfish-launched workers must use `ORCHESTRATOR_TEMP_ROOT` for disposable proof copies, tool homes, and capture artifacts. For ad hoc coding-agent work outside a g8ldfish worker, put disposable captures under the system temp directory and durable agent scratch under the user's agent scratch directory.
+- Do not create coding-agent-owned scratch or capture folders inside g8ldfish runtime folders, adapter-owned state folders, generated runtime folders, or standalone worker repositories. Tool-owned runtime logs remain in their documented tool paths. g8ldfish-launched workers must use `ORCHESTRATOR_TEMP_ROOT` for disposable proof copies, tool homes, and capture artifacts. For ad hoc coding-agent work outside a g8ldfish worker, put disposable captures under the system temp directory and durable agent scratch under the user's agent scratch directory.
 
 ## CLI contract
 
@@ -77,9 +77,9 @@ Run lifecycle defaults:
 - `VERIFICATION_LEVEL` defaults to `medium`; `low` skips extra post-worker review, `medium` uses one result-aware risk decision to require both quality review and independent verification for higher-risk non-Research successes, and `heavy` requires both gates for every non-Research success before integration.
 - A run is finalized only after the backlog is complete.
 - The integration branch is run-scoped. `G8LDFISH_BRANCH` is a slash-free branch prefix containing only letters, numbers, dots, underscores, or hyphens. It defaults to `g8ldfish` and produces branches such as `g8ldfish_001` and `g8ldfish_002` as durable PR source branches for integrated ticket commits.
-- Successful runs remove their own run-scoped `tmp/` tree and g8ldfish-owned worktrees after `summary.json` is written.
+- Successful runs remove their own run-scoped `tmp/` tree and remaining g8ldfish-owned worktrees after `summary.json` is written.
 - `run.sh` relaunches from a private mode-restricted script snapshot before loading orchestration modules. Long-lived runs must not continue parsing a mutable installed `run.sh`; always remove the private snapshot after the child exits.
-- Failed, blocked, and incomplete runs preserve `tmp/` and worktrees for `check` and normal `retry`.
+- Failed, blocked, and incomplete runs preserve durable evidence. A worker checkout survives only when the recorded next action must continue that exact candidate, wait for approval, or wait for a capability; terminal and fresh-retry paths remove implementation, verifier, and shell-proof repositories after their evidence is durable.
 - A fresh `g8ldfish run` without a run id removes scratch from previous runs before creating the next run; small evidence such as summaries, logs, results, notes, prompts, and check reports remains in place.
 - Each run records its accepted Ready-ticket cohort in `ticket-cohort.json`. `g8ldfish retry` prepares only unfinished tickets from that source cohort, moves failed source-run Backlog tickets back to Ready, preserves selected run scratch for diagnosis, and then launches a fresh run from the selected run's exact integrated commit.
 - Retry validates its read-only ticket plan, then stops and identity-verifies source-run workers, direct adapter runners, and project-scoped runtime processes before stale recovery or ticket mutation. Ticket status, size, failure counters, and approval holds are prepared under a recoverable transaction; rollback compensates only applied or in-flight work, refuses changes that already conflict with the recorded post-mutation state, reverifies the result, and blocks later commands when exact restoration cannot be verified. The current adapter mutation contract is compensating, not an atomic compare-and-set; adapters without conditional mutations cannot guarantee preservation of an external update that races the rollback write.
@@ -89,6 +89,8 @@ Run lifecycle defaults:
 - Rerun writes in-flight/applied ticket ids and staged source-process quarantine to `rerun.json` before advancing the restoration transaction. Signals attempt immediate rollback; later `run`, `retry`, and approved `clean` commands recover any nonterminal transaction before new work and fail closed on unverifiable rollback. `clean --dangerous` explicitly marks reviewed `partial_failure` evidence abandoned before archival so the archived artifact cannot keep gating execution.
 - Rerun does not become terminal until the target `ticket-cohort.json` and `run.json` durably record its source, restored full cohort, and execution settings. Resume continues that exact recorded cohort.
 - Normal `retry` launches the next fresh run id and integration branch; it does not keep mutating the selected source run id, but it must carry that run's committed integration state forward.
+- Fresh-run implementation, research-synthesis, and verification agents receive standalone repositories fetched at the exact authorized base or candidate commit. Those repositories must have no remote, fetch provenance, alternates, linked common Git directory, prior run refs, or unrelated unreachable objects. Retry authorizes the selected source run's integrated commit as code state, not its historical branch namespace.
+- Worker prompts may include scratchpad evidence only for the assigned ticket and its declared dependencies. Project-wide worker changelog and lesson records remain coordinator-owned and must not be injected into implementation prompts or exported as worker-readable continuity paths.
 - If implementation and integration verification pass but the adapter cannot record the ticket's complete status, preserve the integrated commit as pending adapter synchronization. `resume` must prove that commit remains on the run integration branch, retry the adapter mutation, and complete the ticket without launching the implementation worker again.
 - A retry source that failed before creating an integration branch and has no integrated work may use the resolved base commit. Missing integration branches for runs that record integrated work must fail before ticket mutation.
 - `g8ldfish retry <id>` selects a source run id and always prepares every unfinished ticket in that run's immutable cohort. Recorded failures are ordered first when dependencies permit; completed work remains in the inherited integration commit.
@@ -116,18 +118,16 @@ g8ldfish uses development-specific responsibilities without requiring a role reg
 - The run-level orchestrator brief acts as Technical Product Owner and Chief Architect. It translates existing product and architecture context into binding requirements, explicit assumptions, constraints, resolved authoritative owner decisions, unresolved owner questions that require escalation, and the appropriate development specialty. It must not invent requirements or reprioritize the ticket.
 - The ticket worker acts as the assigned Development Specialist, such as a frontend, backend, platform, design-system, database, or test engineer. Ticket disciplines guide the specialty; they do not grant product or architecture authority.
 - Post-worker quality review acts as the QA Lead. It reports a bounded set of material, evidence-backed findings with closure conditions. Core derives the pass/block result from the configured verification level and the actual findings rather than trusting a contradictory self-reported verdict.
-- Independent verification acts as the Verification Engineer. It receives the exact candidate SHA in a fresh inspection worktree, must not repair the candidate or create any worktree-local state, and must return a bounded structured verdict with checks and findings. When `VERIFY_CMD` is configured, Goldfish runs it in a second fresh worktree at the same SHA so agent-created ignored artifacts cannot contaminate shell-owned proof. A malformed verdict, SHA mismatch, mutation, failed check, or blocking finding fails closed.
+- Independent verification acts as the Verification Engineer. It receives the exact candidate SHA in a standalone inspection repository, must not repair the candidate or create any repository-local state, and must return a bounded structured verdict with checks and findings. When `VERIFY_CMD` is configured, Goldfish runs it in a second standalone repository at the same SHA so agent-created ignored artifacts cannot contaminate shell-owned proof. A malformed verdict, SHA mismatch, mutation, failed check, or blocking finding fails closed.
 
 These are authority and review boundaries, not extra permanent agents. Existing adapter/model routing remains independent of the role assigned to a turn.
 
-Every g8ldfish-launched coding agent prompt must tell the agent to read every project-owned `AGENTS.md` file before changing files, running verification, or making workflow decisions. The prompt must cover both the active worktree and the project root, include root and nested `AGENTS.md` files, require re-checking for nested files under paths the agent will inspect or edit, and require following pointer files or shared instruction entry points referenced by those files.
+Every g8ldfish-launched coding agent prompt must tell the agent to read every project-owned `AGENTS.md` file before changing files, running verification, or making workflow decisions. For implementation and verification agents, both `ORCHESTRATOR_WORKTREE` and `ORCHESTRATOR_PROJECT_ROOT` identify the active standalone repository; they must not point back to the authoritative project checkout. Prompts must include root and nested `AGENTS.md` files, require re-checking for nested files under paths the agent will inspect or edit, and require following pointer files or shared instruction entry points referenced by those files.
 
 When g8ldfish dispatches a worker, it exports:
 
 - `ORCHESTRATOR_PROJECT_ROOT`
-- `ORCHESTRATOR_CONFIG_ROOT`
 - `ORCHESTRATOR_RUN_ID`
-- `ORCHESTRATOR_RUN_DIR`
 - `ORCHESTRATOR_WORKTREE`
 - `ORCHESTRATOR_TICKET_JSON`
 - `ORCHESTRATOR_TICKET_ID`
@@ -139,14 +139,9 @@ When g8ldfish dispatches a worker, it exports:
 - `ORCHESTRATOR_AGENT_CHANGELOG_FILE`
 - `ORCHESTRATOR_AGENT_LESSONS_FILE`
 - `ORCHESTRATOR_COMPLETION_REPORT_FILE`
-- `ORCHESTRATOR_SHARED_CHANGELOG_FILE`
-- `ORCHESTRATOR_SHARED_LESSONS_FILE`
 - `ORCHESTRATOR_SPEC_FILE`
-- `ORCHESTRATOR_RESEARCH_CONTEXT_FILE`
-- `ORCHESTRATOR_RUN_STATE_FILE`
-- `ORCHESTRATOR_SCRATCHPAD_DIR`
+- `ORCHESTRATOR_RESEARCH_CONTEXT_FILE` for Research tickets only
 - `ORCHESTRATOR_TICKET_SCRATCHPAD_DIR`
-- `ORCHESTRATOR_SYNTHESIS_FILE`
 - `ORCHESTRATOR_EXECUTION_PHASE`
 - `ORCHESTRATOR_ATTEMPT`
 - `ORCHESTRATOR_RETRY_MODE`
@@ -295,7 +290,7 @@ Tickets exchanged with g8ldfish must use the canonical ticket schema:
 - `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env` stores project-local ticket manager adapter overrides.
 - `.g8ldfish/internal/adapters/coding_agents/<adapter>.env` stores project-local coding agent adapter overrides.
 - `CODING_AGENT_DEFAULT` selects the default coding-agent adapter folder. `CODING_AGENT_FOR_<DISCIPLINE>` can route exact normalized ticket discipline words to another coding-agent adapter, and `CODING_AGENT_MODEL_DEFAULT` / `CODING_AGENT_MODEL_FOR_<DISCIPLINE>` can pass adapter-specific model names to fresh sessions when set. `ORCHESTRATOR_CODING_AGENT_DEFAULT` and `ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT` optionally route run-level g8ldfish agent tasks such as scan/spec aggregation, worker handoff briefs, batch assessment, reevaluation, and recovery. Check reports are deterministic and never use this routing. Resumed coding-agent sessions keep their original model. g8ldfish does not infer synonyms.
-- g8ldfish does not provide its own cross-agent skill registry, installer, or skill injection layer. Selected coding-agent adapters use the native skill discovery of their underlying agent, and skills do not cross agent brands. Project-local skills must be present where the selected agent normally discovers them, including inside worker worktrees when the agent expects project-scoped skill files.
+- g8ldfish does not provide its own cross-agent skill registry, installer, or skill injection layer. Selected coding-agent adapters use the native skill discovery of their underlying agent, and skills do not cross agent brands. Project-local skills must be tracked in the authorized commit when the selected agent expects project-scoped skill files inside its standalone repository.
 - g8ldfish parses project config and adapter override files as inert `KEY=value` data and rejects unsupported keys. Do not depend on shell execution, command substitution, or undocumented override keys in those files.
 - `.g8ldfish/internal/orchestrator/runs/<id>/state.json` is the canonical per-run coordinator ledger.
 - `.g8ldfish/internal/orchestrator/runs/<id>/scratchpad/` is durable cross-worker memory.

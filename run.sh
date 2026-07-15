@@ -470,6 +470,9 @@ if [[ -z "${RUN_ID:-}" ]]; then
     _create_run "$run_requested" "$initial_tickets_json"
   fi
 fi
+if [[ "$internal_retry_launch" != 'true' && "$internal_resume" != 'true' ]]; then
+  _write_default_research_file "$(_shared_research_file)"
+fi
 if [[ "$internal_retry_launch" == 'true' ]]; then
   _retry_install_context_artifacts \
     "$G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID" \

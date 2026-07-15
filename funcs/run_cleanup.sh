@@ -1146,10 +1146,16 @@ _clean_remove_run_tmp_json() {
 }
 
 _clean_cleanup_run_git_state() {
-  local run_id="$1" delete_abandoned_integration="${2:-false}" run_worktrees_dir worktree role branch branch_deleted cleaned_json='[]'
-  local integration_branch
+  local run_id="$1" delete_abandoned_integration="${2:-false}" run_worktrees_dir worktree role branch expected_sha branch_deleted cleaned_json='[]'
+  local integration_branch integration_owned='false' integration_owned_sha=''
 
   run_worktrees_dir="$(_orchestrator_worktrees_root)/$run_id"
+  integration_branch="$(_integration_branch_name "$run_id")"
+  if [[ "$delete_abandoned_integration" == 'true' ]] \
+    && _run_integration_branch_ownership_is_valid "$run_id" "$integration_branch"; then
+    integration_owned='true'
+    integration_owned_sha="$_RUN_INTEGRATION_BRANCH_OWNED_SHA"
+  fi
   if [[ -d "$run_worktrees_dir" ]]; then
     while IFS= read -r worktree; do
       [[ -n "$worktree" ]] || continue
@@ -1159,8 +1165,9 @@ _clean_cleanup_run_git_state() {
         role='worker'
       fi
       branch="$(_worktree_branch_from_path "$worktree" 2>/dev/null || true)"
+      expected_sha="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
       _delete_worktree_directory "$worktree"
-      _delete_branch_if_allowed "$branch"
+      _delete_branch_if_allowed "$branch" "$expected_sha"
       branch_deleted='false'
       [[ -z "$branch" ]] || { _branch_exists "$branch" || branch_deleted='true'; }
       cleaned_json="$(printf '%s\n' "$cleaned_json" | jq -c --arg path "$worktree" --arg role "$role" --arg branch "$branch" --argjson branch_deleted "$branch_deleted" '. + [{path:$path, role:$role, branch:(if $branch == "" then null else $branch end), branch_deleted:$branch_deleted}]')"
@@ -1168,9 +1175,8 @@ _clean_cleanup_run_git_state() {
     rmdir "$run_worktrees_dir" 2>/dev/null || true
   fi
 
-  integration_branch="$(_integration_branch_name "$run_id")"
   if [[ "$delete_abandoned_integration" == 'true' ]]; then
-    _delete_abandoned_run_integration_branch "$run_id" || true
+    _delete_abandoned_run_integration_branch "$run_id" "$integration_branch" "$integration_owned" "$integration_owned_sha" || true
   else
     _delete_branch_if_allowed "$integration_branch"
   fi
@@ -1628,7 +1634,7 @@ _clean_archive_path_json() {
 
 # ── Run Archive Assembly ──────────────────────────────────────────────────────
 _clean_stage_run_evidence_json() {
-  local run_ids_json="$1" archive_base archive_json='[]' run_id archive_dir run_dir staged_dir artifact_json artifacts_json run_ok finalization_state integration_branch integration_owned copy_error
+  local run_ids_json="$1" archive_base archive_json='[]' run_id archive_dir run_dir staged_dir artifact_json artifacts_json run_ok finalization_state integration_branch integration_owned integration_owned_sha copy_error
 
   archive_base="$ORCHESTRATOR_ROOT/failed-runs"
 
@@ -1644,8 +1650,10 @@ _clean_stage_run_evidence_json() {
       return 1
     fi
     integration_owned='false'
+    integration_owned_sha=''
     if [[ -n "$integration_branch" ]] && _run_integration_branch_ownership_is_valid "$run_id" "$integration_branch"; then
       integration_owned='true'
+      integration_owned_sha="$_RUN_INTEGRATION_BRANCH_OWNED_SHA"
     fi
     mkdir -p "$archive_base"
     archive_dir="$archive_base/${run_id}-$(date -u +%Y%m%d-%H%M%S)"
@@ -1672,14 +1680,14 @@ _clean_stage_run_evidence_json() {
       artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"
       run_ok='false'
     fi
-    archive_json="$(printf '%s\n' "$archive_json" | jq -c --arg run_id "$run_id" --arg run_dir "$run_dir" --arg archive_dir "$archive_dir" --arg finalization_state "$finalization_state" --arg integration_branch "$integration_branch" --argjson integration_owned "$integration_owned" --argjson artifacts "$artifacts_json" --argjson ok "$run_ok" '. + [{ok:$ok, run_id:$run_id, run_dir:$run_dir, archive_dir:$archive_dir, artifacts:$artifacts, cleaned_worktrees:[], finalization_state:$finalization_state, finalized_success:($finalization_state == "finalized"), integration_branch:(if $integration_branch == "" then null else $integration_branch end), integration_branch_owned:$integration_owned, integration_branch_deleted:false}]')"
+    archive_json="$(printf '%s\n' "$archive_json" | jq -c --arg run_id "$run_id" --arg run_dir "$run_dir" --arg archive_dir "$archive_dir" --arg finalization_state "$finalization_state" --arg integration_branch "$integration_branch" --arg integration_owned_sha "$integration_owned_sha" --argjson integration_owned "$integration_owned" --argjson artifacts "$artifacts_json" --argjson ok "$run_ok" '. + [{ok:$ok, run_id:$run_id, run_dir:$run_dir, archive_dir:$archive_dir, artifacts:$artifacts, cleaned_worktrees:[], finalization_state:$finalization_state, finalized_success:($finalization_state == "finalized"), integration_branch:(if $integration_branch == "" then null else $integration_branch end), integration_branch_owned:$integration_owned, integration_branch_owned_sha:(if $integration_owned_sha == "" then null else $integration_owned_sha end), integration_branch_deleted:false}]')"
   done < <(printf '%s\n' "$run_ids_json" | _jq_text '.[]')
 
   printf '%s\n' "$archive_json"
 }
 
 _clean_finalize_staged_run_artifacts_json() {
-  local staged_json="$1" archive_json='[]' entry_json run_id run_dir archive_dir finalization_state integration_branch integration_owned integration_deleted cleaned_json artifact_json artifacts_json run_ok remove_error tmp_dir
+  local staged_json="$1" archive_json='[]' entry_json run_id run_dir archive_dir finalization_state integration_branch integration_owned integration_owned_sha integration_deleted cleaned_json artifact_json artifacts_json run_ok remove_error tmp_dir
 
   while IFS= read -r entry_json; do
     [[ -n "$entry_json" ]] || continue
@@ -1689,6 +1697,7 @@ _clean_finalize_staged_run_artifacts_json() {
     finalization_state="$(printf '%s\n' "$entry_json" | _jq_text '.finalization_state')"
     integration_branch="$(printf '%s\n' "$entry_json" | _jq_text '.integration_branch // empty')"
     integration_owned="$(printf '%s\n' "$entry_json" | _jq_text '.integration_branch_owned')"
+    integration_owned_sha="$(printf '%s\n' "$entry_json" | _jq_text '.integration_branch_owned_sha // empty')"
     artifacts_json="$(printf '%s\n' "$entry_json" | jq -c '.artifacts')"
     run_ok="$(printf '%s\n' "$entry_json" | _jq_text '.ok')"
     cleaned_json='[]'
@@ -1711,7 +1720,7 @@ _clean_finalize_staged_run_artifacts_json() {
       cleaned_json="$(_clean_cleanup_run_git_state "$run_id" false)"
     fi
     if [[ "$run_ok" == 'true' && "$finalization_state" == 'unfinished' && "$integration_owned" == 'true' ]] && _branch_exists "$integration_branch"; then
-      _delete_abandoned_run_integration_branch "$run_id" "$integration_branch" "$integration_owned" || true
+      _delete_abandoned_run_integration_branch "$run_id" "$integration_branch" "$integration_owned" "$integration_owned_sha" || true
       if _branch_exists "$integration_branch"; then
         artifact_json="$(jq -n --arg source "$integration_branch" '{ok:false,artifact:"integration_branch",source:$source,error:"Archived run integration branch could not be deleted safely."}')"
         artifacts_json="$(jq -nc --argjson existing "$artifacts_json" --argjson artifact "$artifact_json" '$existing + [$artifact]')"

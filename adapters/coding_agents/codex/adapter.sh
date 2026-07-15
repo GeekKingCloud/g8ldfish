@@ -178,13 +178,15 @@ g8ldfish_coding_agent_launch() {
     policy_args+=(--dangerously-bypass-approvals-and-sandbox --ignore-rules)
   else
     workspace_args+=(--sandbox workspace-write)
-    _codex_add_writable_dir "${ORCHESTRATOR_RUN_DIR:-}"
     _codex_add_writable_dir "${ORCHESTRATOR_REQUESTS_DIR:-}"
     _codex_add_writable_dir "${ORCHESTRATOR_TEMP_ROOT:-}"
     _codex_add_writable_dir "${ORCHESTRATOR_TICKET_SCRATCHPAD_DIR:-}"
     _codex_add_writable_file_parent "${ORCHESTRATOR_AGENT_CHANGELOG_FILE:-}"
     _codex_add_writable_file_parent "${ORCHESTRATOR_AGENT_LESSONS_FILE:-}"
     _codex_add_writable_file_parent "${ORCHESTRATOR_COMPLETION_REPORT_FILE:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_VERIFY_REPORT_FILE:-}"
+    _codex_add_writable_file_parent "${ORCHESTRATOR_SYNTHESIS_FILE:-}"
   fi
 
   if g8ldfish_coding_agent_is_resume; then

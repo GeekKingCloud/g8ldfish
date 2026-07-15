@@ -170,6 +170,9 @@ SCRIPT
     ORCHESTRATOR_AGENT_CHANGELOG_FILE="$TEST_ROOT/worker/temp/001-1_CHANGELOG.md" \
     ORCHESTRATOR_AGENT_LESSONS_FILE="$TEST_ROOT/worker/temp/001-1_LESSONS_LEARNED.md" \
     ORCHESTRATOR_COMPLETION_REPORT_FILE="$TEST_ROOT/run-001/notes/1.attempt-1.completion.json" \
+    ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE="$TEST_ROOT/run-001/agent-tasks/output.json" \
+    ORCHESTRATOR_VERIFY_REPORT_FILE="$TEST_ROOT/run-001/verification/report.json" \
+    ORCHESTRATOR_SYNTHESIS_FILE="$TEST_ROOT/run-001/scratchpad/synthesis.md" \
     CODEX_ARGS_LOG="$TEST_ROOT/args.log" \
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
@@ -177,12 +180,15 @@ SCRIPT
   grep -Fxq -- '--sandbox' "$TEST_ROOT/args.log"
   grep -Fxq -- 'workspace-write' "$TEST_ROOT/args.log"
   grep -Fxq -- '--add-dir' "$TEST_ROOT/args.log"
-  grep -Fxq "$TEST_ROOT/run-001" "$TEST_ROOT/args.log"
+  ! grep -Fxq "$TEST_ROOT/run-001" "$TEST_ROOT/args.log"
   grep -Fxq "$TEST_ROOT/run-001/requests" "$TEST_ROOT/args.log"
   grep -Fxq "$TEST_ROOT/run-001/tmp/1" "$TEST_ROOT/args.log"
   grep -Fxq "$TEST_ROOT/run-001/scratchpad/ticket-1" "$TEST_ROOT/args.log"
   grep -Fxq "$TEST_ROOT/worker/temp" "$TEST_ROOT/args.log"
   grep -Fxq "$TEST_ROOT/run-001/notes" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/agent-tasks" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/verification" "$TEST_ROOT/args.log"
+  grep -Fxq "$TEST_ROOT/run-001/scratchpad" "$TEST_ROOT/args.log"
   ! grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }

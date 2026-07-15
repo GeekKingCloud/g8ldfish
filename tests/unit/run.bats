@@ -1519,7 +1519,7 @@ JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
 if [[ "$ORCHESTRATOR_TICKET_ID" == "2" ]]; then
-  printf 'research context\n' >> "$ORCHESTRATOR_CONFIG_ROOT/project_context.md"
+  printf 'research context\n' >> "$ORCHESTRATOR_PROJECT_CONTEXT_FILE"
   printf 'RESEARCH NOTE: existing architecture prefers singleton services.\n' >> "$ORCHESTRATOR_RESEARCH_CONTEXT_FILE"
   printf 'Research executed.\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
 else

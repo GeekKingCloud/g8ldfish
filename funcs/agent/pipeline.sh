@@ -287,7 +287,7 @@ _run_quality_review() {
   jq -n \
     --slurpfile ticket "$ticket_file" \
     --slurpfile result "$result_file" \
-    --arg project_root "$PROJECT_ROOT" \
+    --arg project_root "$review_worktree" \
     --arg worktree "$review_worktree" \
     --arg result_file "$result_file" \
     --arg completion_report_file "$completion_report_file" \
@@ -422,11 +422,12 @@ _candidate_worktree_integrity_error() {
 _run_independent_verify() {
   local ticket_file="$1" result_file="$2"
   local decision_json="${3:-}" ticket_id ticket_title candidate_sha attempt prompt_file log_file report_file verifier_agent_id verifier_branch verifier_worktree proof_branch proof_worktree
-  local verifier_timeout_meta_file verifier_timeout_meta_json verifier_timeout_meta_input_file verifier_json integrity_error
+  local verifier_timeout_meta_file verifier_timeout_meta_json verifier_timeout_meta_input_file verifier_json integrity_error candidate_worktree
 
   ticket_id=$(jq -r '.id' "$result_file")
   ticket_title=$(jq -r '.title' "$result_file")
   candidate_sha=$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")
+  candidate_worktree=$(jq -r '.worktree // empty' "$result_file")
   attempt=$(jq -r '.attempt // 1' "$result_file")
 
   [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
@@ -440,7 +441,7 @@ _run_independent_verify() {
     return 1
   fi
 
-  mapfile -t verifier_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt")
+  mapfile -t verifier_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt" 'verify' "$candidate_worktree")
   [[ "${#verifier_data[@]}" -ge 2 ]] || _error "Failed to prepare verifier worktree for ticket $ticket_id."
   verifier_branch="${verifier_data[0]}"
   verifier_worktree="${verifier_data[1]}"
@@ -514,7 +515,7 @@ _run_independent_verify() {
   # The agent verdict and the shell-owned project check are independent proof.
   # Neither can override the other, and both remain bound to the same commit.
   if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
-    mapfile -t proof_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt" 'verify-proof')
+    mapfile -t proof_data < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$candidate_sha" "$attempt" 'verify-proof' "$verifier_worktree")
     [[ "${#proof_data[@]}" -ge 2 ]] || _error "Failed to prepare shell verification worktree for ticket $ticket_id."
     proof_branch="${proof_data[0]}"
     proof_worktree="${proof_data[1]}"
@@ -603,24 +604,34 @@ _run_independent_verify() {
 # ── Synthesis Step ────────────────────────────────────────────────────────────
 _run_synthesis_step() {
   local ticket_file="$1" worktree="$2"
-  local ticket_id prompt_file log_file synthesis_file synthesis_agent_id synthesis_rc
+  local ticket_id ticket_title prompt_file log_file synthesis_file synthesis_agent_id synthesis_rc integration_sha synthesis_branch synthesis_worktree
+  local synthesis_data=()
 
   [[ "$(_ticket_is_research "$ticket_file")" == "true" ]] || return 0
 
   mkdir -p "$(_run_scratchpad_dir)"
   ticket_id=$(_jq_text '.id' "$ticket_file")
+  ticket_title=$(_jq_text '.title' "$ticket_file")
   prompt_file="$RUN_DIR/tickets/${ticket_id}.synthesis.prompt.md"
   log_file="$RUN_DIR/logs/${ticket_id}.synthesis.log"
   synthesis_file="$(_run_synthesis_file)"
   synthesis_agent_id="$(_worker_agent_id "$ticket_id" 1 "synthesis")"
   _write_synthesis_prompt "$ticket_file" "$prompt_file" "$synthesis_file"
+  integration_sha="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}')" || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    synthesis_data+=("$line")
+  done < <(_prepare_verifier_worktree "$RUN_ID" "$ticket_id" "$ticket_title" "$integration_sha" '1' 'synthesis' "$worktree")
+  [[ "${#synthesis_data[@]}" -ge 2 ]] || return 1
+  synthesis_branch="${synthesis_data[0]}"
+  synthesis_worktree="${synthesis_data[1]}"
 
   _state_mark_ticket_phase "$ticket_id" 'synthesis' 'refresh_brief'
-  if _run_synthesis_agent "$worktree" "$ticket_file" "$prompt_file" "$log_file" "$synthesis_agent_id" "$synthesis_file"; then
+  if _run_synthesis_agent "$synthesis_worktree" "$ticket_file" "$prompt_file" "$log_file" "$synthesis_agent_id" "$synthesis_file"; then
     synthesis_rc=0
   else
     synthesis_rc=$?
   fi
+  _cleanup_worktree_branch_pair "$synthesis_worktree" "$synthesis_branch" 'false' "$RUN_ID" 'synthesis'
   if [[ "$synthesis_rc" -ne 0 ]]; then
     _state_mark_ticket_phase "$ticket_id" 'research' 'review_research'
     return "$synthesis_rc"

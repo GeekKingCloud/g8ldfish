@@ -16,6 +16,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Non-ticket coding-agent judgment tasks live in `funcs/agent/tasks.sh` and must keep shell-side schema validation and conservative fallbacks.
 - `run --scan` and `run --spec` source aggregation are coding-agent tasks. Shell code owns path validation, canonical writes, and reference copying; the agent owns aggregation and summaries.
 - Worktree and branch operations live in `funcs/git.sh`.
+- Implementation, research-synthesis, independent-verification, and shell-proof checkouts must be standalone temporary repositories at one authorized commit, not linked worktrees that share the project repository's refs and object database. Import a successful worker commit explicitly before integration.
 - Scheduling and orchestration state live in `funcs/orchestration/*.sh`.
 - Shared cleanup and retry-prep behavior lives in `funcs/run_cleanup.sh`; retry should delegate non-destructive queue/process prep there instead of duplicating it.
 - Recovery flows live in `funcs/recovery.sh`.
@@ -47,6 +48,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 - Use `orchestrator` and `worker` in core g8ldfish code.
 - Core g8ldfish shell code requires Bash 4.3 or newer and must stay portable across normal modern Bash environments. Do not introduce `timeout`, `gtimeout`, `setsid`, `find -printf`, or Python bootstrap assumptions when a Bash-native implementation will do.
 - Do not hardcode absolute machine paths, usernames, WSL bridge paths, or repo-external temp locations into runtime code or permanent tests.
+- Do not pass the authoritative project checkout to implementation or verification agents as their project root. Keep prior-run refs, unrelated ticket scratchpads, and coordinator-owned continuity notes out of worker prompts and environment variables.
 - Keep bootstrap and update flows lightweight. Do not make normal orchestration commands depend on extra tooling implicitly.
 
 ## Shell conventions

@@ -1115,7 +1115,7 @@ _run_worker_agent() {
   local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" agent_changelog_file="$6" agent_lessons_file="$7" completion_report_file="$8"
   local attempt="${9:-1}" retry_mode="${10:-fresh}" execution_phase="${11:-implement}"
   local previous_result_file="${12:-}"
-  local ticket_id ticket_title ticket_scratchpad_dir timeout_seconds bootstrap_context_json request_dir temp_root execution_mode
+  local ticket_id ticket_title ticket_scratchpad_dir timeout_seconds bootstrap_context_json request_dir temp_root execution_mode is_research_ticket
 
   ticket_id=$(_jq_text '.id' "$ticket_file")
   ticket_title=$(_jq_text '.title' "$ticket_file")
@@ -1125,20 +1125,18 @@ _run_worker_agent() {
   request_dir="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.request_dir // empty')"
   temp_root="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.temp_root // empty')"
   execution_mode="$(printf '%s\n' "$bootstrap_context_json" | jq -r '.execution_mode // "approval-aware"')"
+  is_research_ticket="$(_ticket_is_research "$ticket_file")"
 
   [[ -n "${CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute workers.'
   mkdir -p "$ticket_scratchpad_dir"
 
   (
     _load_coding_agent_for_ticket "$ticket_file"
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
-    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    unset ORCHESTRATOR_CONFIG_ROOT ORCHESTRATOR_RUN_DIR ORCHESTRATOR_RUN_STATE_FILE
+    unset ORCHESTRATOR_SCRATCHPAD_DIR ORCHESTRATOR_SYNTHESIS_FILE ORCHESTRATOR_RESEARCH_CONTEXT_FILE
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
-    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
-    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
-    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
     export ORCHESTRATOR_TICKET_SCRATCHPAD_DIR="$ticket_scratchpad_dir"
-    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_WORKER_BRANCH
     ORCHESTRATOR_WORKER_BRANCH="$(git -C "$worktree" branch --show-current)"
@@ -1154,9 +1152,9 @@ _run_worker_agent() {
     export ORCHESTRATOR_PROJECT_CONTEXT_FILE="$(_shared_project_context_current_file)"
     export ORCHESTRATOR_PROJECT_CONTEXT_METADATA_FILE="$(_shared_project_context_metadata_file)"
     export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
-    export ORCHESTRATOR_SHARED_CHANGELOG_FILE="$(_shared_changelog_file)"
-    export ORCHESTRATOR_SHARED_LESSONS_FILE="$(_shared_lessons_file)"
-    export ORCHESTRATOR_RESEARCH_CONTEXT_FILE="$(_shared_research_file)"
+    if [[ "$is_research_ticket" == 'true' ]]; then
+      export ORCHESTRATOR_RESEARCH_CONTEXT_FILE="$(_shared_research_file)"
+    fi
     export ORCHESTRATOR_ADAPTER="$ADAPTER"
     export ORCHESTRATOR_ADAPTER_GUIDE_FILE="${SELECTED_ADAPTER_GUIDE_FILE:-}"
     export ORCHESTRATOR_ADAPTER_CONFIG_TEMPLATE="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
@@ -1169,7 +1167,7 @@ _run_worker_agent() {
     export ORCHESTRATOR_ACTIVE_POLICY_MODE="$execution_mode"
     export ORCHESTRATOR_TEMP_ROOT="$temp_root"
     export ORCHESTRATOR_RUNTIME_LOCK_DIR="$(_runtime_lock_root)"
-    _export_git_safe_directories "$PROJECT_ROOT" "$worktree" "${RUN_DIR:-}" "$ORCHESTRATOR_DIR"
+    _export_git_safe_directories "$worktree"
     while IFS='=' read -r key value; do
       [[ -n "$key" ]] || continue
       export "$key=$value"
@@ -1199,14 +1197,10 @@ _run_synthesis_agent() {
 
   (
     _load_coding_agent_for_ticket "$ticket_file"
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
-    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    unset ORCHESTRATOR_CONFIG_ROOT ORCHESTRATOR_RUN_DIR ORCHESTRATOR_RUN_STATE_FILE ORCHESTRATOR_SCRATCHPAD_DIR
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
-    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
-    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
-    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
     export ORCHESTRATOR_SYNTHESIS_FILE="$synthesis_file"
-    export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_TICKET_JSON="$ticket_file"
     export ORCHESTRATOR_TICKET_ID="$ticket_id"
@@ -1216,6 +1210,7 @@ _run_synthesis_agent() {
     export ORCHESTRATOR_CODING_AGENT ORCHESTRATOR_CODING_AGENT_MODEL
     export ORCHESTRATOR_EXECUTION_PHASE="synthesize"
     export ORCHESTRATOR_TIMEOUT="${SYNTHESIS_TIMEOUT:-300}"
+    _export_git_safe_directories "$worktree"
     cd "$worktree"
     _run_ai_agent_command_cleaning_integration_worktree "$worktree" "${SYNTHESIS_TIMEOUT:-300}" "$log_file" "$agent_id" 'synthesize' "$synthesis_file" '' 'Synthesis worker'
   )
@@ -1234,13 +1229,10 @@ _run_verifier_agent() {
 
   (
     _load_coding_agent_for_ticket "$ticket_file"
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
-    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    unset ORCHESTRATOR_CONFIG_ROOT ORCHESTRATOR_RUN_DIR ORCHESTRATOR_RUN_STATE_FILE
+    unset ORCHESTRATOR_SCRATCHPAD_DIR ORCHESTRATOR_SYNTHESIS_FILE ORCHESTRATOR_RESEARCH_CONTEXT_FILE
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
-    export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
-    export ORCHESTRATOR_RUN_STATE_FILE="$(_run_state_file)"
-    export ORCHESTRATOR_SCRATCHPAD_DIR="$(_run_scratchpad_dir)"
-    export ORCHESTRATOR_SYNTHESIS_FILE="$(_run_synthesis_file)"
     export ORCHESTRATOR_SPEC_FILE="$(_shared_spec_file)"
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_TICKET_JSON="$ticket_file"
@@ -1667,7 +1659,7 @@ _run_recovery_agent() {
 
   (
     _load_orchestrator_coding_agent
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
     export ORCHESTRATOR_RUN_DIR="$RUN_DIR"
@@ -1695,7 +1687,7 @@ _run_batch_assessment_agent() {
 
   (
     _load_orchestrator_coding_agent
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
     export ORCHESTRATOR_RUN_ID="$RUN_ID"
     export ORCHESTRATOR_RUN_DIR="$RUN_DIR"

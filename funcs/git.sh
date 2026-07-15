@@ -451,13 +451,22 @@ _linked_worktree_branch_from_path() {
 
 _worktree_matches_assignment() {
   local run_id="$1" worktree="$2" expected_branch="$3"
-  local actual_branch
+  local actual_branch common_dir git_dir
 
   [[ -n "$run_id" && -n "$worktree" && -n "$expected_branch" ]] || return 1
   [[ -d "$worktree" ]] || return 1
   _path_within_dir "$worktree" "$(_orchestrator_worktrees_root)/$run_id" || return 1
-  actual_branch="$(_linked_worktree_branch_from_path "$worktree")" || return 1
-  [[ "$actual_branch" == "$expected_branch" ]]
+  actual_branch="$(git -C "$worktree" branch --show-current 2>/dev/null || true)"
+  [[ "$actual_branch" == "$expected_branch" ]] || return 1
+  common_dir="$(git -C "$worktree" rev-parse --git-common-dir 2>/dev/null || true)"
+  git_dir="$(git -C "$worktree" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  [[ -n "$common_dir" && -n "$git_dir" ]] || return 1
+  if [[ "$common_dir" != /* ]]; then
+    common_dir="$(cd "$worktree" && _path_normalize_abs "$common_dir")"
+  else
+    common_dir="$(_path_normalize_abs "$common_dir")"
+  fi
+  [[ "$(_path_identity_abs "$common_dir")" == "$(_path_identity_abs "$git_dir")" ]]
 }
 
 _canonical_run_integration_worktree_path() {
@@ -578,6 +587,13 @@ _worktree_branch_from_path() {
     printf '%s\n' "$branch"
     return 0
   fi
+  if [[ -d "$worktree/.git" ]]; then
+    branch="$(git -C "$worktree" branch --show-current 2>/dev/null || true)"
+    if [[ -n "$branch" ]]; then
+      printf '%s\n' "$branch"
+      return 0
+    fi
+  fi
   if branch="$(_archived_worktree_branch_from_path "$worktree" 2>/dev/null)" && [[ -n "$branch" ]]; then
     printf '%s\n' "$branch"
     return 0
@@ -586,9 +602,9 @@ _worktree_branch_from_path() {
 }
 
 _delete_branch_if_allowed() {
-  local branch="$1" current_branch
+  local branch="$1" expected_sha="${2:-}" current_branch current_sha
 
-  [[ -n "$branch" ]] || return 0
+  [[ -n "$branch" && -n "$expected_sha" ]] || return 0
   [[ "$branch" == "$BASE_BRANCH" ]] && return 0
   [[ "$branch" == "${G8LDFISH_BRANCH:-g8ldfish}" ]] && return 0
   _branch_is_g8ldfish_integration_branch "$branch" && return 0
@@ -597,13 +613,16 @@ _delete_branch_if_allowed() {
   [[ -n "$current_branch" && "$branch" == "$current_branch" ]] && return 0
   [[ "$branch" == worker/* || "$branch" =~ ^[0-9]+$ ]] || return 0
   _branch_exists "$branch" || return 0
-  git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1 || true
+  current_sha="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  [[ "$current_sha" == "$expected_sha" ]] || return 0
+  git -C "$PROJECT_ROOT" update-ref -d "refs/heads/$branch" "$expected_sha" > /dev/null 2>&1 || true
 }
 
 _delete_abandoned_run_integration_branch() {
-  local run_id="$1" branch="${2:-}" ownership_verified="${3:-false}" current_branch branch_prefix
+  local run_id="$1" branch="${2:-}" ownership_verified="${3:-false}" expected_sha="${4:-}" current_branch branch_prefix
 
   [[ "$ownership_verified" == 'true' ]] || return 1
+  [[ "$expected_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
   [[ "$run_id" =~ ^[0-9]+$ ]] || return 0
   [[ -n "$branch" ]] || branch="$(_integration_branch_name "$run_id")"
   git check-ref-format --branch "$branch" > /dev/null 2>&1 || return 0
@@ -614,13 +633,14 @@ _delete_abandoned_run_integration_branch() {
   current_branch="$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)"
   [[ -n "$current_branch" && "$branch" == "$current_branch" ]] && return 0
   _branch_exists "$branch" || return 0
-  git -C "$PROJECT_ROOT" branch -D "$branch" > /dev/null 2>&1
+  git -C "$PROJECT_ROOT" update-ref -d "refs/heads/$branch" "$expected_sha"
 }
 
 _run_integration_branch_ownership_is_valid() {
   local run_id="$1" branch="$2" run_file recorded_branch established base_commit result_file integrated_commit branch_head worktree_path
   local integrated_commits_json='[]'
 
+  _RUN_INTEGRATION_BRANCH_OWNED_SHA=''
   run_file="$(_orchestrator_runs_root)/$run_id/run.json"
   [[ -f "$run_file" ]] || return 1
   jq -e 'type == "object"' "$run_file" > /dev/null 2>&1 || return 1
@@ -630,9 +650,12 @@ _run_integration_branch_ownership_is_valid() {
   base_commit="$(_jq_text '.base.commit // .retry.source_commit // empty' "$run_file")"
   [[ "$base_commit" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
   git -C "$PROJECT_ROOT" merge-base --is-ancestor "$base_commit" "$branch" > /dev/null 2>&1 || return 1
+  branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+  [[ "$branch_head" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
 
   worktree_path="$(_worktree_path_for_branch "$branch" 2>/dev/null || true)"
   if [[ -n "$worktree_path" ]] && _path_within_dir "$worktree_path" "$(_orchestrator_worktrees_root)/$run_id"; then
+    _RUN_INTEGRATION_BRANCH_OWNED_SHA="$branch_head"
     return 0
   fi
 
@@ -644,8 +667,8 @@ _run_integration_branch_ownership_is_valid() {
     integrated_commits_json="$(printf '%s\n' "$integrated_commits_json" | jq -c --arg commit "$integrated_commit" 'if index($commit) then . else . + [$commit] end')"
   done
   [[ "$(printf '%s\n' "$integrated_commits_json" | jq 'length')" -gt 0 ]] || return 1
-  branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
-  printf '%s\n' "$integrated_commits_json" | jq -e --arg head "$branch_head" 'index($head) != null' > /dev/null
+  printf '%s\n' "$integrated_commits_json" | jq -e --arg head "$branch_head" 'index($head) != null' > /dev/null || return 1
+  _RUN_INTEGRATION_BRANCH_OWNED_SHA="$branch_head"
 }
 
 _run_finalization_state() {
@@ -732,11 +755,16 @@ _delete_worktree_directory() {
 
 _cleanup_worktree_branch_pair() {
   local worktree="$1" branch="$2" keep_branch="$3" run_id="$4" role="$5"
+  local expected_sha=''
+
+  if [[ -d "$worktree" ]]; then
+    expected_sha="$(git -C "$worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  fi
 
   _delete_worktree_directory "$worktree"
 
-  if [[ "$keep_branch" != 'true' ]]; then
-    _delete_branch_if_allowed "$branch"
+  if [[ "$keep_branch" != 'true' && -n "$expected_sha" ]]; then
+    _delete_branch_if_allowed "$branch" "$expected_sha"
   fi
 }
 
@@ -777,21 +805,47 @@ _cleanup_finalized_worker_git_state() {
 }
 
 _cleanup_worker_result_git_state() {
-  local result_file="$1" run_id="${2:-}"
-  local worktree branch
+  local result_file="$1" run_id="${2:-}" keep_implementation="${3:-false}"
+  local worktree branch canonical role
 
   [[ -f "$result_file" ]] || return 0
-  worktree="$(jq -r '.worktree // empty' "$result_file" 2>/dev/null || true)"
-  branch="$(jq -r '.branch // empty' "$result_file" 2>/dev/null || true)"
-  [[ -n "$worktree" || -n "$branch" ]] || return 0
-  if [[ -n "$worktree" && -z "$branch" ]]; then
-    branch="$(_worktree_branch_from_path "$worktree" 2>/dev/null || true)"
-  fi
-  if [[ -n "$worktree" ]]; then
+  [[ "$run_id" =~ ^[0-9]+$ ]] || return 0
+  canonical="$(_canonical_run_integration_worktree_path "$run_id")" || return 1
+  while IFS=$'\t' read -r role worktree branch; do
+    [[ -n "$worktree" ]] || continue
+    [[ "$role" != 'implementation' || "$keep_implementation" != 'true' ]] || continue
+    [[ "$(_path_identity_abs "$worktree")" != "$(_path_identity_abs "$canonical")" ]] || continue
+    _path_within_dir "$worktree" "$(_orchestrator_worktrees_root)/$run_id" || continue
+    if [[ -z "$branch" ]]; then
+      branch="$(_worktree_branch_from_path "$worktree" 2>/dev/null || true)"
+    fi
+    _worktree_matches_assignment "$run_id" "$worktree" "$branch" || continue
     _cleanup_worktree_branch_pair "$worktree" "$branch" 'false' "$run_id" 'worker'
-  else
-    _delete_branch_if_allowed "$branch"
-  fi
+  done < <(_jq_text '
+    [
+      {role:"implementation", worktree:(.worktree // ""), branch:(.branch // "")},
+      {role:"verification", worktree:(.evidence.independent_verify_checkout.worktree // ""), branch:(.evidence.independent_verify_checkout.branch // "")},
+      {role:"proof", worktree:(.evidence.independent_verify_checkout.proof_worktree // ""), branch:(.evidence.independent_verify_checkout.proof_branch // "")}
+    ]
+    | map(select(.worktree != ""))
+    | unique_by(.worktree)
+    | .[]
+    | [.role, .worktree, .branch]
+    | @tsv
+  ' "$result_file" 2>/dev/null)
+}
+
+_cleanup_worker_result_unless_continuing() {
+  local result_file="$1" run_id="$2" next_step
+
+  next_step="$(_jq_text '.recommended_next_step // empty' "$result_file" 2>/dev/null || true)"
+  case "$next_step" in
+    retry_continue|await_approval|await_target_runtime|await_bootstrap|await_runtime)
+      _cleanup_worker_result_git_state "$result_file" "$run_id" 'true'
+      return 0
+      ;;
+  esac
+  _cleanup_worker_result_git_state "$result_file" "$run_id"
 }
 
 _run_integration_branch_for_id() {
@@ -829,7 +883,10 @@ _cleanup_finalized_integration_git_state() {
   elif [[ -e "$canonical" || -L "$canonical" ]]; then
     _error "Refusing to clean run $run_id because its canonical integration path exists without a proven Git assignment."
   elif [[ "$keep_branch" != 'true' ]]; then
-    _delete_branch_if_allowed "$branch"
+    branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)"
+    [[ -n "$branch_head" ]] \
+      || _error "Refusing to clean run $run_id because its integration branch head could not be proven."
+    _delete_branch_if_allowed "$branch" "$branch_head"
   fi
 }
 
@@ -959,9 +1016,48 @@ _prepare_integration_worktree() {
   printf '%s\n%s\n' "$branch" "$dir"
 }
 
+_prepare_isolated_agent_repository() {
+  local source_repo="$1" commit_sha="$2" dir="$3" branch="$4"
+  local fetched_sha source_name source_email output empty_template
+
+  [[ -d "$source_repo" ]] || _error "Agent repository source does not exist: $source_repo"
+  [[ "$commit_sha" =~ ^[0-9a-fA-F]{40,64}$ ]] || _error "Agent repository source commit is invalid: $commit_sha"
+  git check-ref-format --branch "$branch" > /dev/null 2>&1 || _error "Agent repository branch is invalid: $branch"
+  _path_within_dir "$dir" "$(_orchestrator_worktrees_root)" \
+    || _error "Refusing to prepare an agent repository outside g8ldfish worktrees: $dir"
+  git -C "$source_repo" cat-file -e "$commit_sha^{commit}" 2>/dev/null \
+    || _error "Agent repository source commit '$commit_sha' is unavailable."
+
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    _delete_worktree_directory "$dir"
+  fi
+  mkdir -p "$dir"
+  empty_template="$dir/.git-template-empty"
+  mkdir -p "$empty_template"
+  git -C "$dir" init -q --template="$empty_template"
+  rmdir "$empty_template"
+  source_name="$(git -C "$source_repo" config user.name 2>/dev/null || true)"
+  source_email="$(git -C "$source_repo" config user.email 2>/dev/null || true)"
+  git -C "$dir" config user.name "${source_name:-g8ldfish}"
+  git -C "$dir" config user.email "${source_email:-g8ldfish@local.invalid}"
+  if ! output="$(git -C "$dir" -c protocol.file.allow=always fetch --quiet --depth=1 --no-tags "$source_repo" "$commit_sha" 2>&1)"; then
+    _delete_worktree_directory "$dir"
+    _error "Could not prepare isolated agent repository from commit '$commit_sha': $output"
+  fi
+  fetched_sha="$(git -C "$dir" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+  if [[ "$fetched_sha" != "$commit_sha" ]] \
+    || ! git -C "$dir" checkout -q -b "$branch" "$commit_sha" \
+    || [[ -n "$(git -C "$dir" remote 2>/dev/null)" ]] \
+    || [[ -e "$dir/.git/objects/info/alternates" ]]; then
+    _delete_worktree_directory "$dir"
+    _error "Isolated agent repository did not resolve to the authorized commit '$commit_sha'."
+  fi
+  rm -f "$dir/.git/FETCH_HEAD" "$dir/.git/ORIG_HEAD"
+}
+
 _prepare_worker_worktree() {
   local run_id="$1" ticket_id="$2" title="$3" base_sha="$4" attempt="${5:-1}"
-  local slug safe_ticket_id suffix branch dir existing_dir
+  local slug safe_ticket_id suffix branch dir source_repo
   slug="$(_ticket_slug "$title")"
   safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix=''
@@ -970,27 +1066,14 @@ _prepare_worker_worktree() {
   fi
   branch="worker/${safe_ticket_id}-${slug}${suffix}"
   dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
-  existing_dir="$(_worktree_path_for_branch "$branch")"
-  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]]; then
-    suffix="${suffix}-run-${run_id}"
-    branch="worker/${safe_ticket_id}-${slug}${suffix}"
-    dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
-  fi
-  _remove_existing_branch_worktree "$branch" "$dir"
-  if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
-    git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true
-  fi
-  if [[ -d "$dir" && ! -e "$dir/.git" ]]; then
-    _delete_worktree_directory "$dir"
-  fi
-  git -C "$PROJECT_ROOT" worktree add -B "$branch" "$dir" "$base_sha" > /dev/null 2>&1
-  _relativize_linked_worktree_metadata "$dir"
+  source_repo="${INTEGRATION_DIR:-$PROJECT_ROOT}"
+  _prepare_isolated_agent_repository "$source_repo" "$base_sha" "$dir" "$branch"
   printf '%s\n%s\n' "$branch" "$dir"
 }
 
 _prepare_verifier_worktree() {
-  local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}" purpose="${6:-verify}"
-  local slug safe_ticket_id suffix branch dir existing_dir
+  local run_id="$1" ticket_id="$2" title="$3" commit_sha="$4" attempt="${5:-1}" purpose="${6:-verify}" source_repo="${7:-}"
+  local slug safe_ticket_id suffix branch dir
   slug="$(_ticket_slug "$title")"
   safe_ticket_id="$(_ticket_require_safe_id "$ticket_id")"
   suffix="-${purpose}"
@@ -999,21 +1082,8 @@ _prepare_verifier_worktree() {
   fi
   branch="worker/${safe_ticket_id}-${slug}${suffix}"
   dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
-  existing_dir="$(_worktree_path_for_branch "$branch")"
-  if [[ "${G8LDFISH_INTERNAL_RETRY_LAUNCH:-false}" == 'true' && -n "$existing_dir" && "$existing_dir" != "$dir" ]]; then
-    suffix="${suffix}-run-${run_id}"
-    branch="worker/${safe_ticket_id}-${slug}${suffix}"
-    dir="$(_orchestrator_worktrees_root)/$run_id/${safe_ticket_id}-${slug}${suffix}"
-  fi
-  _remove_existing_branch_worktree "$branch" "$dir"
-  if [[ -d "$dir/.git" || -f "$dir/.git" ]]; then
-    git -C "$PROJECT_ROOT" worktree remove --force "$dir" > /dev/null 2>&1 || true
-  fi
-  if [[ -d "$dir" && ! -e "$dir/.git" ]]; then
-    _delete_worktree_directory "$dir"
-  fi
-  git -C "$PROJECT_ROOT" worktree add -B "$branch" "$dir" "$commit_sha" > /dev/null 2>&1
-  _relativize_linked_worktree_metadata "$dir"
+  [[ -n "$source_repo" ]] || source_repo="${INTEGRATION_DIR:-$PROJECT_ROOT}"
+  _prepare_isolated_agent_repository "$source_repo" "$commit_sha" "$dir" "$branch"
   printf '%s\n%s\n' "$branch" "$dir"
 }
 
@@ -1484,6 +1554,22 @@ _worker_integration_transaction_file() {
   printf '%s/tmp/integration-transactions/%s.attempt-%s.json\n' "$run_dir" "$ticket_id" "$attempt"
 }
 
+_import_agent_commit() {
+  local integration_worktree="$1" agent_worktree="$2" commit_sha="$3" run_id="$4" branch="$5"
+  local fetched_sha
+
+  [[ -n "$run_id" && -n "$agent_worktree" && -n "$branch" ]] || return 1
+  _path_within_dir "$agent_worktree" "$(_orchestrator_worktrees_root)/$run_id" || return 1
+  _worktree_matches_assignment "$run_id" "$agent_worktree" "$branch" || return 1
+  [[ "$(git -C "$agent_worktree" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)" == "$commit_sha" ]] || return 1
+  if git -C "$integration_worktree" cat-file -e "$commit_sha^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  git -C "$integration_worktree" -c protocol.file.allow=always fetch --quiet --no-tags "$agent_worktree" "$commit_sha" || return 1
+  fetched_sha="$(git -C "$integration_worktree" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null || true)"
+  [[ "$fetched_sha" == "$commit_sha" ]]
+}
+
 _integrate_worker_commit() {
   local worktree="$1" commit_sha="$2" expected_base_sha="$3" transaction_file="${4:-}"
   local transaction_run_id="${5:-}" transaction_ticket_id="${6:-}" transaction_attempt="${7:-}" transaction_worker_branch="${8:-}" transaction_worker_worktree="${9:-}"
@@ -1499,6 +1585,11 @@ _integrate_worker_commit() {
   pre_integration_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || return 1
 
   expected_base_sha="$(git -C "$worktree" rev-parse --verify "${expected_base_sha}^{commit}" 2>/dev/null)" || return 1
+  if [[ -n "$transaction_run_id" || -n "$transaction_worker_branch" || -n "$transaction_worker_worktree" ]]; then
+    _import_agent_commit "$worktree" "$transaction_worker_worktree" "$commit_sha" "$transaction_run_id" "$transaction_worker_branch" || return 1
+  elif ! git -C "$worktree" cat-file -e "${commit_sha}^{commit}" 2>/dev/null; then
+    return 1
+  fi
   commit_sha="$(git -C "$worktree" rev-parse --verify "${commit_sha}^{commit}" 2>/dev/null)" || return 1
   git -C "$worktree" merge-base --is-ancestor "$expected_base_sha" HEAD >/dev/null 2>&1 || return 1
   git -C "$worktree" merge-base --is-ancestor "$expected_base_sha" "$commit_sha" >/dev/null 2>&1 || return 1

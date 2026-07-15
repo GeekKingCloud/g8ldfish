@@ -964,7 +964,7 @@ TIMEZONE=$(_config_default_value TIMEZONE)
 VERBOSE_OUTPUT=$(_config_default_value VERBOSE_OUTPUT)
 
 # ── Verification ──────────────────────────────────────────────────────────────
-# Runs inside worker worktrees, verifier worktrees, and the integration worktree. Set to true to disable executable verification.
+# Runs inside standalone worker/verifier repositories and the linked integration checkout. Set to true to disable executable verification.
 # Example:
 # VERIFY_CMD="npm test"
 VERIFY_CMD=$(_config_default_value VERIFY_CMD)

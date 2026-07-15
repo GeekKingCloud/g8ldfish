@@ -1,6 +1,6 @@
-This is a retry attempt. Start by reading the previous result summary, completion
-report, log tail, ticket scratchpad, changelog, and lessons that g8ldfish included in
-the prompt.
+This is a retry attempt. Start with the previous result evidence and the authorized
+scratchpad notes for this ticket and its declared dependencies that g8ldfish included
+in the prompt. The checkout itself already contains the permitted inherited code.
 
 Retry discipline:
 

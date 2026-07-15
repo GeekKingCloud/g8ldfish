@@ -2225,11 +2225,12 @@ _run_orchestration() {
         verify_status="$(printf '%s\n' "$verify_json" | jq -r '.status')"
         if [[ "$verify_status" == 'failed' || "$verify_rc" -ne 0 ]]; then
           _run_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
-          local independent_reason independent_verify_evidence independent_verify_summary independent_verification independent_next_step independent_recommended_fix independent_agent_fix_prompt independent_unmet_json independent_result_status independent_phase
+          local independent_reason independent_verify_evidence independent_verify_summary independent_verification independent_next_step independent_recommended_fix independent_agent_fix_prompt independent_unmet_json independent_result_status independent_phase independent_checkout
           independent_reason="$(printf '%s\n' "$verify_json" | jq -r '.reason // "independent_verify_failed"')"
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
           independent_verify_evidence="$(printf '%s\n' "$verify_json" | jq -c '.evidence // {}')"
           independent_verification="$(printf '%s\n' "$verify_json" | jq -c '.verification // {}')"
+          independent_checkout="$(printf '%s\n' "$verify_json" | jq -c '{worktree:(.worktree // null),branch:(.branch // null),proof_worktree:(.proof_worktree // null),proof_branch:(.proof_branch // null)}')"
           independent_result_status='failed'
           independent_phase='verify'
           if [[ "$(printf '%s\n' "$independent_verification" | jq -r '.status // "failed"')" == 'blocked' ]]; then
@@ -2269,6 +2270,7 @@ _run_orchestration() {
             --argjson independent_verification "$independent_verification" \
             --argjson independent_unmet "$independent_unmet_json" \
             --argjson verify_evidence "$independent_verify_evidence" \
+            --argjson verify_checkout "$independent_checkout" \
             '.status = $status
              | .reason = $reason
              | .phase = $phase
@@ -2277,15 +2279,17 @@ _run_orchestration() {
              | .agent_fix_prompt = $agent_fix_prompt
              | .recommended_next_step = $recommended_next_step
              | .unmet_proof = (((.unmet_proof // []) + $independent_unmet) | unique)
-             | .independent_verification = $independent_verification
-             | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
-             | .evidence.independent_verify = $verify_evidence'
+              | .independent_verification = $independent_verification
+              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
+              | .evidence.independent_verify = $verify_evidence
+              | .evidence.independent_verify_checkout = $verify_checkout'
         elif [[ "$verify_status" == 'passed' ]]; then
           _run_verbose_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
-          local independent_verify_evidence independent_verification
+          local independent_verify_evidence independent_verification independent_checkout
           verify_report_file="$(printf '%s\n' "$verify_json" | jq -r '.report_file // empty')"
           independent_verify_evidence="$(printf '%s\n' "$verify_json" | jq -c '.evidence // {}')"
           independent_verification="$(printf '%s\n' "$verify_json" | jq -c '.verification // {}')"
+          independent_checkout="$(printf '%s\n' "$verify_json" | jq -c '{worktree:(.worktree // null),branch:(.branch // null),proof_worktree:(.proof_worktree // null),proof_branch:(.proof_branch // null)}')"
           _state_record_verification "$ticket_id" 'independent' 'passed' "$verify_report_file" 'integrate'
           _result_update "$result_file" \
             --arg phase 'verify' \
@@ -2293,11 +2297,13 @@ _run_orchestration() {
             --arg report_file "$verify_report_file" \
             --argjson independent_verification "$independent_verification" \
             --argjson verify_evidence "$independent_verify_evidence" \
+            --argjson verify_checkout "$independent_checkout" \
             '.phase = $phase
              | .summary = $summary
-             | .independent_verification = $independent_verification
-             | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
-             | .evidence.independent_verify = $verify_evidence'
+              | .independent_verification = $independent_verification
+              | .evidence.independent_verify_report = (if $report_file == "" then (.evidence.independent_verify_report // null) else $report_file end)
+              | .evidence.independent_verify = $verify_evidence
+              | .evidence.independent_verify_checkout = $verify_checkout'
         else
           _run_verbose_logf 'Ticket #%s independent verification finished: %s.' "$ticket_id" "$verify_status"
           _state_record_verification "$ticket_id" 'independent' 'skipped' '' 'integrate'
@@ -2390,6 +2396,7 @@ _run_orchestration() {
             _state_mark_ticket_phase "$ticket_id" 'blocked' 'resume_adapter_sync'
             blocked_json=$(printf '%s\n' "$blocked_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end')
             _run_logf 'Ticket #%s integrated successfully, but ticket-manager status synchronization failed. Resume run %s after repairing the adapter.' "$ticket_id" "$RUN_ID"
+            _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
             continue
           fi
           completed_json=$(printf '%s\n' "$completed_json" | jq --arg id "$ticket_id" '. + [$id]')
@@ -2499,6 +2506,7 @@ _run_orchestration() {
       if [[ "$(jq -r '.status' "$result_file")" == 'blocked' && "$(jq -r '.reason // empty' "$result_file")" == 'quality_review_blocked' ]]; then
         _collect_worker_reports "$result_file" false
         failure_action="$(_handle_worker_failure "$ticket_id" 'quality_review_blocked' "$result_file")"
+        _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
         if [[ "$failure_action" == 'retry' ]]; then
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_fresh'
@@ -2541,6 +2549,7 @@ _run_orchestration() {
             failed_json=$(printf '%s\n' "$failed_json" | jq --arg id "$ticket_id" '. + [$id]')
             _state_mark_ticket_phase "$ticket_id" 'failed' 'repair_then_retry'
             _run_logf 'Ticket #%s reached the capability-grant limit after %s total grant(s); automatic retry stopped.' "$ticket_id" "$total_capability_grants"
+            _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
             continue
           fi
           _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$worker_actor"
@@ -2548,6 +2557,7 @@ _run_orchestration() {
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_continue'
           _run_logf 'Ticket #%s capability request was granted; retrying preserved work before starting unrelated tickets.' "$ticket_id"
+          _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
           continue
         fi
         execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
@@ -2705,6 +2715,7 @@ _run_orchestration() {
             _state_sync_result_metadata "$ticket_id" "$result_file"
             failure_reason="$integration_reason"
             failure_action="$(_handle_worker_failure "$ticket_id" "$failure_reason" "$result_file")"
+            _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
             if [[ "$failure_action" == 'retry' ]]; then
               pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
               _state_mark_ticket_phase "$ticket_id" 'retrying' 'retry_fresh'
@@ -2727,11 +2738,13 @@ _run_orchestration() {
             _state_mark_ticket_phase "$ticket_id" 'blocked' "$(jq -r '.recommended_next_step // "await_target_runtime"' "$result_file")"
             _run_logf 'Ticket #%s moved to blocked state%s.' "$ticket_id" "$(_ticket_elapsed_suffix "$ticket_id")"
           fi
+          _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
         fi
       elif [[ "$(jq -r '.status' "$result_file")" != 'success' ]]; then
         failure_reason="$(jq -r '.reason' "$result_file")"
         _collect_worker_reports "$result_file" false
         failure_action="$(_handle_worker_failure "$ticket_id" "$failure_reason" "$result_file")"
+        _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
         if [[ "$failure_action" == 'retry' ]]; then
           pending_json="$(_pending_prepend_id "$pending_json" "$ticket_id")"
           _state_mark_ticket_phase "$ticket_id" 'retrying' "$(jq -r '.recommended_next_step // "retry_fresh"' "$result_file")"

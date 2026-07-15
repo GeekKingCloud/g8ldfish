@@ -248,7 +248,7 @@ _ticket_contract_assessment_json() {
   mkdir -p "$report_dir"
   jq -n \
     --slurpfile ticket "$ticket_file" \
-    --arg project_root "$PROJECT_ROOT" \
+    --arg project_root "$worktree" \
     --arg project_context_file "$(_shared_project_context_current_file)" \
     --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
     --arg spec_file "$(_shared_spec_file)" \
@@ -809,7 +809,7 @@ _completion_assessment_json() {
   mkdir -p "$report_dir"
   jq -n \
     --slurpfile ticket "$ticket_file" \
-    --arg project_root "$PROJECT_ROOT" \
+    --arg project_root "$assessment_worktree" \
     --arg worktree "$assessment_worktree" \
     --arg completion_report_file "$report_file" \
     --arg project_context_file "$(_shared_project_context_current_file)" \

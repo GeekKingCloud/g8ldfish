@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Isolated implementation, research-synthesis, independent-verification, and shell-proof agents in standalone exact-commit repositories so fresh runs cannot enumerate prior run refs or objects, while retries inherit only the selected source integration state.
+- Removed fetch provenance before agent launch, reset run-generated research continuity for each fresh run, limited worker scratchpad context to the assigned ticket and declared dependencies, removed coordinator-wide paths and continuity notes from worker environments, and added explicit fresh-versus-retry lineage guidance.
+- Removed terminal worker, verifier, and proof repositories as soon as their evidence is durable while retaining only checkouts required for continuation, approval, or capability recovery.
+
 - Stabilized final review on real projects with accumulated runtime history: volatile `.g8ldfish` scratch and Git object storage no longer enter the whole-project byte walk, repository metadata and integration state remain independently sealed, transient pre-launch snapshot failures use the remaining review attempts, recovered reviews allocate fresh attempt identifiers without overwriting old evidence, and containment evidence now reports only checks that actually completed.
 - Made long-running orchestration execute from a private `run.sh` snapshot so updating the installed checkout cannot corrupt shell parsing during finalization.
 

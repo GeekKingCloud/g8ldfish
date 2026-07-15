@@ -19,6 +19,8 @@ Focus on:
 
 Do not invent requirements, reprioritize or decompose the queue, make owner decisions, or ask the worker to mutate g8ldfish state, adapter state, run lifecycle files, ticket status, or integration branches. Do not tell the worker to broaden the ticket, re-plan the queue, or do unrelated cleanup. Keep the brief short enough to improve focus rather than add noise.
 
+Use only the active repository and the bounded request contents. Do not inspect parent directories, sibling run folders, historical g8ldfish branches or worktrees, reflogs, unreachable objects, or prior-run artifacts.
+
 ## Output Contract
 
 Write exactly one JSON object to the requested output file:

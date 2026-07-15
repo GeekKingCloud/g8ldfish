@@ -82,6 +82,10 @@ EOF
   cat > "$RUN_DIR/scratchpad/ticket-12/research.md" <<'EOF'
 Research memory from another ticket.
 EOF
+  mkdir -p "$RUN_DIR/scratchpad/ticket-13"
+  cat > "$RUN_DIR/scratchpad/ticket-13/unrelated.md" <<'EOF'
+Unrelated implementation memory must remain hidden.
+EOF
 
   cat > "$TEST_ROOT/worker-ticket.json" <<'JSON'
 {
@@ -94,7 +98,7 @@ EOF
   "size": "M",
   "disciplines": ["Core"],
   "accountable": [],
-  "dependencies": [],
+  "dependencies": ["12"],
   "comments": [
     {
       "author": "operator",
@@ -162,8 +166,9 @@ run_prompt_helper() {
   [[ "$output" == *"every project-owned \`AGENTS.md\` file"* ]]
   [[ "$output" == *"## Ticket Comments"* ]]
   [[ "$output" == *"Please preserve the prompt contract sections."* ]]
-  [[ "$output" == *"## Scratchpad Memory"* ]]
+  [[ "$output" == *"## Authorized Scratchpad Memory"* ]]
   [[ "$output" == *"Research memory from another ticket."* ]]
+  [[ "$output" != *"Unrelated implementation memory must remain hidden."* ]]
   [[ "$output" == *"Disposable temp/proof root: \`$RUN_DIR/tmp/99\`"* ]]
   [[ "$output" == *"Gradle user home: \`$RUN_DIR/tmp/99/gradle-home\`"* ]]
   [[ "$output" == *"Android user home: \`$RUN_DIR/tmp/99/android-home\`"* ]]
@@ -181,11 +186,29 @@ run_prompt_helper() {
   [[ "$output" == *"## Project Context References"* ]]
   [[ "$output" == *"Shows the current service boundaries."* ]]
   [[ "$output" != *"binary png bytes"* ]]
-  [[ "$output" == *"$WORKER_ROOT/lessons_learned.md"* ]]
+  [[ "$output" != *"Prompt fixture changelog entry."* ]]
+  [[ "$output" != *"Prompt fixture lesson."* ]]
+  [[ "$output" == *"Authorized lineage: \`fresh_base\`"* ]]
+  [[ "$output" == *"No implementation from any earlier g8ldfish run is authorized."* ]]
   [[ "$output" == *"### Project Adapter Override Keys"* ]]
   [[ "$output" == *"STUB_TOKEN=<redacted>"* ]]
   [[ "$output" != *"prompt-secret"* ]]
   [[ "$output" == *'[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"..."}'* ]]
+}
+
+@test "_write_worker_prompt identifies retry integration state as the only inherited implementation" {
+  cat > "$RUN_DIR/run.json" <<'JSON'
+{"retry":{"source_run_id":"449"}}
+JSON
+
+  run_prompt_helper '
+    _write_worker_prompt "$TEST_ROOT/worker-ticket.json" "$TEST_ROOT/worker.prompt.md" "$TEST_ROOT/agent-changelog.md" "$TEST_ROOT/agent-lessons.md" "$TEST_ROOT/completion-report.json" 1 fresh "" implement
+    cat "$TEST_ROOT/worker.prompt.md"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Authorized lineage: \`retry_inherited\`"* ]]
+  [[ "$output" == *"successful integration state recorded by its source run"* ]]
+  [[ "$output" == *"unrelated run history is not"* ]]
 }
 
 @test "_write_worker_prompt appends valid orchestrator brief guidance" {
@@ -240,15 +263,10 @@ JSON
   [[ "$output" != *"invalid utf8:"* ]]
 }
 
-@test "_write_worker_prompt feeds timeout lessons into fresh third retry" {
-  cat >> "$WORKER_ROOT/lessons_learned.md" <<'EOF'
-
-## Run 450 Ticket #99 - Prompt coverage ticket
-
+@test "_write_worker_prompt feeds ticket-scoped timeout lessons into fresh third retry" {
+  mkdir -p "$RUN_DIR/scratchpad/ticket-99"
+  cat > "$RUN_DIR/scratchpad/ticket-99/timeout-lessons.md" <<'EOF'
 - Timeout lesson from attempt 1.
-
-## Run 450 Ticket #99 - Prompt coverage ticket
-
 - Timeout lesson from attempt 2.
 EOF
 

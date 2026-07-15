@@ -150,10 +150,9 @@ _agent_task_run() {
     else
       _load_orchestrator_coding_agent
     fi
-    export ORCHESTRATOR_PROJECT_ROOT="$PROJECT_ROOT"
-    export ORCHESTRATOR_CONFIG_ROOT="$CONFIG_ROOT"
+    unset ORCHESTRATOR_CONFIG_ROOT ORCHESTRATOR_RUN_DIR
+    export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_RUN_ID="${RUN_ID:-}"
-    export ORCHESTRATOR_RUN_DIR="${RUN_DIR:-}"
     export ORCHESTRATOR_WORKTREE="$worktree"
     export ORCHESTRATOR_PROMPT_FILE="$prompt_file"
     export ORCHESTRATOR_AGENT_ID="$agent_id"
@@ -170,7 +169,7 @@ _agent_task_run() {
     export ORCHESTRATOR_ADAPTER_GUIDE_FILE="${SELECTED_ADAPTER_GUIDE_FILE:-}"
     export ORCHESTRATOR_ADAPTER_CONFIG_TEMPLATE="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
     export ORCHESTRATOR_ADAPTER_RUNTIME_CONFIG_FILE="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
-    _export_git_safe_directories "$PROJECT_ROOT" "$worktree" "${RUN_DIR:-}" "$ORCHESTRATOR_DIR"
+    _export_git_safe_directories "$worktree"
     cd "$worktree"
     if _run_ai_agent_command "$timeout_seconds" "$log_file" "$agent_id" "$task_name" "$output_file" '' "Agent task $task_name"; then
       rc=0
@@ -679,50 +678,55 @@ _agent_task_validate_orchestrator_brief() {
 _agent_task_write_orchestrator_brief_request() {
   local request_file="$1" ticket_file="$2" worktree="$3" attempt="$4" retry_mode="$5" execution_phase="$6"
   local previous_result_file="${7:-}" verification_contract_json="${8:-}" coding_agent_selection_json="${9:-}"
+  local previous_result_json='null' synthesis_source synthesis_placeholder=''
 
   [[ -n "$verification_contract_json" ]] || verification_contract_json='{}'
   [[ -n "$coding_agent_selection_json" ]] || coding_agent_selection_json='{}'
+  if [[ -f "$previous_result_file" ]]; then
+    previous_result_json="$(jq -c '{status,phase,reason,summary,recommended_fix,agent_fix_prompt,recommended_next_step,implementation_status,local_verification_status,proof_status,cleanup_status,unmet_acceptance:(.unmet_acceptance // []),unmet_proof:(.unmet_proof // [])}' "$previous_result_file")"
+  fi
+  synthesis_source="$(_run_synthesis_file)"
+  if [[ ! -f "$synthesis_source" ]]; then
+    synthesis_placeholder="${request_file}.empty-synthesis"
+    : > "$synthesis_placeholder"
+    synthesis_source="$synthesis_placeholder"
+  fi
 
   jq -n \
     --slurpfile ticket "$ticket_file" \
-    --arg project_root "$PROJECT_ROOT" \
-    --arg config_root "$CONFIG_ROOT" \
+    --arg project_root "$worktree" \
     --arg run_id "${RUN_ID:-}" \
-    --arg run_dir "${RUN_DIR:-}" \
     --arg worktree "$worktree" \
     --arg attempt "$attempt" \
     --arg retry_mode "$retry_mode" \
     --arg execution_phase "$execution_phase" \
-    --arg previous_result_file "$previous_result_file" \
-    --arg project_context_file "$(_shared_project_context_current_file)" \
-    --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
-    --arg spec_file "$(_shared_spec_file)" \
-    --arg research_file "$(_shared_research_file)" \
-    --arg synthesis_file "$(_run_synthesis_file)" \
-    --arg run_state_file "$(_run_state_file)" \
+    --rawfile project_context "$(_shared_project_context_current_file)" \
+    --slurpfile project_context_metadata "$(_shared_project_context_metadata_file)" \
+    --rawfile spec "$(_shared_spec_file)" \
+    --rawfile research_context "$(_shared_research_file)" \
+    --rawfile synthesis "$synthesis_source" \
+    --argjson previous_result "$previous_result_json" \
     --argjson verification_contract "$verification_contract_json" \
     --argjson coding_agent_selection "$coding_agent_selection_json" \
     '{
       task:"orchestrator_brief",
       project_root:$project_root,
-      config_root:$config_root,
       run_id:$run_id,
-      run_dir:$run_dir,
       worktree:$worktree,
       attempt:($attempt | tonumber),
       retry_mode:$retry_mode,
       execution_phase:$execution_phase,
-      previous_result_file:(if $previous_result_file == "" then null else $previous_result_file end),
-      project_context_file:$project_context_file,
-      project_context_metadata_file:$project_context_metadata_file,
-      spec_file:$spec_file,
-      research_file:$research_file,
-      synthesis_file:$synthesis_file,
-      run_state_file:$run_state_file,
+      previous_result:$previous_result,
+      project_context:$project_context,
+      project_context_metadata:($project_context_metadata[0] // {}),
+      spec:$spec,
+      research_context:$research_context,
+      synthesis:$synthesis,
       ticket:$ticket[0],
       verification_contract:$verification_contract,
       worker_coding_agent_selection:$coding_agent_selection
     }' > "$request_file"
+  [[ -z "$synthesis_placeholder" ]] || rm -f "$synthesis_placeholder"
 }
 
 _orchestrator_brief_json() {

@@ -84,19 +84,38 @@ run_git_helper() {
   [[ "$output" == *"outside=no"* ]]
 }
 
-@test "_prepare_worker_worktree creates relative linked-worktree metadata" {
-  local head_sha
+@test "_prepare_worker_worktree exposes only the authorized commit in a standalone repository" {
+  local head_sha historical_worktree historical_sha
   head_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  historical_worktree="$TEST_ROOT/historical-worktree"
+  git -C "$PROJECT_ROOT" worktree add -b historical-copy "$historical_worktree" HEAD >/dev/null
+  printf 'historical implementation\n' > "$historical_worktree/historical.txt"
+  git -C "$historical_worktree" add historical.txt
+  git -C "$historical_worktree" commit -m 'historical implementation' >/dev/null
+  historical_sha="$(git -C "$historical_worktree" rev-parse HEAD)"
+  git -C "$PROJECT_ROOT" worktree remove "$historical_worktree" >/dev/null
 
   run_git_helper "
     mapfile -t values < <(_prepare_worker_worktree \"$RUN_ID\" \"12\" \"State worker title\" \"$head_sha\")
     printf 'branch=%s\ndir=%s\n' \"\${values[0]}\" \"\${values[1]}\"
-    cat \"\${values[1]}/.git\"
+    printf 'common=%s\n' \"\$(git -C \"\${values[1]}\" rev-parse --git-common-dir)\"
+    printf 'remotes=%s\n' \"\$(git -C \"\${values[1]}\" remote | tr '\\n' ',')\"
+    printf 'refs=%s\n' \"\$(git -C \"\${values[1]}\" for-each-ref --format='%(refname:short)' | tr '\\n' ',')\"
+    if [[ -e \"\${values[1]}/.git/FETCH_HEAD\" ]] || grep -R -F -- \"$PROJECT_ROOT\" \"\${values[1]}/.git/config\" \"\${values[1]}/.git/logs\" >/dev/null 2>&1; then
+      printf 'source=visible\n'
+    fi
+    if git -C \"\${values[1]}\" cat-file -e \"$historical_sha^{commit}\" 2>/dev/null; then
+      printf 'historical=visible\n'
+    fi
   "
   [ "$status" -eq 0 ]
   [[ "$output" == *"branch=worker/12-state-worker-title"* ]]
   [[ "$output" == *"/$RUN_ID/12-state-worker-title"* ]]
-  [[ "$output" == *"gitdir: ../"* ]]
+  [[ "$output" == *"common=.git"* ]]
+  [[ "$output" == *"remotes="* ]]
+  [[ "$output" == *"refs=worker/12-state-worker-title,"* ]]
+  [[ "$output" != *"source=visible"* ]]
+  [[ "$output" != *"historical=visible"* ]]
 }
 
 @test "_prepare_worker_worktree rejects path-unsafe ticket ids" {
@@ -367,6 +386,68 @@ run_git_helper() {
   [[ "$output" == *"branch=deleted"* ]]
 }
 
+@test "_integrate_worker_commit imports a standalone worker commit before replay" {
+  run_git_helper '
+    mapfile -t integration_data < <(_prepare_integration_worktree "$RUN_ID")
+    integration="${integration_data[1]}"
+    export INTEGRATION_DIR="$integration"
+    base_sha="$(git -C "$integration" rev-parse HEAD)"
+    mapfile -t worker_data < <(_prepare_worker_worktree "$RUN_ID" "12" "Isolated worker" "$base_sha")
+    worker_branch="${worker_data[0]}"
+    worker="${worker_data[1]}"
+    printf "isolated\n" > "$worker/isolated.txt"
+    git -C "$worker" add isolated.txt
+    git -C "$worker" commit -m "worker: isolated change" >/dev/null
+    commit_sha="$(git -C "$worker" rev-parse HEAD)"
+    if git -C "$integration" cat-file -e "$commit_sha^{commit}" 2>/dev/null; then
+      printf "candidate=visible-before-import\n"
+    fi
+    git -C "$integration" -c protocol.file.allow=always fetch --quiet --no-tags "$worker" "$commit_sha"
+    if _integrate_worker_commit "$integration" "$commit_sha" "$base_sha" "" "$RUN_ID" "12" "1" "worker/wrong-assignment" "$worker"; then
+      printf "wrong-assignment=accepted\n"
+    fi
+    _integrate_worker_commit "$integration" "$commit_sha" "$base_sha" "" "$RUN_ID" "12" "1" "$worker_branch" "$worker"
+    printf "content=%s\n" "$(cat "$integration/isolated.txt")"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"candidate=visible-before-import"* ]]
+  [[ "$output" != *"wrong-assignment=accepted"* ]]
+  [[ "$output" == *"content=isolated"* ]]
+}
+
+@test "worker result cleanup trusts coordinator fields and preserves only a continuing implementation" {
+  run_git_helper '
+    mapfile -t integration_data < <(_prepare_integration_worktree "$RUN_ID")
+    integration="${integration_data[1]}"
+    export INTEGRATION_DIR="$integration"
+    base_sha="$(git -C "$integration" rev-parse HEAD)"
+    mapfile -t worker_data < <(_prepare_worker_worktree "$RUN_ID" "12" "Cleanup worker" "$base_sha")
+    mapfile -t verify_data < <(_prepare_verifier_worktree "$RUN_ID" "12" "Cleanup worker" "$base_sha" "1" "verify" "${worker_data[1]}")
+    mapfile -t proof_data < <(_prepare_verifier_worktree "$RUN_ID" "12" "Cleanup worker" "$base_sha" "1" "verify-proof" "${verify_data[1]}")
+    mapfile -t unrelated_data < <(_prepare_worker_worktree "$RUN_ID" "99" "Unrelated worker" "$base_sha")
+    result_file="$RUN_DIR/results/12.json"
+    mkdir -p "$(dirname "$result_file")"
+    jq -n \
+      --arg worktree "${worker_data[1]}" --arg branch "${worker_data[0]}" \
+      --arg verify_worktree "${verify_data[1]}" --arg verify_branch "${verify_data[0]}" \
+      --arg proof_worktree "${proof_data[1]}" --arg proof_branch "${proof_data[0]}" \
+      --arg unrelated_worktree "${unrelated_data[1]}" --arg unrelated_branch "${unrelated_data[0]}" \
+      "{worktree:\$worktree,branch:\$branch,recommended_next_step:\"retry_continue\",evidence:{independent_verify_checkout:{worktree:\$verify_worktree,branch:\$verify_branch,proof_worktree:\$proof_worktree,proof_branch:\$proof_branch}},completion_report:{extra:{worktree:\$unrelated_worktree,branch:\$unrelated_branch}}}" > "$result_file"
+    _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
+    [[ -d "${worker_data[1]}" ]]
+    [[ ! -e "${verify_data[1]}" ]]
+    [[ ! -e "${proof_data[1]}" ]]
+    [[ -d "${unrelated_data[1]}" ]]
+    _cleanup_worker_result_git_state "$result_file" "$RUN_ID"
+    [[ ! -e "${worker_data[1]}" ]]
+    [[ -d "${unrelated_data[1]}" ]]
+    [[ -d "$integration" ]]
+    printf "cleanup=complete\n"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cleanup=complete"* ]]
+}
+
 @test "_integrate_worker_commit replays stacked worker commits from the merge base" {
   local head_sha
   head_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
@@ -534,9 +615,10 @@ run_git_helper() {
   git -C "$PROJECT_ROOT" branch worker/delete-me main
 
   run_git_helper '
-    _delete_branch_if_allowed "feature/keep"
-    _delete_branch_if_allowed "g8ldfish_430"
-    _delete_branch_if_allowed "worker/delete-me"
+    expected_sha="$(git -C "$PROJECT_ROOT" rev-parse refs/heads/worker/delete-me)"
+    _delete_branch_if_allowed "feature/keep" "$expected_sha"
+    _delete_branch_if_allowed "g8ldfish_430" "$expected_sha"
+    _delete_branch_if_allowed "worker/delete-me" "$expected_sha"
     if git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/feature/keep >/dev/null 2>&1; then
       printf "feature=kept\n"
     fi
