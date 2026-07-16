@@ -78,20 +78,23 @@ CHECK_REPORT_META_JSON="$(_check_ensure_deterministic_report_json \
 
 # ── Optional bounded fix ──────────────────────────────────────────────────────
 if [[ "$fix" == "true" ]]; then
-  _acquire_project_command_lock check
-  CHECK_FIX_RESULT_JSON="$(_check_run_bounded_fix_json "$RUN_ID" "$CHECK_REPORT_JSON")"
-  _release_project_command_lock
-  unset ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
-  CHECK_REPORT_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.report + {fix:.fix}')"
-  CHECK_REPORT_IDENTITY_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.input_identity')"
-  CHECK_REPORT_IDENTITY_JSON="$(_check_report_input_identity_json \
-    "$RUN_ID" "$CHECK_REPORT_JSON" "$CHECK_REPORT_IDENTITY_JSON")"
-  CHECK_POST_FIX_REPORT_META_JSON="$(_check_generate_deterministic_report_json \
-    "$RUN_ID" "$CHECK_REPORT_JSON" "$ticket_id" "$CHECK_REPORT_IDENTITY_JSON")"
-  CHECK_REPORT_JSON="$(printf '%s\n%s\n%s\n' \
-    "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" "$CHECK_POST_FIX_REPORT_META_JSON" \
-    | jq -s '.[0] as $report | .[1] as $pre | .[2] as $post | $report | .fix += {pre_fix_report:$pre,post_fix_report:$post}')"
-  CHECK_REPORT_META_JSON="$CHECK_POST_FIX_REPORT_META_JSON"
+  if printf '%s\n' "$CHECK_REPORT_META_JSON" \
+    | jq -e 'type == "object" and (.ok != false)' > /dev/null 2>&1; then
+    _acquire_project_command_lock check
+    CHECK_FIX_RESULT_JSON="$(_check_run_bounded_fix_json "$RUN_ID" "$CHECK_REPORT_JSON")"
+    _release_project_command_lock
+    unset ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
+    CHECK_REPORT_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.report + {fix:.fix}')"
+    CHECK_REPORT_IDENTITY_JSON="$(printf '%s\n' "$CHECK_FIX_RESULT_JSON" | jq -c '.input_identity')"
+    CHECK_REPORT_IDENTITY_JSON="$(_check_report_input_identity_json \
+      "$RUN_ID" "$CHECK_REPORT_JSON" "$CHECK_REPORT_IDENTITY_JSON")"
+    CHECK_POST_FIX_REPORT_META_JSON="$(_check_generate_deterministic_report_json \
+      "$RUN_ID" "$CHECK_REPORT_JSON" "$ticket_id" "$CHECK_REPORT_IDENTITY_JSON")"
+    CHECK_REPORT_JSON="$(printf '%s\n%s\n%s\n' \
+      "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" "$CHECK_POST_FIX_REPORT_META_JSON" \
+      | jq -s '.[0] as $report | .[1] as $pre | .[2] as $post | $report | .fix += {pre_fix_report:$pre,post_fix_report:$post}')"
+    CHECK_REPORT_META_JSON="$CHECK_POST_FIX_REPORT_META_JSON"
+  fi
 fi
 CHECK_REPORT_JSON="$(printf '%s\n%s\n' "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" \
   | jq -s '.[0] + {check_report:.[1]}')"

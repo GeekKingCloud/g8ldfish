@@ -1014,10 +1014,10 @@ _check_reports_root() {
 
   [[ "$run_id" =~ ^[0-9]+$ ]] || _error "Invalid run id for check reports: $run_id"
   root="$(_orchestrator_runs_root)/$run_id/check_reports"
+  _path_has_symlink_component_below_project "$root" \
+    && _error "Refusing to use a symbolic-link path for check reports: $root"
   _path_within_dir "$root" "$(_orchestrator_runs_root)/$run_id" \
     || _error "Check report root is outside its run directory: $root"
-  _path_has_symlink_component_below_project "$root" \
-    && _error "Refusing to use a check report path with a symbolic-link component: $root"
   printf '%s\n' "$root"
 }
 
@@ -1261,7 +1261,10 @@ _check_next_report_dir() {
   local run_id="$1"
   local root latest_name next_number next_id report_dir mkdir_error attempt max_attempts=100
 
-  root="$(_check_reports_root "$run_id")"
+  if ! root="$(_check_reports_root "$run_id")"; then
+    printf '%s\n' "$root"
+    return 1
+  fi
   if ! mkdir_error="$(mkdir -p "$root" 2>&1)"; then
     _error "Could not create check report root for run $run_id: ${mkdir_error:-mkdir failed}."
   fi
@@ -1323,15 +1326,22 @@ _check_generate_deterministic_report_json() {
   local run_id="$1" report_json="$2" ticket_id="${3:-}" input_identity_json="${4:-}"
   local report_dir report_file input_file identity_file
 
-  report_dir="$(_check_next_report_dir "$run_id")"
+  if ! report_dir="$(_check_next_report_dir "$run_id")"; then
+    printf '%s\n' "$report_dir"
+    return 1
+  fi
   report_file="$report_dir/report.md"
   input_file="$report_dir/input.json"
   identity_file="$report_dir/input-identity.json"
   [[ -n "$input_identity_json" ]] \
     || _error 'Deterministic check report generation requires a stable input identity.'
-  printf '%s\n' "$report_json" | _atomic_replace_canonical_file "$input_file" 'check report input'
-  printf '%s\n' "$input_identity_json" | _atomic_replace_canonical_file "$identity_file" 'check report input identity'
-  _check_write_deterministic_report "$report_json" "$report_file"
+  printf '%s\n' "$report_json" \
+    | _atomic_replace_canonical_file "$input_file" 'check report input' \
+    || return 1
+  printf '%s\n' "$input_identity_json" \
+    | _atomic_replace_canonical_file "$identity_file" 'check report input identity' \
+    || return 1
+  _check_write_deterministic_report "$report_json" "$report_file" || return 1
 
   printf '%s\n' "$input_identity_json" | jq -c \
     --arg dir "$report_dir" \
@@ -1355,15 +1365,38 @@ _check_generate_deterministic_report_json() {
     }'
 }
 
+_check_report_storage_error_json() {
+  local candidate="$1" fallback="$2"
+
+  if printf '%s\n' "$candidate" \
+    | jq -e 'type == "object" and .ok == false and (.error | type == "string" and length > 0)' \
+      > /dev/null 2>&1; then
+    printf '%s\n' "$candidate"
+  else
+    _json_error "$fallback"
+  fi
+}
+
 _check_ensure_deterministic_report_json() {
   local run_id="$1" report_json="$2" reuse_existing="${3:-false}" ticket_id="${4:-}" input_identity_json="${5:-}"
-  local report_dir report_file input_file identity_file
+  local report_root report_dir report_file input_file identity_file generated_report_json
 
   [[ -n "$input_identity_json" ]] \
     || _error 'Deterministic check report reuse requires a stable input identity.'
+  if ! report_root="$(_check_reports_root "$run_id")"; then
+    _check_report_storage_error_json "$report_root" \
+      "Could not access deterministic check report storage for run $run_id."
+    return 0
+  fi
   if [[ "$reuse_existing" != 'true' ]] \
     || ! report_dir="$(_check_latest_report_dir "$run_id" "$ticket_id" "$input_identity_json" "$report_json")"; then
-    _check_generate_deterministic_report_json "$run_id" "$report_json" "$ticket_id" "$input_identity_json"
+    if ! generated_report_json="$(_check_generate_deterministic_report_json \
+      "$run_id" "$report_json" "$ticket_id" "$input_identity_json")"; then
+      _check_report_storage_error_json "$generated_report_json" \
+        "Could not generate a deterministic check report for run $run_id."
+      return 0
+    fi
+    printf '%s\n' "$generated_report_json"
     return 0
   fi
 

@@ -1290,6 +1290,91 @@ SCRIPT
   [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
 }
 
+@test "check report allocator propagates a symlinked root failure" {
+  local outside linked
+
+  write_checked_run
+  outside="$TEST_ROOT/outside-reports"
+  linked="$ORCHESTRATOR_ROOT/runs/001/check_reports"
+  mkdir -p "$outside"
+  ln -s "$outside" "$linked" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$linked" ]] || skip "this platform does not represent the test path as a symbolic link"
+
+  run bash -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    ORCHESTRATOR_JSON=true
+    export ORCHESTRATOR_JSON
+    _check_next_report_dir 001
+  '
+
+  [ "$status" -ne 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "false" ]
+  [[ "$(jq -r '.error' <<< "$output")" == *"symbolic-link path"* ]]
+  [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
+}
+
+@test "check report generator and ensure propagate allocator failure" {
+  write_checked_run
+
+  run bash -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    ORCHESTRATOR_JSON=true
+    export ORCHESTRATOR_JSON
+    snapshot="$(_check_capture_report_snapshot_json 001)"
+    report="$(jq -c .report <<< "$snapshot")"
+    identity="$(jq -c .input_identity <<< "$snapshot")"
+    _check_next_report_dir() {
+      _json_error "injected allocator failure"
+      return 73
+    }
+    set +e
+    generated="$(_check_generate_deterministic_report_json 001 "$report" "" "$identity")"
+    generated_status=$?
+    set -e
+    ensured="$(_check_ensure_deterministic_report_json 001 "$report" false "" "$identity")"
+    jq -n \
+      --argjson generated "$generated" \
+      --argjson ensured "$ensured" \
+      --argjson generated_status "$generated_status" \
+      "{generated:\$generated,ensured:\$ensured,generated_status:\$generated_status}"
+  '
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.generated_status' <<< "$output")" -ne 0 ]
+  [ "$(jq -r '.generated.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r '.generated.error' <<< "$output")" = "injected allocator failure" ]
+  [ "$(jq -r '.ensured.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r '.ensured.error' <<< "$output")" = "injected allocator failure" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001/check_reports" ]
+}
+
+@test "check fix does not mutate after a report root rejection" {
+  local outside linked summary_file result_file summary_oid result_oid
+
+  write_checked_run
+  outside="$TEST_ROOT/outside-reports"
+  linked="$ORCHESTRATOR_ROOT/runs/001/check_reports"
+  summary_file="$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  result_file="$ORCHESTRATOR_ROOT/runs/001/results/14.json"
+  summary_oid="$(git hash-object --no-filters "$summary_file")"
+  result_oid="$(git hash-object --no-filters "$result_file")"
+  mkdir -p "$outside"
+  ln -s "$outside" "$linked" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$linked" ]] || skip "this platform does not represent the test path as a symbolic link"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --fix --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.check_report.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r 'has("fix")' <<< "$output")" = "false" ]
+  [ "$(git hash-object --no-filters "$summary_file")" = "$summary_oid" ]
+  [ "$(git hash-object --no-filters "$result_file")" = "$result_oid" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runtime/command-lock" ]
+  [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
+}
+
 @test "check rejects a canonical report temp symlink" {
   local report_dir victim
 
