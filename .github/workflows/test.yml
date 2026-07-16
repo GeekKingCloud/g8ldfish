@@ -53,8 +53,12 @@ jobs:
                 ;;
             esac
 
-            if ! grep -Fq "$file" <<< "$matrix_commands"; then
+            occurrences="$({ grep -Fo "$file" <<< "$matrix_commands" || true; } | wc -l | tr -d '[:space:]')"
+            if [[ "$occurrences" -eq 0 ]]; then
               echo "[ERROR] Unit test not listed in workflow: $file"
+              missing=1
+            elif [[ "$file" != 'tests/unit/run.bats' && "$occurrences" -gt 1 ]]; then
+              echo "[ERROR] Unit test listed more than once in workflow: $file"
               missing=1
             fi
           done < <(find tests/unit -type f -name '*.bats' | sort)
@@ -144,9 +148,9 @@ jobs:
               tests/unit/adapters/coding_agents/codex
               tests/unit/adapters/coding_agents/cursor
               tests/unit/adapters/ticket_managers/atoshell
-          - group: commands-state
-            label: Commands/state
-            timeout_minutes: 30
+          - group: commands-check
+            label: Commands/check
+            timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
               tests/unit/cancel.bats
@@ -157,6 +161,11 @@ jobs:
               tests/unit/scan.bats
               tests/unit/spec.bats
               tests/unit/git.bats
+          - group: state-recovery
+            label: State/recovery
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
               tests/unit/recovery.bats
               tests/unit/retry.bats
               tests/unit/runtime_cleanup.bats
