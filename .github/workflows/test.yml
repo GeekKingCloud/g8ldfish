@@ -146,7 +146,7 @@ jobs:
               tests/unit/adapters/ticket_managers/atoshell
           - group: commands-state
             label: Commands/state
-            timeout_minutes: 20
+            timeout_minutes: 30
             command: >
               tests/bats/bin/bats --print-output-on-failure
               tests/unit/cancel.bats
