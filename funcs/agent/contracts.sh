@@ -848,6 +848,7 @@ _completion_contract_gate_json() {
   local ticket_file="$1"
   local report_file="$2"
   local assessment_worktree="${3:-${INTEGRATION_DIR:-$PROJECT_ROOT}}"
+  local frozen_verification_contract="${4:-}"
   local verification_contract=""
   local completion_report=""
   local phase_meta_json=""
@@ -879,7 +880,13 @@ _completion_contract_gate_json() {
   local deterministic_gate_json=''
   local completion_assessment_json=''
 
-  verification_contract="$(_ticket_verification_contract_json "$ticket_file")"
+  if [[ -n "$frozen_verification_contract" ]]; then
+    jq -e 'type == "object"' >/dev/null 2>&1 <<< "$frozen_verification_contract" \
+      || _error 'Completion gate received an invalid frozen verification contract.'
+    verification_contract="$(printf '%s\n' "$frozen_verification_contract" | jq -c '.')"
+  else
+    verification_contract="$(_ticket_verification_contract_json "$ticket_file")"
+  fi
   completion_report="$(_read_completion_report_json "$report_file")"
   phase_meta_json="$(_completion_phase_metadata_json "$completion_report" "$verification_contract")"
   host_runtime="$(_current_host_runtime)"

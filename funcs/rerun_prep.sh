@@ -510,14 +510,28 @@ _rerun_restore_local_state_before() {
 }
 
 # ── Interrupted Transaction Recovery ─────────────────────────────────────────
+_rerun_require_plan_status() {
+  local plan_file="$1" status
+  [[ -f "$plan_file" && ! -L "$plan_file" ]] \
+    || _error "Rerun transaction evidence is linked or non-regular: $plan_file"
+  status="$(jq -er '. | select(type == "object") | .status | select(type == "string" and length > 0)' "$plan_file" 2>/dev/null)" \
+    || _error "Rerun transaction evidence is malformed or missing status: $plan_file"
+  case "$status" in
+    planned|restoring|quarantining_process_records|restored_pending_handoff|partial_failure|rolled_back|restored|abandoned_by_clean) ;;
+    *) _error "Rerun transaction evidence has unknown status '$status': $plan_file" ;;
+  esac
+  RERUN_REQUIRED_PLAN_STATUS="$status"
+}
+
 _rerun_recover_incomplete_plan_file() {
   local plan_file="$1" plan_json transaction_status applied_ids_json in_flight_ticket_id
   local before_status target_status rollback_json local_state_rollback_ok='true' process_records_rollback_ok='true' recovered_status
   local recovery_run_ids_json quiesced_json
 
-  [[ -f "$plan_file" ]] || return 0
+  [[ -e "$plan_file" || -L "$plan_file" ]] || return 0
+  _rerun_require_plan_status "$plan_file"
   plan_json="$(jq -c '.' "$plan_file")" || return 1
-  transaction_status="$(printf '%s\n' "$plan_json" | _jq_text '.status // empty')"
+  transaction_status="$RERUN_REQUIRED_PLAN_STATUS"
   [[ "$transaction_status" == 'planned' || "$transaction_status" == 'restoring' || "$transaction_status" == 'quarantining_process_records' || "$transaction_status" == 'restored_pending_handoff' ]] || return 0
   recovery_run_ids_json="$(_rerun_plan_run_ids_json "$plan_json")"
   if ! quiesced_json="$(_clean_quiesce_run_processes_json "$recovery_run_ids_json")"; then
@@ -569,22 +583,62 @@ _rerun_recover_incomplete_plan_file() {
   [[ "$recovered_status" == 'rolled_back' ]]
 }
 
-_rerun_has_nonterminal_transaction() {
-  local plan_file status
+_rerun_has_unresolved_transaction() {
+  local plan_file status found='false'
   for plan_file in "$(_orchestrator_runs_root)"/*/rerun.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/rerun.json; do
-    [[ -f "$plan_file" ]] || continue
-    status="$(_jq_text '.status // empty' "$plan_file" 2>/dev/null || true)"
+    [[ -e "$plan_file" || -L "$plan_file" ]] || continue
+    _rerun_require_plan_status "$plan_file"
+    status="$RERUN_REQUIRED_PLAN_STATUS"
     case "$status" in
-      planned|restoring|quarantining_process_records|restored_pending_handoff)
-        return 0 ;;
+      planned|restoring|quarantining_process_records|restored_pending_handoff|partial_failure)
+        found='true' ;;
     esac
   done
-  return 1
+  [[ "$found" == 'true' ]]
+}
+
+_rerun_has_nonterminal_transaction() {
+  local plan_file status found='false'
+  for plan_file in "$(_orchestrator_runs_root)"/*/rerun.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/rerun.json; do
+    [[ -e "$plan_file" || -L "$plan_file" ]] || continue
+    _rerun_require_plan_status "$plan_file"
+    status="$RERUN_REQUIRED_PLAN_STATUS"
+    case "$status" in
+      planned|restoring|quarantining_process_records|restored_pending_handoff)
+        found='true' ;;
+    esac
+  done
+  [[ "$found" == 'true' ]]
+}
+
+_rerun_has_unresolved_transaction_for_runs() {
+  local run_ids_json="$1" plan_file status source_run target_run container_run found='false'
+  for plan_file in "$(_orchestrator_runs_root)"/*/rerun.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/rerun.json; do
+    [[ -e "$plan_file" || -L "$plan_file" ]] || continue
+    _rerun_require_plan_status "$plan_file"
+    status="$RERUN_REQUIRED_PLAN_STATUS"
+    case "$status" in
+      planned|restoring|quarantining_process_records|restored_pending_handoff|partial_failure) ;;
+      *) continue ;;
+    esac
+    source_run="$(_jq_text '.source_run_id // empty' "$plan_file" 2>/dev/null || true)"
+    target_run="$(_jq_text '.target_run_id // .run_id // empty' "$plan_file" 2>/dev/null || true)"
+    container_run="$(basename "$(dirname "$plan_file")")"
+    if jq -e \
+      --arg source "$source_run" \
+      --arg target "$target_run" \
+      --arg container "$container_run" \
+      'index($source) != null or index($target) != null or index($container) != null' \
+      >/dev/null <<< "$run_ids_json"; then
+      found='true'
+    fi
+  done
+  [[ "$found" == 'true' ]]
 }
 
 _rerun_recover_incomplete_transactions() {
-  local mode="${1:-execution}" protected_run_ids_arg="${2:-[]}" protected_ticket_ids_json="${3:-[]}" protected_run_ids_json
-  local plan_file plan_json transaction_status recovered_count=0 plan_source_run_id plan_target_run_id plan_container_run_id plan_ticket_ids_json protection_overlap
+  local mode="${1:-execution}" protected_run_ids_arg="${2:-[]}" protected_ticket_ids_json="${3:-[]}" selected_clean_run_ids_json="${4:-[]}" protected_run_ids_json
+  local plan_file plan_json transaction_status recovered_count=0 plan_source_run_id plan_target_run_id plan_container_run_id plan_ticket_ids_json protection_overlap selected_overlap
 
   if jq -e 'type == "array"' >/dev/null 2>&1 <<< "$protected_run_ids_arg"; then
     protected_run_ids_json="$protected_run_ids_arg"
@@ -595,11 +649,24 @@ _rerun_recover_incomplete_transactions() {
   fi
 
   for plan_file in "$(_orchestrator_runs_root)"/*/rerun.json "$ORCHESTRATOR_ROOT/failed-runs"/*/run/rerun.json; do
-    [[ -f "$plan_file" ]] || continue
+    [[ -e "$plan_file" || -L "$plan_file" ]] || continue
+    _rerun_require_plan_status "$plan_file"
+    plan_source_run_id="$(_jq_text '.source_run_id // empty' "$plan_file" 2>/dev/null || true)"
+    plan_target_run_id="$(_jq_text '.target_run_id // .run_id // empty' "$plan_file" 2>/dev/null || true)"
+    plan_container_run_id="$(basename "$(dirname "$plan_file")")"
+    if [[ "$mode" == 'destructive_clean' && "$(printf '%s\n' "$selected_clean_run_ids_json" | jq 'length')" -gt 0 ]]; then
+      selected_overlap="$(jq -nc \
+        --argjson selected "$selected_clean_run_ids_json" \
+        --arg source_run "$plan_source_run_id" \
+        --arg target_run "$plan_target_run_id" \
+        --arg container_run "$plan_container_run_id" '
+          (($selected | index($source_run)) != null)
+          or (($selected | index($target_run)) != null)
+          or (($selected | index($container_run)) != null)
+        ')"
+      [[ "$selected_overlap" == 'true' ]] || continue
+    fi
     if [[ "$(printf '%s\n' "$protected_run_ids_json" | jq 'length')" -gt 0 ]]; then
-      plan_source_run_id="$(_jq_text '.source_run_id // empty' "$plan_file" 2>/dev/null || true)"
-      plan_target_run_id="$(_jq_text '.target_run_id // .run_id // empty' "$plan_file" 2>/dev/null || true)"
-      plan_container_run_id="$(basename "$(dirname "$plan_file")")"
       plan_ticket_ids_json="$(jq -c '[.restored_ticket_ids[]?, .selected_ticket_ids[]?, .applied_ticket_ids[]?, .rolled_back_ticket_ids[]?, .unresolved_ticket_ids[]?, .in_flight_ticket_id? | select(. != null) | tostring] | unique' "$plan_file" 2>/dev/null || printf '[]\n')"
       protection_overlap="$(jq -nc \
         --argjson protected_runs "$protected_run_ids_json" \
@@ -616,7 +683,7 @@ _rerun_recover_incomplete_transactions() {
       [[ "$protection_overlap" == 'false' ]] \
         || _error "Interrupted rerun transaction overlaps protected clean state. Resume or retry the protected run before cleaning other run state: $plan_file"
     fi
-    transaction_status="$(_jq_text '.status // empty' "$plan_file" 2>/dev/null || true)"
+    transaction_status="$RERUN_REQUIRED_PLAN_STATUS"
     if [[ "$transaction_status" == 'partial_failure' ]]; then
       if [[ "$mode" == 'destructive_clean' ]]; then
         plan_json="$(jq -c --arg abandoned_at "$(_timestamp)" '

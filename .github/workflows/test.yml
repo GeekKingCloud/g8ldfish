@@ -202,7 +202,14 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves scratch)'
+              --filter '^(run records synthesis|run records independent|run removes stale|run leaves unrelated stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves diagnostic)'
+              tests/unit/run.bats
+          - group: run-hardening
+            label: Run hardening
+            timeout_minutes: 25
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run skips|fresh run|run backlog|interrupted run backlog|run context and backlog|run blocks only tickets|exhausted quality|resume synchronizes|run honors escaped|resume preserves|resume refuses|resume proves|resume rejects proof|run keeps proof-blocked|run repairs|run retries a transient final-review|final-review project boundary|run refuses planted canonical|run detects tracked checkout|final-review tracked|run refuses final review|final-review packet|run keeps final review|run revalidates|final-review checkout|finalized cleanup|run detects authoritative|run detects canonical|run integrates a clean|resume rejects parallel|run preserves a blocked|run requires shell-owned|run stops repeated|run caps total)'
               tests/unit/run.bats
     timeout-minutes: ${{ matrix.timeout_minutes }}
 

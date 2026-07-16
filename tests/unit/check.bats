@@ -537,7 +537,7 @@ SCRIPT
   [[ "$output" == *"What remains"* ]]
   [[ "$output" == *"Recommended fix"* ]]
   [[ "$output" == *"Reusable Agent Prompt"* ]]
-  [[ "$output" == *"g8ldfish check 001 --fix"* ]]
+  [[ "$output" == *"git status --short"* ]]
   [[ "$output" != *"final_review_unconfirmed"* ]]
   [[ "$output" != *"No retry needed."* ]]
 }
@@ -750,7 +750,8 @@ JSON
   make_unconfirmed_run_auto_fixable
   write_check_worker
   for attempt in 1 2 3; do
-    printf 'prior attempt %s json\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.json"
+    jq -n --argjson attempt "$attempt" '{attempt:$attempt,attempt_sequence:$attempt,exit_code:1}' \
+      > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.json"
     printf 'prior attempt %s report\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.md"
   done
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3"
@@ -782,7 +783,7 @@ JSON
   [ "$(jq -r '.spec_reevaluation.status' "$(jq -r '.check_report.input_file' <<< "$output")")" = "accomplished" ]
   [ "$(jq -r '.fix.post_fix_report.report_file' <<< "$output")" = "$(jq -r '.check_report.report_file' <<< "$output")" ]
   [ "$(jq -r '.spec_reevaluation.status' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "accomplished" ]
-  [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.json")" = "prior attempt 1 json" ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.json")" = "1" ]
   [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-3.md")" = "prior attempt 3 report" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3/sentinel" ]
   [ -s "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-4.json" ]
@@ -1283,7 +1284,9 @@ SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/check.sh" 1 --json
 
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.check_report.ok' <<< "$output")" = "false" ]
+  [[ "$(jq -r '.check_report.error' <<< "$output")" == *"symbolic-link path"* ]]
   [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
 }
 

@@ -50,7 +50,7 @@ run_agent_task_helper() {
   [ "$status" -eq 0 ]
 }
 
-@test "agent task launch scopes git safe directories to project worktree and run" {
+@test "agent task launch scopes git safe directories to its standalone worktree" {
   printf '{"task":"git_safe_directory"}\n' > "$TEST_ROOT/request.json"
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
@@ -76,10 +76,55 @@ SCRIPT
       30
   '
   [ "$status" -eq 0 ]
-  grep -Fq "GIT_CONFIG_VALUE_0=$PROJECT_ROOT" "$PROJECT_ROOT/agent-task-git-values.txt"
-  grep -Fq "$TEST_ROOT/task-worktree" "$PROJECT_ROOT/agent-task-git-values.txt"
-  grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$PROJECT_ROOT/agent-task-git-values.txt"
-  ! grep -Eq '^GIT_CONFIG_VALUE_[0-9]+=\*$' "$PROJECT_ROOT/agent-task-git-values.txt"
+  grep -Fq "GIT_CONFIG_VALUE_0=$TEST_ROOT/task-worktree" "$TEST_ROOT/task-worktree/agent-task-git-values.txt"
+  ! grep -Fq "$PROJECT_ROOT" "$TEST_ROOT/task-worktree/agent-task-git-values.txt"
+  ! grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$TEST_ROOT/task-worktree/agent-task-git-values.txt"
+  ! grep -Eq '^GIT_CONFIG_VALUE_[0-9]+=\*$' "$TEST_ROOT/task-worktree/agent-task-git-values.txt"
+}
+
+@test "agent task launch sanitizes ambient policy and worker-only writable grants" {
+  printf '{"task":"policy_isolation"}\n' > "$TEST_ROOT/request.json"
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+jq -nc \
+  --arg policy "${ORCHESTRATOR_ACTIVE_POLICY_MODE:-}" \
+  --arg requests "${ORCHESTRATOR_REQUESTS_DIR:-}" \
+  --arg temp_root "${ORCHESTRATOR_TEMP_ROOT:-}" \
+  --arg scratch "${ORCHESTRATOR_TICKET_SCRATCHPAD_DIR:-}" \
+  --arg changelog "${ORCHESTRATOR_AGENT_CHANGELOG_FILE:-}" \
+  '{ok:true,policy:$policy,requests:$requests,temp_root:$temp_root,scratch:$scratch,changelog:$changelog}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+SCRIPT
+
+  run_agent_task_helper '
+    RUN_ID=001
+    RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    export ORCHESTRATOR_TEST_RUN_TICKET_CONTRACT_ASSESSMENT_BODY=1
+    export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
+    export ORCHESTRATOR_REQUESTS_DIR="$TEST_ROOT/injected-requests"
+    export ORCHESTRATOR_TEMP_ROOT="$TEST_ROOT/injected-temp"
+    export ORCHESTRATOR_TICKET_SCRATCHPAD_DIR="$TEST_ROOT/injected-scratch"
+    export ORCHESTRATOR_AGENT_CHANGELOG_FILE="$TEST_ROOT/injected-changelog"
+    mkdir -p "$RUN_DIR" "$TEST_ROOT/task-worktree"
+    _agent_task_run scan prompts/tasks/SCAN.md "$TEST_ROOT/request.json" "$TEST_ROOT/output.json" "$TEST_ROOT/prompt.md" "$TEST_ROOT/task.log" "$TEST_ROOT/task-worktree" 30
+  '
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.policy' "$TEST_ROOT/output.json")" = "approval-aware" ]
+  [ "$(jq -r '[.requests,.temp_root,.scratch,.changelog] | all(. == "")' "$TEST_ROOT/output.json")" = "true" ]
+}
+
+@test "agent task launch rejects a symlinked output parent" {
+  printf '{"task":"linked_output"}\n' > "$TEST_ROOT/request.json"
+  mkdir -p "$TEST_ROOT/external-output" "$TEST_ROOT/task-worktree"
+  ln -s "$TEST_ROOT/external-output" "$PROJECT_ROOT/task-output-link"
+
+  run_agent_task_helper '
+    _agent_task_run scan prompts/tasks/SCAN.md "$TEST_ROOT/request.json" "$PROJECT_ROOT/task-output-link/output.json" "$TEST_ROOT/prompt.md" "$TEST_ROOT/task.log" "$TEST_ROOT/task-worktree" 30
+  '
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"symbolic-link path"* ]]
+  [ ! -e "$TEST_ROOT/external-output/output.json" ]
 }
 
 @test "agent task launch gives repeated same-second tasks unique agent ids" {
@@ -99,8 +144,8 @@ SCRIPT
     _agent_task_run ticket_contract_assessment prompts/tasks/TICKET_CONTRACT_ASSESS.md "$TEST_ROOT/request.json" "$TEST_ROOT/output-2.json" "$TEST_ROOT/prompt-2.md" "$TEST_ROOT/task-2.log" "$TEST_ROOT/task-worktree" 30
   '
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "$PROJECT_ROOT/agent-task-ids.txt" | tr -d ' ')" = "2" ]
-  [ "$(sort -u "$PROJECT_ROOT/agent-task-ids.txt" | wc -l | tr -d ' ')" = "2" ]
+  [ "$(wc -l < "$TEST_ROOT/task-worktree/agent-task-ids.txt" | tr -d ' ')" = "2" ]
+  [ "$(sort -u "$TEST_ROOT/task-worktree/agent-task-ids.txt" | wc -l | tr -d ' ')" = "2" ]
 }
 
 @test "agent task directory allocation does not reuse claimed task directories" {

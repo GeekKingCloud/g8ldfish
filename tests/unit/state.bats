@@ -125,6 +125,28 @@ run_state_helper() {
   [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].execution_started_at == .tickets["12"].phase_history[1].timestamp')" = "true" ]
 }
 
+@test "ticket contract snapshots remain immutable across attempts" {
+  first_oid="$(printf 'a%.0s' {1..40})"
+  second_oid="$(printf 'b%.0s' {1..40})"
+  run_state_helper "
+    _state_init
+    _state_register_ticket \"$TEST_ROOT/fixtures/ticket.json\" implement dispatch_worker 1 '{}'
+    _state_record_ticket_contract_snapshot 12 1 '$first_oid' '{}' '{}'
+  "
+  [ "$status" -eq 0 ]
+
+  run_state_helper "_state_record_ticket_contract_snapshot 12 2 '$first_oid' '{\"completion_mode\":\"target_runtime_required\"}' '{}'"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"verification contract changed between attempts"* ]]
+
+  run_state_helper "_state_record_ticket_contract_snapshot 12 2 '$second_oid' '{}' '{}'"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"contract changed between attempts"* ]]
+  [ "$(jq -r '.tickets["12"].ticket_contract_oid' "$RUN_DIR/state.json")" = "$first_oid" ]
+  [ "$(jq -r '.tickets["12"].attempt_contracts["1"].ticket_contract_oid' "$RUN_DIR/state.json")" = "$first_oid" ]
+  [ "$(jq -r '.tickets["12"].attempt_contracts["2"] // empty' "$RUN_DIR/state.json")" = "" ]
+}
+
 @test "proof auto-repair usage increments only when scheduled verification starts" {
   run_state_helper '
     _state_init

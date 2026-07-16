@@ -283,6 +283,39 @@ _clean_ticket_cohort_ids_json() {
   printf '%s\n' "$cohort_ids_json"
 }
 
+_clean_ticket_evidence_ids_json() {
+  local run_id="$1" run_dir cohort_file artifact_file ticket_file ticket_id artifact_ids_json ids_json='[]'
+  run_dir="$(_orchestrator_runs_root)/$run_id"
+  cohort_file="$(_run_ticket_cohort_file_for_id "$run_id")"
+
+  if [[ -f "$cohort_file" && ! -L "$cohort_file" ]] \
+    && _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" >/dev/null 2>&1; then
+    ids_json="$(jq -c '[.ticket_ids[]? | tostring] | unique' "$cohort_file")"
+  fi
+  for artifact_file in "$run_dir/summary.json" "$run_dir/state.json" "$run_dir/capability-preflight.json"; do
+    [[ -f "$artifact_file" && ! -L "$artifact_file" ]] || continue
+    case "$(basename "$artifact_file")" in
+      summary.json)
+        artifact_ids_json="$(jq -c '[.processed[]?,.failed[]?,.blocked[]?,.pending_proof[]?,.approval_needed[]? | tostring]' "$artifact_file" 2>/dev/null || printf '[]\n')"
+        ;;
+      state.json)
+        artifact_ids_json="$(jq -c '[(.tickets // {}) | keys[]? | tostring]' "$artifact_file" 2>/dev/null || printf '[]\n')"
+        ;;
+      *)
+        artifact_ids_json="$(jq -c '[.pending_ticket_ids[]? | tostring]' "$artifact_file" 2>/dev/null || printf '[]\n')"
+        ;;
+    esac
+    ids_json="$(jq -nc --argjson current "$ids_json" --argjson found "$artifact_ids_json" '$current + $found | unique')"
+  done
+  for ticket_file in "$run_dir"/tickets/*.json; do
+    [[ -f "$ticket_file" && ! -L "$ticket_file" ]] || continue
+    ticket_id="$(_jq_text '.id // empty' "$ticket_file" 2>/dev/null || true)"
+    [[ -n "$ticket_id" ]] || continue
+    ids_json="$(printf '%s\n' "$ids_json" | jq -c --arg id "$ticket_id" 'if index($id) then . else . + [$id] end')"
+  done
+  printf '%s\n' "$ids_json"
+}
+
 _clean_ticket_cohort_union_json() {
   local run_ids_json="$1" run_id run_cohort_ids_json cohort_ids_json='[]'
 
@@ -1205,7 +1238,7 @@ _clean_abandon_run_scratch_json() {
 }
 
 _clean_stop_registered_process_file_json() {
-  local record_file="$1" pid run_id agent_id phase process_status output_file command action live term_deadline
+  local record_file="$1" preserve_stale="${2:-false}" pid run_id agent_id phase process_status output_file command action live term_deadline
   local process_identity identity_error='' identity_status
 
   pid="$(jq -r '.pid // empty' "$record_file" 2>/dev/null || true)"
@@ -1264,7 +1297,11 @@ _clean_stop_registered_process_file_json() {
     esac
   fi
 
-  [[ "$action" == 'stop_failed' ]] || rm -f "$record_file" 2>/dev/null || true
+  if [[ "$action" == 'stale_record_removed' && "$preserve_stale" == 'true' ]]; then
+    action='stale_record_preserved'
+  elif [[ "$action" != 'stop_failed' ]]; then
+    rm -f "$record_file" 2>/dev/null || true
+  fi
 
   jq -n \
     --arg pid "$pid" \
@@ -1295,7 +1332,7 @@ _clean_stop_registered_process_file_json() {
 }
 
 _clean_stop_run_processes_json() {
-  local run_ids_json="$1" registry_root stopped_json='[]' record_file run_id stopped_one_json
+  local run_ids_json="$1" preserve_stale="${2:-false}" registry_root stopped_json='[]' record_file run_id stopped_one_json
 
   registry_root="$(_process_registry_root)"
   [[ -d "$registry_root" ]] || {
@@ -1310,7 +1347,7 @@ _clean_stop_run_processes_json() {
     if ! jq -e --arg id "$run_id" 'index($id) != null' <<< "$run_ids_json" >/dev/null 2>&1; then
       continue
     fi
-    stopped_one_json="$(_clean_stop_registered_process_file_json "$record_file")"
+    stopped_one_json="$(_clean_stop_registered_process_file_json "$record_file" "$preserve_stale")"
     stopped_json="$(jq -nc --argjson existing "$stopped_json" --argjson stopped "$stopped_one_json" '$existing + [$stopped]')"
   done < <(find "$registry_root" -type f -name '*.json' | sort)
 
@@ -1933,7 +1970,7 @@ _clean_apply_ticket_plan_json() {
 _clean_prepare_runs_json() {
   local run_ids_json="$1" selected_ticket_ids_json="${2:-[]}" backlog_mode="${3:-failed}" scale_enabled="${4:-false}" delete_branches="${5:-true}" label="${6:-clean}" include_scale_ids="${7:-false}" include_run_candidates="${8:-true}" archive_runs="${9:-true}"
   local protected_ticket_ids_json="${10:-[]}" history_only="${11:-false}" recovered_attempts_json recovered_attempts_count recovered_ticket_ids_json repaired_results_json repaired_results_count ticket_ids_json scale_ids_json stopped_processes_json
-  local registered_processes_json registered_processes_count unregistered_processes_json unregistered_processes_count total_stopped_processes_count
+  local registered_processes_json registered_processes_count stale_processes_json unregistered_processes_json unregistered_processes_count total_stopped_processes_count
   local staged_runs_json='[]' archived_runs_json archive_failure_count archived_run_count deleted_branches_json ticket_json='[]' clean_run_id
   local archived_worktrees_json archived_worktrees_count runtime_stop_failed_count deleted_branches_count archive_summary_label branch_summary_label
   local preflight_plan_json final_plan_json
@@ -1949,21 +1986,45 @@ _clean_prepare_runs_json() {
     fi
   fi
 
-  registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
-  registered_processes_count="$(printf '%s\n' "$registered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed" or .action == "stale_record_removed" or .action == "reused_record_removed" or .action == "not_live")] | length')"
-  _run_verbose_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
-
+  # Stop live work first, but preserve stale process records until recovery has
+  # consumed their exact worker-repository identity. This keeps quiescence
+  # failures non-mutating while still allowing completed stale work to survive.
+  registered_processes_json="$(_clean_stop_run_processes_json "$run_ids_json" true)"
   unregistered_processes_json="$(_runtime_cleanup_unregistered_processes_json "$run_ids_json")"
+  stopped_processes_json="$(jq -nc \
+    --argjson registered "$registered_processes_json" \
+    --argjson unregistered "$unregistered_processes_json" \
+    '$registered + $unregistered')"
+  runtime_stop_failed_count="$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
+  [[ "$runtime_stop_failed_count" -eq 0 ]] \
+    || _error "Cleanup could not stop $runtime_stop_failed_count g8ldfish runtime process(es); ticket state was not changed."
+
+  if [[ "$history_only" == 'true' ]]; then
+    recovered_attempts_json='[]'
+  elif ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json" "$protected_ticket_ids_json")"; then
+    [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
+    return 1
+  fi
+
+  if [[ "$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "error")] | length')" -gt 0 ]]; then
+    printf '%s\n' "$recovered_attempts_json"
+    return 1
+  fi
+
+  stale_processes_json="$(_clean_stop_run_processes_json "$run_ids_json")"
+  registered_processes_json="$(jq -nc \
+    --argjson initial "$registered_processes_json" \
+    --argjson stale "$stale_processes_json" \
+    '$initial + $stale')"
+  registered_processes_count="$(printf '%s\n' "$registered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed" or .action == "stale_record_removed" or .action == "reused_record_removed" or .action == "not_live")] | length')"
   unregistered_processes_count="$(printf '%s\n' "$unregistered_processes_json" | jq '[.[]? | select(.action == "terminated" or .action == "killed")] | length')"
+  _run_verbose_logf 'Stopped %s registered process record(s).' "$registered_processes_count"
   _run_verbose_logf 'Stopped %s unregistered g8ldfish runtime process(es).' "$unregistered_processes_count"
   stopped_processes_json="$(jq -nc \
     --argjson registered "$registered_processes_json" \
     --argjson unregistered "$unregistered_processes_json" \
     '$registered + $unregistered')"
   total_stopped_processes_count=$((registered_processes_count + unregistered_processes_count))
-  runtime_stop_failed_count="$(printf '%s\n' "$stopped_processes_json" | jq '[.[]? | select(.action == "stop_failed")] | length')"
-  [[ "$runtime_stop_failed_count" -eq 0 ]] \
-    || _error "Cleanup could not stop $runtime_stop_failed_count g8ldfish runtime process(es); ticket state was not changed."
 
   if [[ "$archive_runs" == 'true' ]]; then
     if ! staged_runs_json="$(_clean_stage_run_evidence_json "$run_ids_json")"; then
@@ -1977,18 +2038,10 @@ _clean_prepare_runs_json() {
   fi
 
   if [[ "$history_only" == 'true' ]]; then
-    recovered_attempts_json='[]'
     recovered_ticket_ids_json='[]'
     repaired_results_json='[]'
     recovered_attempts_count=0
     repaired_results_count=0
-  elif ! recovered_attempts_json="$(_stale_attempt_recover_runs_json "$run_ids_json" "$protected_ticket_ids_json")"; then
-    [[ -z "$recovered_attempts_json" ]] || printf '%s\n' "$recovered_attempts_json"
-    return 1
-  fi
-  if [[ "$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "error")] | length')" -gt 0 ]]; then
-    printf '%s\n' "$recovered_attempts_json"
-    return 1
   fi
   recovered_attempts_count="$(printf '%s\n' "$recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
   recovered_ticket_ids_json="$(printf '%s\n' "$recovered_attempts_json" | jq -c '[.[]? | select(.status == "recovered") | .ticket_id] | unique')"

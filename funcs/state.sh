@@ -260,7 +260,7 @@ _state_ticket_elapsed_text() {
 
 # ── Ticket Lifecycle Writes ───────────────────────────────────────────────────
 _state_register_ticket() {
-  local ticket_file="$1" phase="$2" next_action="$3" attempt="${4:-0}"
+  local ticket_file="$1" phase="$2" next_action="$3" attempt="${4:-0}" execution_policy_json="${5:-null}"
   [[ -f "$(_run_state_file)" ]] || _state_init
 
   jq \
@@ -269,6 +269,7 @@ _state_register_ticket() {
     --arg next_action "$next_action" \
     --arg timestamp "$(_timestamp)" \
     --argjson attempt "$attempt" \
+    --argjson execution_policy "$execution_policy_json" \
     '
       ($ticket.id | tostring) as $ticket_id
       | .tickets[$ticket_id] = (
@@ -280,6 +281,7 @@ _state_register_ticket() {
           phase_history: []
         })
         | .title = $ticket.title
+        | .execution_policy = (.execution_policy // $execution_policy)
         | .phase = $phase
         | .attempt = (if $attempt > 0 then $attempt else (.attempt // 0) end)
         | .next_action = $next_action
@@ -289,6 +291,65 @@ _state_register_ticket() {
             next_action: $next_action,
             timestamp: $timestamp
           }]
+      )
+    ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
+}
+
+_state_record_ticket_contract_snapshot() {
+  local ticket_id="$1" attempt="$2" ticket_contract_oid="$3" verification_contract_json="$4" execution_policy_json="$5"
+  local existing_oid existing_verification_contract existing_execution_policy existing_attempt_contract
+  [[ -f "$(_run_state_file)" ]] || _state_init
+  [[ "$attempt" =~ ^[0-9]+$ && "$attempt" -gt 0 ]] \
+    || _error "Cannot record ticket #$ticket_id contract snapshot with invalid attempt '$attempt'."
+  [[ "$ticket_contract_oid" =~ ^[0-9a-fA-F]{40,64}$ ]] \
+    || _error "Cannot record ticket #$ticket_id contract snapshot with an invalid object id."
+  printf '%s\n' "$verification_contract_json" | jq -e 'type == "object"' >/dev/null 2>&1 \
+    || _error "Cannot record ticket #$ticket_id contract snapshot with an invalid verification contract."
+  printf '%s\n' "$execution_policy_json" | jq -e 'type == "object"' >/dev/null 2>&1 \
+    || _error "Cannot record ticket #$ticket_id contract snapshot with an invalid execution policy."
+  existing_oid="$(jq -r --arg id "$ticket_id" '.tickets[$id].ticket_contract_oid // empty' "$(_run_state_file)")"
+  [[ -z "$existing_oid" || "$existing_oid" == "$ticket_contract_oid" ]] \
+    || _error "Ticket #$ticket_id contract changed between attempts; refusing to reopen its verification or execution policy."
+  if [[ -n "$existing_oid" ]]; then
+    existing_verification_contract="$(jq -cS --arg id "$ticket_id" '.tickets[$id].verification_contract' "$(_run_state_file)")"
+    existing_execution_policy="$(jq -cS --arg id "$ticket_id" '.tickets[$id].execution_policy' "$(_run_state_file)")"
+    [[ "$existing_verification_contract" == "$(printf '%s\n' "$verification_contract_json" | jq -cS '.')" ]] \
+      || _error "Ticket #$ticket_id verification contract changed between attempts."
+    [[ "$existing_execution_policy" == "$(printf '%s\n' "$execution_policy_json" | jq -cS '.')" ]] \
+      || _error "Ticket #$ticket_id execution policy changed between attempts."
+  fi
+  existing_attempt_contract="$(jq -c --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt] // empty' "$(_run_state_file)")"
+  if [[ -n "$existing_attempt_contract" ]]; then
+    printf '%s\n' "$existing_attempt_contract" | jq -e \
+      --arg oid "$ticket_contract_oid" \
+      --argjson verification_contract "$verification_contract_json" \
+      --argjson execution_policy "$execution_policy_json" \
+      '.ticket_contract_oid == $oid and .verification_contract == $verification_contract and .execution_policy == $execution_policy' >/dev/null \
+      || _error "Ticket #$ticket_id attempt $attempt contract snapshot conflicts with its recorded state."
+  fi
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg attempt "$attempt" \
+    --arg ticket_contract_oid "$ticket_contract_oid" \
+    --arg timestamp "$(_timestamp)" \
+    --argjson verification_contract "$verification_contract_json" \
+    --argjson execution_policy "$execution_policy_json" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {id:$id,title:$id,verification:{},history:[],phase_history:[]})
+        | .execution_policy = (.execution_policy // $execution_policy)
+        | .verification_contract = $verification_contract
+        | .ticket_contract_oid = $ticket_contract_oid
+        | .attempt_contracts = ((.attempt_contracts // {}) + {
+            ($attempt): {
+              ticket_contract_oid:$ticket_contract_oid,
+              verification_contract:$verification_contract,
+              execution_policy:$execution_policy,
+              recorded_at:$timestamp
+            }
+          })
+        | .updated_at = $timestamp
       )
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
@@ -474,7 +535,7 @@ _state_sync_result_metadata() {
         | .verification_level = ($result.verification_level // null)
         | .quality_review = ($result.quality_review // null)
         | .independent_verification = ($result.independent_verification // null)
-        | .execution_policy = ($result.execution_policy // .execution_policy // null)
+        | .execution_policy = (.execution_policy // $result.execution_policy // null)
         | .updated_at = $timestamp
       )
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'

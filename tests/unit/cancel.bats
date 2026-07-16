@@ -4,6 +4,7 @@ setup() {
   export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
   source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
   setup_test_repo
+  setup_mock_command_path
   cat > "$TEST_BIN_ROOT/pwsh" <<'SCRIPT'
 #!/usr/bin/env bash
 printf '[]\n'

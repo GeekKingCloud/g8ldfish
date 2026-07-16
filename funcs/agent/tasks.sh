@@ -122,13 +122,37 @@ _agent_task_run() {
   local task_name="$1" prompt_asset="$2" request_file="$3" output_file="$4" prompt_file="$5" log_file="$6" worktree="$7" timeout_seconds="${8:-${SYNTHESIS_TIMEOUT:-300}}"
   local task_ticket_file="${9:-}"
   local agent_id cleanup_worktree='false' mutation_guard='false' status_before='' status_after='' rc=0
+  local output_path project_path output_parent
 
   if [[ -n "$task_ticket_file" ]]; then
     [[ -n "${SELECTED_CODING_AGENT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute ticket-scoped coding-agent tasks.'
   else
     [[ -n "${SELECTED_CODING_AGENT:-}" || -n "${ORCHESTRATOR_CODING_AGENT_DEFAULT:-}" ]] || _error 'Set CODING_AGENT_DEFAULT or ORCHESTRATOR_CODING_AGENT_DEFAULT in .g8ldfish/config.env to execute orchestrator agent tasks.'
   fi
+  output_path="$(_normalize_realpath_input "$output_file")"
+  project_path="$(_normalize_realpath_input "$PROJECT_ROOT")"
+  output_parent="$(dirname "$output_file")"
+  [[ ! -L "$output_parent" ]] \
+    || _error "Refusing to use an agent-task output through a symbolic-link path: $output_file"
+  if [[ "$output_path" == "$project_path"/* ]] \
+    && _path_has_symlink_component_below_project "$output_file"; then
+    _error "Refusing to use an agent-task output through a symbolic-link path: $output_file"
+  fi
+  [[ ! -L "$output_file" ]] \
+    || _error "Refusing to use a symbolic-link agent-task output: $output_file"
+  if [[ -e "$output_file" && ! -f "$output_file" ]]; then
+    _error "Refusing to replace a non-file agent-task output: $output_file"
+  fi
   mkdir -p "$(dirname "$output_file")" "$(dirname "$prompt_file")" "$(dirname "$log_file")"
+  output_path="$(_normalize_realpath_input "$output_file")"
+  project_path="$(_normalize_realpath_input "$PROJECT_ROOT")"
+  output_parent="$(dirname "$output_file")"
+  [[ ! -L "$output_parent" ]] \
+    || _error "Refusing to use an agent-task output through a symbolic-link path: $output_file"
+  if [[ "$output_path" == "$project_path"/* ]] \
+    && _path_has_symlink_component_below_project "$output_file"; then
+    _error "Refusing to use an agent-task output through a symbolic-link path: $output_file"
+  fi
   : > "$output_file"
   _agent_task_write_prompt "$prompt_file" "$prompt_asset" "$request_file" "$output_file"
   G8LDFISH_AGENT_TASK_SEQUENCE="${G8LDFISH_AGENT_TASK_SEQUENCE:-0}"
@@ -151,6 +175,10 @@ _agent_task_run() {
       _load_orchestrator_coding_agent
     fi
     unset ORCHESTRATOR_CONFIG_ROOT ORCHESTRATOR_RUN_DIR
+    unset ORCHESTRATOR_REQUESTS_DIR ORCHESTRATOR_TEMP_ROOT ORCHESTRATOR_TICKET_SCRATCHPAD_DIR
+    unset ORCHESTRATOR_AGENT_CHANGELOG_FILE ORCHESTRATOR_AGENT_LESSONS_FILE ORCHESTRATOR_COMPLETION_REPORT_FILE
+    unset ORCHESTRATOR_VERIFY_REPORT_FILE ORCHESTRATOR_SYNTHESIS_FILE ORCHESTRATOR_REEVALUATION_JSON_FILE
+    export ORCHESTRATOR_ACTIVE_POLICY_MODE='approval-aware'
     export ORCHESTRATOR_PROJECT_ROOT="$worktree"
     export ORCHESTRATOR_RUN_ID="${RUN_ID:-}"
     export ORCHESTRATOR_WORKTREE="$worktree"
