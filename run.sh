@@ -142,14 +142,14 @@ _print_run_final_review_recovery() {
   [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
   _out ''
   print_section 'Recovery Guidance'
-  print_field 'What happened' 'The final review did not produce a trusted PR-ready verdict.'
-  print_field 'What Goldfish tried' "Goldfish completed $attempts bounded final-review attempt(s) and preserved the run evidence."
-  print_field 'What remains' 'The integration commit still needs a trusted final-review verdict.'
-  print_field 'Recommended fix' 'Inspect the deterministic check result, then use bounded final-review recovery only when it is eligible.'
+  print_field 'What happened' 'The final review did not produce a trusted PR-ready verdict.' 19
+  print_field 'What Goldfish tried' "Goldfish completed $attempts bounded final-review attempt(s) and preserved the run evidence." 19
+  print_field 'What remains' 'The integration commit still needs a trusted final-review verdict.' 19
+  print_field 'Recommended fix' 'Inspect the deterministic check result, then use bounded final-review recovery only when it is eligible.' 19
   _out ''
   print_section 'Reusable Agent Prompt'
   _out "Inspect g8ldfish run $run_id final-review evidence without trusting agent-authored prose or serialized paths. Preserve repository state, resolve only the recorded final-review blocker, then run: g8ldfish check $run_id --fix"
-  print_field 'Next command' "g8ldfish check $run_id --fix"
+  print_field 'Next command' "g8ldfish check $run_id --fix" 19
 }
 
 while [[ $# -gt 0 ]]; do
@@ -595,18 +595,18 @@ else
   raw_run_status="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status // empty')"
   raw_review_status="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.status // empty')"
   print_banner 'g8ldfish run'
-  print_field 'Run' "$RUN_ID"
-  print_field 'Status' "$(_check_human_run_status "$raw_run_status")"
-  print_field 'Integrated' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
-  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
-  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')"
-  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')"
-  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')"
-  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // "-"')"
-  print_field 'Final review' "$(_check_human_review_status "$raw_review_status")"
-  print_field 'PR readiness' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if .ready_for_pr == true then "ready" else "not ready" end')"
+  print_field 'Run' "$RUN_ID" 18
+  print_field 'Status' "$(_check_human_run_status "$raw_run_status")" 18
+  print_field 'Integrated' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')" 18
+  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')" 18
+  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')" 18
+  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')" 18
+  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')" 18
+  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // "-"')" 18
+  print_field 'Final review' "$(_check_human_review_status "$raw_review_status")" 18
+  print_field 'PR readiness' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if .ready_for_pr == true then "ready" else "not ready" end')" 18
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
-    print_field 'Recovery' 'needs attention'
+    print_field 'Recovery' 'needs attention' 18
   fi
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file // empty')" != '' ]]; then
     _out ''
@@ -619,7 +619,7 @@ else
     else
       pr_message_path='stored in canonical run artifacts'
     fi
-    print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")"
+    print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")" 15
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
   raw_check_report_json="$(printf '%s\n%s\n' "$SUMMARY_JSON" "$check_next_steps_json" | jq -sc '.[0] as $summary | $summary + {next_steps:.[1], summary:$summary}')"

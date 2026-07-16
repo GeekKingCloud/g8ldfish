@@ -175,8 +175,8 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   printf '%s\n' "$CLEAN_SUMMARY_JSON"
 else
   print_banner 'g8ldfish clean'
-  print_field 'Protected runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r 'if (.protected_run_ids | length) == 0 then "-" else (.protected_run_ids | join(", ")) end')"
-  print_field 'Runs cleaned' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.run_ids | join(", ")')"
-  print_field 'Archived runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.archived_runs_count')"
-  print_field 'Deleted branches' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.deleted_branches | join(", ")')"
+  print_field 'Protected runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r 'if (.protected_run_ids | length) == 0 then "-" else (.protected_run_ids | join(", ")) end')" 16
+  print_field 'Runs cleaned' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.run_ids | join(", ")')" 16
+  print_field 'Archived runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.archived_runs_count')" 16
+  print_field 'Deleted branches' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.deleted_branches | join(", ")')" 16
 fi

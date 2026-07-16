@@ -1755,30 +1755,30 @@ _print_check_report() {
   local summary_file raw_status raw_review
 
   print_banner 'g8ldfish check'
-  print_field 'Run' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.run_id')")"
+  print_field 'Run' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.run_id')")" 17
   if [[ "$(printf '%s\n' "$report_json" | jq -r '.scope // "run"')" == "ticket" ]]; then
-    print_field 'Ticket' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.ticket_id')")"
+    print_field 'Ticket' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.ticket_id')")" 17
   fi
   raw_status="$(printf '%s\n' "$report_json" | jq -r '.status // empty')"
   raw_review="$(printf '%s\n' "$report_json" | jq -r '.spec_reevaluation.status // empty')"
-  print_field 'Status' "$(_terminal_safe_line "$(_check_human_run_status "$raw_status")")"
-  print_field 'Final review' "$(_terminal_safe_line "$(_check_human_review_status "$raw_review")")"
-  print_field 'PR readiness' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if .ready_for_pr == true then "ready" elif .ready_for_pr == false then "not ready" else "-" end')")"
-  print_field 'Integrated' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')")"
-  print_field 'Failed' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')")"
-  print_field 'Blocked' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')")"
-  print_field 'Pending proof' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')")"
-  print_field 'Awaiting approval' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')")"
+  print_field 'Status' "$(_terminal_safe_line "$(_check_human_run_status "$raw_status")")" 17
+  print_field 'Final review' "$(_terminal_safe_line "$(_check_human_review_status "$raw_review")")" 17
+  print_field 'PR readiness' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if .ready_for_pr == true then "ready" elif .ready_for_pr == false then "not ready" else "-" end')")" 17
+  print_field 'Integrated' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')")" 17
+  print_field 'Failed' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')")" 17
+  print_field 'Blocked' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')")" 17
+  print_field 'Pending proof' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')")" 17
+  print_field 'Awaiting approval' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')")" 17
   summary_file="$(printf '%s\n' "$report_json" | jq -r '.summary_file // empty')"
   [[ -n "$summary_file" ]] || summary_file='not written'
-  print_field 'Summary' "$(_terminal_safe_line "$summary_file")"
+  print_field 'Summary' "$(_terminal_safe_line "$summary_file")" 17
   if [[ "$(printf '%s\n' "$report_json" | jq -r 'has("check_report")')" == "true" ]]; then
     if [[ "$(printf '%s\n' "$report_json" | jq -r '.check_report.available // false')" == 'true' ]]; then
-      print_field 'Check report' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.check_report.report_file')")"
+      print_field 'Check report' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.check_report.report_file')")" 17
     else
-      print_field 'Check report' 'unavailable; deterministic diagnosis follows'
+      print_field 'Check report' 'unavailable; deterministic diagnosis follows' 17
       if [[ "${VERBOSE_OUTPUT:-false}" == 'true' ]]; then
-        print_field 'Report error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.check_report.error // "unknown"')")"
+        print_field 'Report error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.check_report.error // "unknown"')")" 17
       fi
     fi
   fi
@@ -1805,11 +1805,11 @@ _print_check_fix_summary() {
   esac
   before_status="$(printf '%s\n' "$report_json" | jq -r '(.fix.before.status // "unknown") + "; final review " + (.fix.before.final_review_status // "not run") + "; PR ready " + ((.fix.before.ready_for_pr // false) | tostring)')"
   after_status="$(printf '%s\n' "$report_json" | jq -r '(.fix.after.status // "unknown") + "; final review " + (.fix.after.final_review_status // "not run") + "; PR ready " + ((.fix.after.ready_for_pr // false) | tostring)')"
-  print_field 'Fix status' "$(_terminal_safe_line "$status")"
-  print_field 'Before fix' "$(_terminal_safe_line "$before_status")"
-  print_field 'After fix' "$(_terminal_safe_line "$after_status")"
+  print_field 'Fix status' "$(_terminal_safe_line "$status")" 17
+  print_field 'Before fix' "$(_terminal_safe_line "$before_status")" 17
+  print_field 'After fix' "$(_terminal_safe_line "$after_status")" 17
   if [[ "${VERBOSE_OUTPUT:-false}" == 'true' && "$(printf '%s\n' "$report_json" | jq -r '.fix.error // empty')" != '' ]]; then
-    print_field 'Fix error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.fix.error')")"
+    print_field 'Fix error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.fix.error')")" 17
   fi
 }
 
@@ -1818,17 +1818,17 @@ _print_check_recovery_guidance() {
 
   _out ''
   print_section 'Recovery Guidance'
-  print_field 'What happened' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_happened')")"
+  print_field 'What happened' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_happened')")" 19
   if [[ "${VERBOSE_OUTPUT:-false}" == 'true' && "$(printf '%s\n' "$report_json" | jq -r '.recovery.error // empty')" != '' ]]; then
-    print_field 'Error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.error')")"
+    print_field 'Error' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.error')")" 19
   fi
-  print_field 'What Goldfish tried' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_tried')")"
-  print_field 'What remains' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_remains')")"
-  print_field 'Recommended fix' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix')")"
+  print_field 'What Goldfish tried' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_tried')")" 19
+  print_field 'What remains' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.what_remains')")" 19
+  print_field 'Recommended fix' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.recommended_fix')")" 19
   _out ''
   print_section 'Reusable Agent Prompt'
   _out "$(_terminal_safe_text "$(printf '%s\n' "$report_json" | jq -r '.recovery.agent_fix_prompt')")"
-  print_field 'Next command' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.next_command')")"
+  print_field 'Next command' "$(_terminal_safe_line "$(printf '%s\n' "$report_json" | jq -r '.recovery.next_command')")" 19
 }
 
 _print_check_issues() {

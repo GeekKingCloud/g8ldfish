@@ -343,11 +343,11 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
     }'
 else
   print_banner 'g8ldfish spec'
-  print_field 'Project root' "$PROJECT_ROOT"
-  print_field 'Spec file' "$spec_target"
-  print_field 'Spec folder' "$spec_dir"
-  print_field 'References' "$spec_references_dir"
-  print_field 'Report' "$spec_report_dir"
-  print_field 'Sources' "$(printf '%s\n' "$spec_sources_json" | jq -r 'join(", ")')"
-  [[ -z "$spec_summary" ]] || print_field 'Summary' "$spec_summary"
+  print_field 'Project root' "$PROJECT_ROOT" 12
+  print_field 'Spec file' "$spec_target" 12
+  print_field 'Spec folder' "$spec_dir" 12
+  print_field 'References' "$spec_references_dir" 12
+  print_field 'Report' "$spec_report_dir" 12
+  print_field 'Sources' "$(printf '%s\n' "$spec_sources_json" | jq -r 'join(", ")')" 12
+  [[ -z "$spec_summary" ]] || print_field 'Summary' "$spec_summary" 12
 fi

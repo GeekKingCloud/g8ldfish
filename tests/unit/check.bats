@@ -344,8 +344,8 @@ SCRIPT
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"g8ldfish check"* ]]
-  [[ "$output" == *"Run                 001"* ]]
-  [[ "$output" == *"Status              needs attention"* ]]
+  [[ "$output" == *"Run                001"* ]]
+  [[ "$output" == *"Status             needs attention"* ]]
   [[ "$output" == *"Check report"* ]]
   [[ "$output" == *"Ticket 14 needs attention"* ]]
   [[ "$output" == *"What happened: Agent execution hit its time budget."* ]]
@@ -507,8 +507,8 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Status              stopped before startup completed"* ]]
-  [[ "$output" == *"Summary             not written"* ]]
+  [[ "$output" == *"Status             stopped before startup completed"* ]]
+  [[ "$output" == *"Summary            not written"* ]]
   [[ "$output" == *"Run needs attention"* ]]
   [[ "$output" == *"What happened: This run stopped before summary.json was written."* ]]
   [[ "$output" == *"What Goldfish tried: Goldfish preserved startup state and inspected available adapter artifacts."* ]]
@@ -526,12 +526,12 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Final review        not confirmed"* ]]
-  [[ "$output" == *"PR readiness        not ready"* ]]
-  [[ "$output" == *"Failed              -"* ]]
-  [[ "$output" == *"Blocked             -"* ]]
-  [[ "$output" == *"Pending proof       -"* ]]
-  [[ "$output" == *"Awaiting approval   -"* ]]
+  [[ "$output" == *"Final review       not confirmed"* ]]
+  [[ "$output" == *"PR readiness       not ready"* ]]
+  [[ "$output" == *"Failed             -"* ]]
+  [[ "$output" == *"Blocked            -"* ]]
+  [[ "$output" == *"Pending proof      -"* ]]
+  [[ "$output" == *"Awaiting approval  -"* ]]
   [[ "$output" == *"Recovery Guidance"* ]]
   [[ "$output" == *"What Goldfish tried"* ]]
   [[ "$output" == *"What remains"* ]]

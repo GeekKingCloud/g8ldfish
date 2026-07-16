@@ -668,24 +668,24 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
     }'
 else
   print_banner 'g8ldfish scan'
-  print_field 'Project root' "$PROJECT_ROOT"
-  print_field 'Project context' "$project_context_analysis_target"
-  print_field 'Legacy context copy' "$project_context_target"
-  print_field 'Project context bundle' "$project_context_bundle_dir"
+  print_field 'Project root' "$PROJECT_ROOT" 22
+  print_field 'Project context' "$project_context_analysis_target" 22
+  print_field 'Legacy context copy' "$project_context_target" 22
+  print_field 'Project context bundle' "$project_context_bundle_dir" 22
   if [[ -n "$project_context_source" ]]; then
-    print_field 'Updated context' "$project_context_source"
+    print_field 'Updated context' "$project_context_source" 22
   fi
   if [[ -n "$scan_report_dir" ]]; then
-    print_field 'Scan report' "$scan_report_dir"
-    print_field 'Generated context' "$project_context_analysis_target"
+    print_field 'Scan report' "$scan_report_dir" 22
+    print_field 'Generated context' "$project_context_analysis_target" 22
     if [[ -n "$scan_summary" ]]; then
-      print_field 'Scan summary' "$scan_summary"
+      print_field 'Scan summary' "$scan_summary" 22
     fi
   fi
   if [[ -n "$scan_sufficiency_report_dir" ]]; then
-    print_field 'Scan review' "$scan_sufficiency_report_dir"
-    print_field 'Review status' "$(printf '%s\n' "$scan_sufficiency_json" | jq -r '.status // "failed"')"
-    print_field 'Review summary' "$(printf '%s\n' "$scan_sufficiency_json" | jq -r '.summary // .error // "Scan review unavailable."')"
+    print_field 'Scan review' "$scan_sufficiency_report_dir" 22
+    print_field 'Review status' "$(printf '%s\n' "$scan_sufficiency_json" | jq -r '.status // "failed"')" 22
+    print_field 'Review summary' "$(printf '%s\n' "$scan_sufficiency_json" | jq -r '.summary // .error // "Scan review unavailable."')" 22
     if [[ "$(printf '%s\n' "$scan_sufficiency_json" | jq -r '.status // "failed"')" == 'needs_input' ]]; then
       _out ''
       _out '  Scan questions:'
