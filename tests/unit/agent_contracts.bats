@@ -131,6 +131,60 @@ JSON
   [ "$(printf "%s\n" "$policy_json" | jq -r '.proof_auto_repair_attempts')" = "2" ]
 }
 
+@test "execution policy parses escaped whole-body Markdown and preserves literal code backslashes" {
+  cat > "$TEST_ROOT/escaped-policy-ticket.json" <<'JSON'
+{"id":"23","title":"Repair browser proof","description":"## Verification Contract\\n- Completion Mode: target_runtime_required\\n- Target Runtime: browser\\n- Required Proof:\\n  - Prove the browser behavior.\\n\\n## Execution Policy\\n- Ticket Model: single_ticket_phased\\n- Continue Policy: allow_non_proof_dependents\\n- Proof Auto-Repair Attempts: 1\\n\\n## Local Verification\\n- Keep the code example `\\\\n` literal.","status":"Ready","type":"Task","priority":"P1","size":"M","disciplines":["Core"],"accountable":[],"dependencies":[],"comments":[]}
+JSON
+
+  run_contract_helper '
+    printf "contract=%s\n" "$(_ticket_verification_contract_json "$TEST_ROOT/escaped-policy-ticket.json" | jq -c .)"
+    printf "policy=%s\n" "$(_ticket_execution_policy_json "$TEST_ROOT/escaped-policy-ticket.json" | jq -c .)"
+    printf "body=%s\n" "$(_ticket_markdown_section_body "$(jq -r .description "$TEST_ROOT/escaped-policy-ticket.json")" "## Local Verification")"
+  '
+  [ "$status" -eq 0 ]
+  local contract_json policy_json
+  contract_json="$(printf '%s\n' "$output" | sed -n 's/^contract=//p')"
+  policy_json="$(printf '%s\n' "$output" | sed -n 's/^policy=//p')"
+  [ "$(printf '%s\n' "$contract_json" | jq -r '.section_present')" = "true" ]
+  [ "$(printf '%s\n' "$policy_json" | jq -r '.proof_auto_repair_attempts')" = "1" ]
+  [ "$(printf '%s\n' "$policy_json" | jq -r '.proof_auto_repair_attempts_source')" = "explicit" ]
+  [[ "$output" == *'`\n` literal.'* ]]
+}
+
+@test "execution policy uses a bounded safe default for malformed proof repair counts" {
+  jq -nc --arg description $'## Verification Contract\r\n- Completion Mode: target_runtime_required\r\n- Target Runtime: browser\r\n\r\n## Execution Policy\r\n- Ticket Model: single_ticket_phased\r\n- Proof Auto-Repair Attempts: many' \
+    '{id:"24",title:"Malformed policy",description:$description,status:"Ready"}' > "$TEST_ROOT/malformed-policy-ticket.json"
+
+  run_contract_helper '_ticket_execution_policy_json "$TEST_ROOT/malformed-policy-ticket.json"'
+  [ "$status" -eq 0 ]
+  local policy_json
+  policy_json="$(json_output)"
+  [ "$(printf '%s\n' "$policy_json" | jq -r '.section_present')" = "true" ]
+  [ "$(printf '%s\n' "$policy_json" | jq -r '.proof_auto_repair_attempts')" = "1" ]
+  [ "$(printf '%s\n' "$policy_json" | jq -r '.proof_auto_repair_attempts_source')" = "safe_default" ]
+}
+
+@test "execution policy respects explicit zero and bounds excessive repair counts" {
+  cat > "$TEST_ROOT/zero-policy-ticket.json" <<'JSON'
+{"id":"25","title":"No automatic proof repair","description":"## Execution Policy\n- Proof Auto-Repair Attempts: 0","status":"Ready"}
+JSON
+  cat > "$TEST_ROOT/high-policy-ticket.json" <<'JSON'
+{"id":"26","title":"Bound automatic proof repair","description":"## Execution Policy\n- Proof Auto-Repair Attempts: 999","status":"Ready"}
+JSON
+
+  run_contract_helper '
+    printf "zero=%s\n" "$(_ticket_execution_policy_json "$TEST_ROOT/zero-policy-ticket.json" | jq -c .)"
+    printf "high=%s\n" "$(_ticket_execution_policy_json "$TEST_ROOT/high-policy-ticket.json" | jq -c .)"
+  '
+  [ "$status" -eq 0 ]
+  local zero_json high_json
+  zero_json="$(printf '%s\n' "$output" | sed -n 's/^zero=//p')"
+  high_json="$(printf '%s\n' "$output" | sed -n 's/^high=//p')"
+  [ "$(printf '%s\n' "$zero_json" | jq -r '.proof_auto_repair_attempts')" = "0" ]
+  [ "$(printf '%s\n' "$high_json" | jq -r '.proof_auto_repair_attempts')" = "3" ]
+  [ "$(printf '%s\n' "$high_json" | jq -r '.proof_auto_repair_attempts_source')" = "explicit_bounded" ]
+}
+
 @test "_ticket_verification_contract_json honors explicit headers without launching advisory assessment" {
   cat > "$TEST_ROOT/explicit-no-agent-ticket.json" <<'JSON'
 {"id":"10","title":"Verify browser interactions","description":"Keep the dashboard click flow stable.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: browser\n- Required Proof:\n  - Prove the dashboard behavior on a real browser runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","type":"Task","priority":"P1","size":"M","disciplines":["Core"],"accountable":[],"dependencies":[],"comments":[]}
@@ -311,8 +365,11 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "completion_assessment" ]]; then
 {
   "ok": true,
   "status": "failed",
-  "reason": "acceptance_incomplete",
-  "recommended_next_step": "manual_review",
+  "reason_code": "acceptance_incomplete",
+  "reason": "Feature works lacks concrete evidence.",
+  "recommended_fix": "Add concrete verification for the promised behavior.",
+  "agent_fix_prompt": "Verify the feature through its real execution path and record the observed evidence.",
+  "recommended_next_step": "retry_continue",
   "proof_status": "failed",
   "unmet_acceptance": ["Feature works lacks concrete evidence."],
   "unmet_proof": ["No command, file, or behavior proof was named."],
@@ -327,6 +384,9 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq -r '.status')" = "failed" ]
   [ "$(printf "%s\n" "$output" | jq -r '.reason')" = "acceptance_incomplete" ]
   [ "$(printf "%s\n" "$output" | jq -r '.proof_status')" = "failed" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.recommended_fix')" = "Add concrete verification for the promised behavior." ]
+  [ "$(printf "%s\n" "$output" | jq -r '.agent_fix_prompt')" = "Verify the feature through its real execution path and record the observed evidence." ]
+  [ "$(printf "%s\n" "$output" | jq -r '.recommended_next_step')" = "retry_continue" ]
   [ "$(printf "%s\n" "$output" | jq -r '.advisory_assessment.ok')" = "true" ]
   [ "$(printf "%s\n" "$output" | jq -r '.unmet_acceptance | index("Feature works lacks concrete evidence.") != null')" = "true" ]
   [ "$(printf "%s\n" "$output" | jq -r '.unmet_proof | index("No command, file, or behavior proof was named.") != null')" = "true" ]
@@ -362,7 +422,8 @@ if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "completion_assessment" ]]; then
 {
   "ok": true,
   "status": "blocked",
-  "reason": "external_blocker",
+  "reason_code": "external_blocker",
+  "reason": "Advisory context says proof is blocked.",
   "recommended_next_step": "manual_review",
   "proof_status": "blocked",
   "unmet_acceptance": [],

@@ -187,8 +187,66 @@ _runtime_cleanup_run_filter_allows() {
   jq -e --arg id "$run_id" 'index($id) != null' <<< "$run_ids_json" >/dev/null 2>&1
 }
 
+_runtime_cleanup_posix_protected_pids_json() {
+  local cursor="$$" parent proc_stat proc_rest protected='[]'
+  while [[ "$cursor" =~ ^[0-9]+$ && "$cursor" -gt 0 ]]; do
+    protected="$(printf '%s\n' "$protected" | jq -c --arg pid "$cursor" 'if index($pid) == null then . + [$pid] else . end')"
+    parent=''
+    if [[ -r "/proc/$cursor/stat" ]]; then
+      IFS= read -r proc_stat < "/proc/$cursor/stat" || proc_stat=''
+      if [[ "$proc_stat" == *') '* ]]; then
+        proc_rest="${proc_stat##*) }"
+        parent="$(printf '%s\n' "$proc_rest" | awk '{print $2}')"
+      fi
+    fi
+    if [[ ! "$parent" =~ ^[0-9]+$ && -r "/proc/$cursor/ppid" ]]; then
+      IFS= read -r parent < "/proc/$cursor/ppid" || parent=''
+    fi
+    if [[ ! "$parent" =~ ^[0-9]+$ ]]; then
+      parent="$(ps -W 2>/dev/null | awk -v pid="$cursor" '$1 == pid {print $2; exit}' || true)"
+    fi
+    if [[ ! "$parent" =~ ^[0-9]+$ ]]; then
+      parent="$(ps -o ppid= -p "$cursor" 2>/dev/null | awk 'NR == 1 {print $1}' || true)"
+    fi
+    [[ "$parent" =~ ^[0-9]+$ ]] || return 1
+    [[ "$parent" != "$cursor" ]] || return 1
+    [[ "$parent" -gt 0 ]] || break
+    cursor="$parent"
+  done
+  printf '%s\n' "$protected"
+}
+
+_runtime_cleanup_current_posix_command_line() {
+  local pid="$1" command_line=""
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  if [[ -r "/proc/$pid/cmdline" ]]; then
+    command_line="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  fi
+  if [[ -z "$command_line" ]]; then
+    command_line="$(ps -p "$pid" -o args= 2>/dev/null || ps -o args= -p "$pid" 2>/dev/null || true)"
+  fi
+  command_line="$(printf '%s\n' "$command_line" | awk '{$1=$1; print}')"
+  [[ -n "$command_line" ]] || return 1
+  printf '%s\n' "$command_line"
+}
+
+_runtime_cleanup_posix_identity_and_scope_match() {
+  local pid="$1" expected_identity="$2" run_ids_json="${3:-[]}"
+  local command_line="" current_identity="" confirmed_identity="" match_json="" run_id=""
+  [[ -n "$expected_identity" ]] || return 1
+  current_identity="$(_process_identity_token "$pid" 2>/dev/null)" || return 1
+  [[ "$current_identity" == "$expected_identity" ]] || return 1
+  command_line="$(_runtime_cleanup_current_posix_command_line "$pid" 2>/dev/null)" || return 1
+  match_json="$(_runtime_cleanup_process_match_json "$pid" "" "$command_line" 2>/dev/null)" || return 1
+  run_id="$(printf '%s\n' "$match_json" | jq -r '.run_id // empty')"
+  _runtime_cleanup_run_filter_allows "$run_id" "$run_ids_json" || return 1
+  confirmed_identity="$(_process_identity_token "$pid" 2>/dev/null)" || return 1
+  [[ "$confirmed_identity" == "$expected_identity" ]]
+}
+
 _runtime_cleanup_stop_pid_action() {
-  local pid="$1" deadline_epoch action='not_live'
+  local pid="$1" expected_identity="${2:-}" run_ids_json="${3:-[]}"
+  local deadline_epoch action='not_live'
   [[ "$pid" =~ ^[0-9]+$ ]] || {
     printf '%s\n' "$action"
     return 0
@@ -198,19 +256,39 @@ _runtime_cleanup_stop_pid_action() {
     return 0
   }
   if _pid_is_live "$pid"; then
+    if ! _runtime_cleanup_posix_identity_and_scope_match "$pid" "$expected_identity" "$run_ids_json"; then
+      printf 'stop_failed\n'
+      return 0
+    fi
     action='terminated'
     _signal_pid_tree "$pid" TERM
     deadline_epoch=$(( $(date +%s) + 5 ))
     if ! _wait_for_background_command "$pid" "$deadline_epoch"; then
+      if ! _runtime_cleanup_posix_identity_and_scope_match "$pid" "$expected_identity" "$run_ids_json"; then
+        if _pid_is_live "$pid"; then
+          action='stop_failed'
+        fi
+        printf '%s\n' "$action"
+        return 0
+      fi
       _signal_pid_tree "$pid" KILL
-      action='killed'
+      deadline_epoch=$(( $(date +%s) + 2 ))
+      if _wait_for_background_command "$pid" "$deadline_epoch"; then
+        action='killed'
+      else
+        action='stop_failed'
+      fi
     fi
   fi
   printf '%s\n' "$action"
 }
 
 _runtime_cleanup_unregistered_processes_from_process_list_json() {
-  local run_ids_json="${1:-[]}" process_line match_json run_id pid action cleaned_json='[]'
+  local run_ids_json="${1:-[]}" dry_run="${2:-false}" process_line match_json run_id pid action identity cleaned_json='[]' protected_pids_json
+  if ! protected_pids_json="$(_runtime_cleanup_posix_protected_pids_json)"; then
+    jq -nc '[{kind:"unregistered_runtime",pid:null,parent_pid:null,run_id:null,match_reason:"posix_ancestor_enumeration",command:null,process_identity:null,action:"stop_failed"}]'
+    return 0
+  fi
   while IFS= read -r process_line; do
     [[ -n "$process_line" ]] || continue
     if ! match_json="$(_runtime_cleanup_process_line_match_json "$process_line" 2>/dev/null)"; then
@@ -219,18 +297,31 @@ _runtime_cleanup_unregistered_processes_from_process_list_json() {
     run_id="$(printf '%s\n' "$match_json" | jq -r '.run_id // empty')"
     _runtime_cleanup_run_filter_allows "$run_id" "$run_ids_json" || continue
     pid="$(printf '%s\n' "$match_json" | jq -r '.pid')"
-    action="$(_runtime_cleanup_stop_pid_action "$pid")"
+    if printf '%s\n' "$protected_pids_json" | jq -e --arg pid "$pid" 'index($pid) != null' >/dev/null 2>&1; then
+      continue
+    fi
+    identity="$(_process_identity_token "$pid" 2>/dev/null || true)"
+    if [[ "$dry_run" == 'true' ]]; then
+      action='matched'
+    elif [[ -z "$identity" ]]; then
+      action='stop_failed'
+    else
+      action="$(_runtime_cleanup_stop_pid_action "$pid" "$identity" "$run_ids_json")"
+    fi
     [[ "$action" == 'not_live' || "$action" == 'skipped_self' ]] && continue
-    match_json="$(printf '%s\n' "$match_json" | jq --arg action "$action" '.action = $action')"
+    match_json="$(printf '%s\n' "$match_json" | jq --arg action "$action" --arg identity "$identity" '
+      .action = $action
+      | .process_identity = (if $identity == "" then null else $identity end)
+    ')"
     cleaned_json="$(jq -nc --argjson existing "$cleaned_json" --argjson item "$match_json" '$existing + [$item]')"
   done
   printf '%s\n' "$cleaned_json"
 }
 
 _runtime_cleanup_unregistered_processes_windows_json() {
-  local run_ids_json="${1:-[]}" ps_bin="" runs_root="" worktrees_root="" runtime_root=""
+  local run_ids_json="${1:-[]}" dry_run="${2:-false}" ps_bin="" runs_root="" worktrees_root="" runtime_root=""
   local runs_match="" worktrees_match="" runtime_match="" runs_mixed="" worktrees_mixed="" runtime_mixed=""
-  local run_ids_csv="" output="" numeric_count
+  local run_ids_csv="" output="" cleanup_ok='false'
   if command -v pwsh >/dev/null 2>&1; then
     ps_bin="$(command -v pwsh)"
   elif command -v pwsh.exe >/dev/null 2>&1; then
@@ -253,14 +344,31 @@ _runtime_cleanup_unregistered_processes_windows_json() {
   runtime_mixed="${runtime_match//\\//}"
   run_ids_csv="$(printf '%s\n' "$run_ids_json" | jq -r 'join(",")' 2>/dev/null || true)"
 
-  output="$("$ps_bin" -NoProfile -ExecutionPolicy Bypass -Command '
-param(
-  [string]$RunsNeedle,[string]$RunsMixed,[string]$RunsRaw,
-  [string]$WorktreesNeedle,[string]$WorktreesMixed,[string]$WorktreesRaw,
-  [string]$RuntimeNeedle,[string]$RuntimeMixed,[string]$RuntimeRaw,
-  [string]$RunIdsCsv
-)
-$ErrorActionPreference = "SilentlyContinue"
+  if output="$(
+    G8LDFISH_CLEANUP_RUNS_NEEDLE="$runs_match" \
+    G8LDFISH_CLEANUP_RUNS_MIXED="$runs_mixed" \
+    G8LDFISH_CLEANUP_RUNS_RAW="$runs_root" \
+    G8LDFISH_CLEANUP_WORKTREES_NEEDLE="$worktrees_match" \
+    G8LDFISH_CLEANUP_WORKTREES_MIXED="$worktrees_mixed" \
+    G8LDFISH_CLEANUP_WORKTREES_RAW="$worktrees_root" \
+    G8LDFISH_CLEANUP_RUNTIME_NEEDLE="$runtime_match" \
+    G8LDFISH_CLEANUP_RUNTIME_MIXED="$runtime_mixed" \
+    G8LDFISH_CLEANUP_RUNTIME_RAW="$runtime_root" \
+    G8LDFISH_CLEANUP_RUN_IDS="$run_ids_csv" \
+    G8LDFISH_CLEANUP_DRY_RUN="$dry_run" \
+    "$ps_bin" -NoProfile -ExecutionPolicy Bypass -Command '
+$RunsNeedle = $env:G8LDFISH_CLEANUP_RUNS_NEEDLE
+$RunsMixed = $env:G8LDFISH_CLEANUP_RUNS_MIXED
+$RunsRaw = $env:G8LDFISH_CLEANUP_RUNS_RAW
+$WorktreesNeedle = $env:G8LDFISH_CLEANUP_WORKTREES_NEEDLE
+$WorktreesMixed = $env:G8LDFISH_CLEANUP_WORKTREES_MIXED
+$WorktreesRaw = $env:G8LDFISH_CLEANUP_WORKTREES_RAW
+$RuntimeNeedle = $env:G8LDFISH_CLEANUP_RUNTIME_NEEDLE
+$RuntimeMixed = $env:G8LDFISH_CLEANUP_RUNTIME_MIXED
+$RuntimeRaw = $env:G8LDFISH_CLEANUP_RUNTIME_RAW
+$RunIdsCsv = $env:G8LDFISH_CLEANUP_RUN_IDS
+$DryRun = $env:G8LDFISH_CLEANUP_DRY_RUN -eq "true"
+$ErrorActionPreference = "Stop"
 $runIds = @()
 if (-not [string]::IsNullOrWhiteSpace($RunIdsCsv)) { $runIds = $RunIdsCsv.Split(",") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } }
 $items = @()
@@ -280,9 +388,20 @@ function Test-AnyNeedle([string]$CommandLine, [string[]]$Needles) {
   }
   return $false
 }
-Get-CimInstance Win32_Process | ForEach-Object {
+$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+$protectedPids = [System.Collections.Generic.HashSet[int]]::new()
+$cursorPid = [int]$PID
+while ($cursorPid -gt 0 -and $protectedPids.Add($cursorPid)) {
+  $cursor = @($processes | Where-Object { $_.ProcessId -eq $cursorPid })
+  if ($cursor.Count -ne 1 -or -not $cursor[0].ParentProcessId) { break }
+  $cursorPid = [int]$cursor[0].ParentProcessId
+}
+$processes | ForEach-Object {
+  if ($protectedPids.Contains([int]$_.ProcessId)) { return }
   $cmd = $_.CommandLine
+  $creationDate = $_.CreationDate
   if ([string]::IsNullOrWhiteSpace($cmd)) { return }
+  if ($null -eq $creationDate) { return }
   $scope = $null
   if (Test-AnyNeedle -CommandLine $cmd -Needles @($RunsNeedle,$RunsMixed,$RunsRaw)) { $scope = "runs_path" }
   elseif (Test-AnyNeedle -CommandLine $cmd -Needles @($WorktreesNeedle,$WorktreesMixed,$WorktreesRaw)) { $scope = "worktrees_path" }
@@ -303,8 +422,28 @@ Get-CimInstance Win32_Process | ForEach-Object {
     if ($after -match "^[\\/]+([^\\/\\s]+)") { $runId = $Matches[1]; break }
   }
   if ($runIds.Count -gt 0 -and ([string]::IsNullOrWhiteSpace($runId) -or ($runIds -notcontains $runId))) { return }
-  $action = "terminated"
-  try { Stop-Process -Id $_.ProcessId -Force } catch { $action = "stop_failed" }
+  $action = "matched"
+  if (-not $DryRun) { try {
+    $current = @(Get-CimInstance Win32_Process -Filter "ProcessId = $($_.ProcessId)" -ErrorAction Stop)
+    if ($current.Count -ne 1) { throw "Process identity could not be revalidated." }
+    if ($current[0].CreationDate -ne $creationDate -or $current[0].CommandLine -ne $cmd) {
+      throw "Process identity or command changed before termination."
+    }
+    Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+      try {
+        $null = Get-Process -Id $_.ProcessId -ErrorAction Stop
+        $live = $true
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        $live = $false
+      }
+      if ($live -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    } while ($live -and [DateTime]::UtcNow -lt $deadline)
+    if (-not $live) { $action = "terminated" }
+  } catch {
+    $action = "stop_failed"
+  } }
   $parentPid = $null
   if ($_.ParentProcessId) { $parentPid = [int]$_.ParentProcessId }
   $items += [pscustomobject]@{
@@ -314,56 +453,74 @@ Get-CimInstance Win32_Process | ForEach-Object {
     run_id = $runId
     match_reason = "$scope`:$family"
     command = $cmd
+    process_identity = "cim:$creationDate"
     action = $action
   }
 }
-@($items) | ConvertTo-Json -Compress
-' "$runs_match" "$runs_mixed" "$runs_root" "$worktrees_match" "$worktrees_mixed" "$worktrees_root" "$runtime_match" "$runtime_mixed" "$runtime_root" "$run_ids_csv" 2>/dev/null || true)"
+ConvertTo-Json -InputObject @($items) -Compress
+' 2>/dev/null
+  )"; then
+    cleanup_ok='true'
+  fi
 
-  if printf '%s\n' "$output" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if [[ "$cleanup_ok" == 'true' ]] && printf '%s\n' "$output" | jq -e '
+    type == "array"
+    and all(.[];
+      type == "object"
+      and .kind == "unregistered_runtime"
+      and ((.process_identity // "") | startswith("cim:"))
+      and (.action == "terminated" or .action == "stop_failed" or .action == "matched")
+    )
+  ' >/dev/null 2>&1; then
     printf '%s\n' "$output"
     return 0
   fi
-  numeric_count="$(printf '%s\n' "$output" | awk '/^[0-9]+$/ { value=$1 } END { print value }')"
-  if [[ "$numeric_count" =~ ^[0-9]+$ ]]; then
-    jq -nc --argjson count "$numeric_count" '[range(0; $count) | {kind:"unregistered_runtime",pid:null,parent_pid:null,run_id:null,match_reason:"windows_runtime_cleanup",command:null,action:"terminated"}]'
-    return 0
-  fi
-  printf '[]\n'
+  jq -nc '[{
+    kind:"unregistered_runtime",
+    pid:null,
+    parent_pid:null,
+    run_id:null,
+    match_reason:"windows_runtime_cleanup",
+    command:null,
+    process_identity:null,
+    action:"stop_failed"
+  }]'
 }
 
 _runtime_cleanup_unregistered_processes_posix_json() {
-  local run_ids_json="${1:-[]}"
+  local run_ids_json="${1:-[]}" dry_run="${2:-false}" process_list="" enumeration_ok='false'
   command -v ps >/dev/null 2>&1 || {
-    printf '[]\n'
+    jq -nc '[{kind:"unregistered_runtime",pid:null,parent_pid:null,run_id:null,match_reason:"posix_process_enumeration",command:null,process_identity:null,action:"stop_failed"}]'
     return 0
   }
-  {
-    ps -eo pid=,args= 2>/dev/null || ps -axo pid=,command= 2>/dev/null || ps -W -o pid=,command= 2>/dev/null || true
-  } | _runtime_cleanup_unregistered_processes_from_process_list_json "$run_ids_json"
+  if process_list="$(ps -eo pid=,args= 2>/dev/null)"; then
+    enumeration_ok='true'
+  elif process_list="$(ps -axo pid=,command= 2>/dev/null)"; then
+    enumeration_ok='true'
+  elif process_list="$(ps -W 2>/dev/null)"; then
+    enumeration_ok='true'
+  fi
+  if [[ "$enumeration_ok" != 'true' ]]; then
+    jq -nc '[{kind:"unregistered_runtime",pid:null,parent_pid:null,run_id:null,match_reason:"posix_process_enumeration",command:null,process_identity:null,action:"stop_failed"}]'
+    return 0
+  fi
+  printf '%s\n' "$process_list" | _runtime_cleanup_unregistered_processes_from_process_list_json "$run_ids_json" "$dry_run"
 }
 
 _runtime_cleanup_unregistered_processes_json() {
-  local run_ids_json="${1:-[]}"
-  local windows_json
+  local run_ids_json="${1:-[]}" dry_run="${2:-false}"
   case "$(_orchestration_host_os_family)" in
     windows)
-      windows_json="$(_runtime_cleanup_unregistered_processes_windows_json "$run_ids_json")"
-      if [[ "$(printf '%s\n' "$windows_json" | jq 'length' 2>/dev/null || printf '0')" -gt 0 ]]; then
-        printf '%s\n' "$windows_json"
+      if command -v pwsh >/dev/null 2>&1 \
+        || command -v pwsh.exe >/dev/null 2>&1 \
+        || command -v powershell.exe >/dev/null 2>&1; then
+        _runtime_cleanup_unregistered_processes_windows_json "$run_ids_json" "$dry_run"
       else
-        _runtime_cleanup_unregistered_processes_posix_json "$run_ids_json"
+        _runtime_cleanup_unregistered_processes_posix_json "$run_ids_json" "$dry_run"
       fi
       ;;
     *)
-      if command -v pwsh >/dev/null 2>&1 || command -v pwsh.exe >/dev/null 2>&1 || command -v powershell.exe >/dev/null 2>&1; then
-        windows_json="$(_runtime_cleanup_unregistered_processes_windows_json "$run_ids_json")"
-        if [[ "$(printf '%s\n' "$windows_json" | jq 'length' 2>/dev/null || printf '0')" -gt 0 ]]; then
-          printf '%s\n' "$windows_json"
-          return 0
-        fi
-      fi
-      _runtime_cleanup_unregistered_processes_posix_json "$run_ids_json"
+      _runtime_cleanup_unregistered_processes_posix_json "$run_ids_json" "$dry_run"
       ;;
   esac
 }

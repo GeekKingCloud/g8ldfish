@@ -42,6 +42,43 @@ _current_host_runtime() {
   esac
 }
 
+_browser_proof_runtime_available() {
+  local candidate
+  if command -v google-chrome >/dev/null 2>&1 \
+    || command -v chrome >/dev/null 2>&1 \
+    || command -v chromium >/dev/null 2>&1 \
+    || command -v chromium-browser >/dev/null 2>&1 \
+    || command -v msedge >/dev/null 2>&1 \
+    || command -v microsoft-edge >/dev/null 2>&1 \
+    || command -v firefox >/dev/null 2>&1; then
+    return 0
+  fi
+
+  case "$(_current_host_runtime)" in
+    windows)
+      for candidate in \
+        '/c/Program Files/Google/Chrome/Application/chrome.exe' \
+        '/c/Program Files (x86)/Google/Chrome/Application/chrome.exe' \
+        '/c/Program Files/Microsoft/Edge/Application/msedge.exe' \
+        '/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+      do
+        [[ -f "$candidate" ]] && return 0
+      done
+      ;;
+    macos)
+      for candidate in \
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' \
+        '/Applications/Firefox.app/Contents/MacOS/firefox'
+      do
+        [[ -x "$candidate" ]] && return 0
+      done
+      ;;
+  esac
+
+  return 1
+}
+
 _normalize_runtime_name() {
   local raw="${1:-}"
   raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
@@ -66,15 +103,34 @@ _runtime_capability_grants_file() {
   fi
 }
 
-_granted_runtime_capabilities_json() {
-  local grants_file=""
-
-  grants_file="$(_runtime_capability_grants_file)"
-  if [[ -f "$grants_file" ]] && jq -e 'type == "array"' "$grants_file" > /dev/null 2>&1; then
-    jq -c 'map(strings) | map(select(length > 0)) | unique' "$grants_file"
+_runtime_capability_grants_from_file_json() {
+  local grants_file="$1"
+  if [[ -f "$grants_file" ]]; then
+    jq -c '
+      if type == "array" then map(strings)
+      elif type == "object" then ((.grants // []) | map(strings))
+      else [] end
+      | map(select(length > 0))
+      | unique
+    ' "$grants_file" 2>/dev/null || printf '[]\n'
   else
     printf '[]\n'
   fi
+}
+
+_granted_runtime_capabilities_json() {
+  local run_grants_file root_grants_file run_grants_json root_grants_json
+
+  run_grants_file="$(_runtime_capability_grants_file)"
+  root_grants_file="$ORCHESTRATOR_ROOT/runtime-capabilities.json"
+  run_grants_json="$(_runtime_capability_grants_from_file_json "$run_grants_file")"
+  if [[ "$root_grants_file" == "$run_grants_file" ]]; then
+    root_grants_json='[]'
+  else
+    root_grants_json="$(_runtime_capability_grants_from_file_json "$root_grants_file")"
+  fi
+
+  jq -nc --argjson run "$run_grants_json" --argjson root "$root_grants_json" '($root + $run) | unique'
 }
 
 _available_proof_runtimes_json() {
@@ -84,6 +140,9 @@ _available_proof_runtimes_json() {
 
   default_runtime="$(_current_host_runtime)"
   base_json="$(printf '%s\n' "$default_runtime" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
+  if _browser_proof_runtime_available; then
+    base_json="$(jq -nc --argjson base "$base_json" '$base + ["browser"] | unique')"
+  fi
   granted_json="$(_granted_runtime_capabilities_json)"
   jq -cn \
     --argjson base "$base_json" \
@@ -211,6 +270,13 @@ _worker_request_contract_json() {
     {
       type: "permission|bootstrap|runtime",
       subtype: "command_escalation|git_safe_directory|temp_root|target_runtime_access|project_runtime",
+      valid_combinations: [
+        "permission/command_escalation",
+        "bootstrap/git_safe_directory",
+        "bootstrap/temp_root",
+        "bootstrap/project_runtime",
+        "runtime/target_runtime_access"
+      ],
       summary: "...",
       justification: "...",
       requested_action: "...",

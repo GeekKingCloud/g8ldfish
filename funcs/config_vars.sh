@@ -1,5 +1,5 @@
-# g8ldfish default project config values. This is sourced as inert assignment data
-# by config helpers and intentionally has no shebang or executable logic.
+#!/usr/bin/env bash
+# Project config default values for g8ldfish.
 #
 # Keep this file declarative: no command substitution, host-specific launchers,
 # or hidden override behavior belongs in tracked config defaults.
@@ -8,10 +8,13 @@
 ADAPTER=
 CODING_AGENT_DEFAULT=
 CODING_AGENT_MODEL_DEFAULT=
+ORCHESTRATOR_CODING_AGENT_DEFAULT=
+ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT=
 BASE_BRANCH=dev
 BASE_REMOTE=origin
 G8LDFISH_BRANCH=g8ldfish
 TIMEZONE="UTC"
+VERBOSE_OUTPUT=false
 VERIFY_CMD="true"
 WORKER_TIMEOUT_XS=300
 WORKER_TIMEOUT_S=600
@@ -21,8 +24,13 @@ WORKER_TIMEOUT_XL=2700
 WORKER_TIMEOUT_FAIL_BUFFER=300
 WORKER_WRAPUP_TIMEOUT=120
 MAX_FAILURES=3
-QUALITY_PROFILE=balanced
-ENABLE_INDEPENDENT_VERIFY=0
+MAX_PARALLEL=1
+VERIFICATION_LEVEL=medium
 VERIFY_CMD_TIMEOUT=300
 ADAPTER_TIMEOUT=300
 SYNTHESIS_TIMEOUT=300
+QUALITY_REVIEW_TIMEOUT=600
+REEVALUATION_MAX_ATTEMPTS=3
+REEVALUATION_TIMEOUT_ATTEMPT_1=300
+REEVALUATION_TIMEOUT_ATTEMPT_2=420
+REEVALUATION_TIMEOUT_ATTEMPT_3=600

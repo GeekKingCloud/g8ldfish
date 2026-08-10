@@ -1,0 +1,53 @@
+name: Publish npm package
+run-name: Publish npm package ${{ github.event.release.tag_name }}
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Verify package version matches release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+
+          package_version="$(node -p "require('./package.json').version")"
+          version_file="$(tr -d '\r\n' < VERSION)"
+          tag_version="${RELEASE_TAG#v}"
+
+          if [[ "$package_version" != "$tag_version" ]]; then
+            echo "::error::package.json version $package_version does not match release tag $RELEASE_TAG"
+            exit 1
+          fi
+
+          if [[ "$version_file" != "$package_version" ]]; then
+            echo "::error::VERSION $version_file does not match package.json version $package_version"
+            exit 1
+          fi
+
+      - name: Inspect package contents
+        run: |
+          set -euo pipefail
+
+          npm pack --dry-run --json > npm-pack.json
+          node tests/helpers/check_package_contents.js npm-pack.json
+
+      - name: Publish
+        run: npm publish --access public

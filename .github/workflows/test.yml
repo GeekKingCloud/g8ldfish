@@ -53,11 +53,54 @@ jobs:
                 ;;
             esac
 
-            if ! grep -Fq "$file" <<< "$matrix_commands"; then
+            occurrences="$({ grep -Fo "$file" <<< "$matrix_commands" || true; } | wc -l | tr -d '[:space:]')"
+            if [[ "$occurrences" -eq 0 ]]; then
               echo "[ERROR] Unit test not listed in workflow: $file"
+              missing=1
+            elif [[ "$file" != 'tests/unit/run.bats' && "$occurrences" -gt 1 ]]; then
+              echo "[ERROR] Unit test listed more than once in workflow: $file"
               missing=1
             fi
           done < <(find tests/unit -type f -name '*.bats' | sort)
+
+          exit "$missing"
+
+      - name: Check run.bats shard filters
+        run: |
+          workflow=".github/workflows/test.yml"
+          matrix_commands="$(
+            awk '
+              /^[[:space:]]+command: >/ { in_command = 1; next }
+              in_command && /^[[:space:]]+- name:/ { in_command = 0 }
+              in_command && /^[[:space:]]+steps:/ { in_command = 0 }
+              in_command { print }
+            ' "$workflow"
+          )"
+          mapfile -t filters < <(
+            grep -oE -- "--filter '[^']+'" <<< "$matrix_commands" |
+              sed -E "s/^--filter '//; s/'$//"
+          )
+
+          missing=0
+          while IFS= read -r line; do
+            test_name="${line#*@test \"}"
+            test_name="${test_name%\" \{}"
+            matches=0
+
+            for filter in "${filters[@]}"; do
+              if [[ "$test_name" =~ $filter ]]; then
+                matches=$((matches + 1))
+              fi
+            done
+
+            if [[ "$matches" -eq 0 ]]; then
+              echo "[ERROR] run.bats test does not match a workflow shard filter: $test_name"
+              missing=1
+            elif [[ "$matches" -gt 1 ]]; then
+              echo "[ERROR] run.bats test matches more than one workflow shard filter: $test_name"
+              missing=1
+            fi
+          done < <(grep '^@test "' tests/unit/run.bats)
 
           exit "$missing"
 
@@ -65,7 +108,7 @@ jobs:
         run: |
           while IFS= read -r file; do
             bash -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
 
   unit:
     name: "Unit: ${{ matrix.label }} (${{ matrix.timeout_minutes }}m)"
@@ -84,6 +127,7 @@ jobs:
               tests/unit/example_layout.bats
               tests/unit/init.bats
               tests/unit/install.bats
+              tests/unit/package.bats
               tests/unit/prompts.bats
               tests/unit/style.bats
               tests/unit/uninstall.bats
@@ -99,12 +143,13 @@ jobs:
               tests/unit/agent_prompts.bats
               tests/unit/agent_tasks.bats
               tests/unit/adapter_operations.bats
+              tests/unit/capability_preflight.bats
               tests/unit/adapters/coding_agents/claude
               tests/unit/adapters/coding_agents/codex
               tests/unit/adapters/coding_agents/cursor
               tests/unit/adapters/ticket_managers/atoshell
-          - group: commands-state
-            label: Commands/state
+          - group: commands-check
+            label: Commands/check
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
@@ -116,6 +161,11 @@ jobs:
               tests/unit/scan.bats
               tests/unit/spec.bats
               tests/unit/git.bats
+          - group: state-recovery
+            label: State/recovery
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
               tests/unit/recovery.bats
               tests/unit/retry.bats
               tests/unit/runtime_cleanup.bats
@@ -127,21 +177,27 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(_ensure|run retry policy|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
+              --filter '^(_ensure|run retry policy|run blocks placeholder context|run does not leave zero-byte|quality review|run records skipped quality|run blocks missing required runtime|balanced quality|blocked quality|verification level policy|medium verification review|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
               tests/unit/run.bats
           - group: run-lifecycle
             label: Run lifecycle
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run fails fast when CODING_AGENT)'
+              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run tickets|run only|run creates|resume latest|resume numeric|run positional|run numeric|run unknown|resume missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run routes coding-agent|run routes run-level|run routes independent|run fails fast when CODING_AGENT|run ignores coding-agent failure classifiers|run classifies coding-agent quota|run does not treat ordinary worker quota|run does not treat product JSON quota|run keeps successful ticket internals|run verbose output keeps successful ticket internals|parallel worker batches keep activity control)'
               tests/unit/run.bats
+          - group: run-rerun
+            label: Run rerun
+            timeout_minutes: 35
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              tests/unit/run_rerun.bats
           - group: run-timeouts
             label: Run timeouts
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records state|run respawns|run uses VERIFY|run resumes verify|run keeps the same|run times out|run increases|timeout harvest|run finalizes timed-out|run synthesizes|run falls back to log-tail|run steers|run falls back to marker)'
+              --filter '^(run records state|run respawns|run uses VERIFY|run resumes verify|run keeps the same|run times out|run increases|timeout harvest|run finalizes timed-out|run retries final reevaluation|run retries invalid final reevaluation|run does not retry a valid|run reports final review|run synthesizes|run falls back to log-tail|run steers|run falls back to marker)'
               tests/unit/run.bats
           - group: run-runtime
             label: Run runtime
@@ -155,7 +211,14 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run deletes)'
+              --filter '^(run records synthesis|run records independent|run removes stale|run leaves unrelated stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves diagnostic)'
+              tests/unit/run.bats
+          - group: run-hardening
+            label: Run hardening
+            timeout_minutes: 25
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run skips|fresh run|run backlog|interrupted run backlog|run context and backlog|run blocks only tickets|exhausted quality|resume synchronizes|run honors escaped|resume preserves|resume refuses|resume proves|resume rejects proof|run keeps proof-blocked|run repairs|run retries a transient final-review|final-review project boundary|run refuses planted canonical|run detects tracked checkout|final-review tracked|run refuses final review|final-review packet|run keeps final review|run revalidates|final-review checkout|finalized cleanup|run detects authoritative|run detects canonical|run integrates a clean|resume rejects parallel|run preserves a blocked|run requires shell-owned|run stops repeated|run caps total)'
               tests/unit/run.bats
     timeout-minutes: ${{ matrix.timeout_minutes }}
 
@@ -174,30 +237,206 @@ jobs:
       - name: Run ${{ matrix.label }}
         run: ${{ matrix.command }}
 
-  linux-smoke:
-    name: Linux smoke (15m)
-    runs-on: ubuntu-latest
+  package-smoke:
+    name: "Package smoke: ${{ matrix.manager }} / ${{ matrix.label }} (15m)"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+            manager: npm
+          - label: Linux
+            os: ubuntu-latest
+            manager: Bun
+          - label: macOS
+            os: macos-26
+            manager: npm
+          - label: macOS
+            os: macos-26
+            manager: Bun
+          - label: Windows
+            os: windows-latest
+            manager: npm
+          - label: Windows
+            os: windows-latest
+            manager: Bun
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install smoke dependencies
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ matrix.manager == 'Bun' }}
+
+      - name: Install Linux smoke dependencies
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y jq
 
-      - name: Bash smoke
+      - name: Install macOS smoke dependencies
+        if: ${{ matrix.label == 'macOS' }}
+        run: |
+          brew list --formula bash >/dev/null 2>&1 || brew install bash
+          brew list --formula jq >/dev/null 2>&1 || brew install jq
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - name: Build and inspect package
+        if: ${{ matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          mkdir -p "$package_dir"
+
+          npm pack --dry-run --json --pack-destination "$package_dir" > "$package_dir/dry-run.json"
+          node tests/helpers/check_package_contents.js "$package_dir/dry-run.json"
+
+          npm pack --pack-destination "$package_dir"
+          ls "$package_dir"/g8ldfish-*.tgz > "$package_dir/tarball-path.txt"
+
+      - name: npm global install smoke
+        if: ${{ matrix.manager == 'npm' && matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          tarball="$(cat "$package_dir/tarball-path.txt")"
+          npm_prefix="$RUNNER_TEMP/g8ldfish-npm-global"
+
+          npm install -g "$tarball" --prefix "$npm_prefix"
+          export PATH="$npm_prefix/bin:$PATH"
+
+          g8ldfish version
+          goldfish version
+          gf version
+          g8 version
+          g8ldfish help >/tmp/g8ldfish-npm-help.out
+
+          project="$(mktemp -d)"
+          cd "$project"
+          g8ldfish init --quiet
+          test -d .g8ldfish
+
+      - name: Bun global install smoke
+        if: ${{ matrix.manager == 'Bun' && matrix.label != 'Windows' }}
+        run: |
+          package_dir="$RUNNER_TEMP/g8ldfish-package"
+          tarball="$(cat "$package_dir/tarball-path.txt")"
+          export BUN_INSTALL="$RUNNER_TEMP/g8ldfish-bun-global"
+          mkdir -p "$BUN_INSTALL"
+
+          bun install -g "$tarball"
+          export PATH="$BUN_INSTALL/bin:$PATH"
+
+          g8ldfish version
+          goldfish version
+          gf version
+          g8 version
+          g8ldfish help >/tmp/g8ldfish-bun-help.out
+
+          project="$(mktemp -d)"
+          cd "$project"
+          g8ldfish init --quiet
+          test -d .g8ldfish
+
+      - name: Windows package install smoke
+        if: ${{ matrix.label == 'Windows' }}
+        shell: pwsh
+        run: |
+          $packageDir = Join-Path $env:RUNNER_TEMP 'g8ldfish-package'
+          $env:NPM_CONFIG_CACHE = Join-Path $env:RUNNER_TEMP 'npm-cache'
+          New-Item -ItemType Directory -Force -Path $packageDir, $env:NPM_CONFIG_CACHE | Out-Null
+
+          $dryRunJson = npm pack $env:GITHUB_WORKSPACE --dry-run --json --pack-destination $packageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dryRunPath = Join-Path $packageDir 'dry-run.json'
+          $dryRunJson | Set-Content -Path $dryRunPath
+          node tests/helpers/check_package_contents.js $dryRunPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          npm pack $env:GITHUB_WORKSPACE --pack-destination $packageDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tarball = Get-ChildItem -Path $packageDir -Filter 'g8ldfish-*.tgz' | Select-Object -First 1
+          if (-not $tarball) { throw 'Package tarball was not created.' }
+
+          if ('${{ matrix.manager }}' -eq 'npm') {
+            $installRoot = Join-Path $env:RUNNER_TEMP 'g8ldfish-npm-global'
+            npm install -g $tarball.FullName --prefix $installRoot
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $g8ldfish = Join-Path $installRoot 'g8ldfish.cmd'
+            $goldfish = Join-Path $installRoot 'goldfish.cmd'
+            $gf = Join-Path $installRoot 'gf.cmd'
+            $g8 = Join-Path $installRoot 'g8.cmd'
+          } else {
+            $env:BUN_INSTALL = Join-Path $env:RUNNER_TEMP 'g8ldfish-bun-global'
+            New-Item -ItemType Directory -Force -Path $env:BUN_INSTALL | Out-Null
+            bun install -g $tarball.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $g8ldfish = Join-Path $env:BUN_INSTALL 'bin\g8ldfish.exe'
+            $goldfish = Join-Path $env:BUN_INSTALL 'bin\goldfish.exe'
+            $gf = Join-Path $env:BUN_INSTALL 'bin\gf.exe'
+            $g8 = Join-Path $env:BUN_INSTALL 'bin\g8.exe'
+          }
+
+          foreach ($cmd in @($g8ldfish, $goldfish, $gf, $g8)) {
+            & $cmd version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $g8ldfish help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $project = Join-Path $env:RUNNER_TEMP 'g8ldfish-package-project'
+          New-Item -ItemType Directory -Force -Path $project | Out-Null
+          Push-Location $project
+          try {
+            & $g8ldfish init --quiet
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path '.g8ldfish')) { throw 'Package smoke project was not initialized.' }
+          } finally {
+            Pop-Location
+          }
+
+  os-smoke:
+    name: "OS smoke: ${{ matrix.label }} (15m)"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+          - label: macOS
+            os: macos-26
+          - label: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install bats-core
+        if: ${{ matrix.label == 'Windows' }}
+        run: git clone --depth 1 --branch v1.13.0 https://github.com/bats-core/bats-core tests/bats
+
+      - name: Install Linux smoke dependencies
+        if: ${{ matrix.label == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Linux Bash smoke
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           bash --version
           bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
           while IFS= read -r file; do
             bash -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
           bash ./g8ldfish.sh help >/tmp/g8ldfish-help.out
           bash ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+          bash ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          bash ./bin/gf help >/tmp/gf-bin-help.out
+          bash ./bin/g8 help >/tmp/g8-bin-help.out
 
       - name: Installed launcher smoke
+        if: ${{ matrix.label == 'Linux' }}
         run: |
           install_home="$RUNNER_TEMP/g8ldfish-home"
           fake_bin="$RUNNER_TEMP/g8ldfish-fake-bin"
@@ -222,64 +461,75 @@ jobs:
 
           HOME="$install_home" PATH="$fake_bin:$PATH" bash ./install.sh
           "$install_home/.local/bin/g8ldfish" help >/tmp/g8ldfish-installed-help.out
-          "$install_home/.local/bin/gf" help >/tmp/g8ldfish-installed-gf-help.out
-
-  macos-smoke:
-    name: macOS smoke (15m)
-    runs-on: macos-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v6
+          "$install_home/.local/bin/goldfish" help >/tmp/goldfish-installed-help.out
+          "$install_home/.local/bin/gf" help >/tmp/gf-installed-help.out
+          "$install_home/.local/bin/g8" help >/tmp/g8-installed-help.out
 
       - name: Install modern Bash
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           brew list --formula bash >/dev/null 2>&1 || brew install bash
           brew list --formula jq   >/dev/null 2>&1 || brew install jq
 
       - name: Modern Bash smoke
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           bash_bin="$(brew --prefix)/bin/bash"
           "$bash_bin" --version
           "$bash_bin" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
           while IFS= read -r file; do
             "$bash_bin" -n "$file"
-          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js')
           "$bash_bin" ./g8ldfish.sh help >/tmp/g8ldfish-help.out
           "$bash_bin" ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+          "$bash_bin" ./bin/goldfish help >/tmp/goldfish-bin-help.out
+          "$bash_bin" ./bin/gf help >/tmp/gf-bin-help.out
+          "$bash_bin" ./bin/g8 help >/tmp/g8-bin-help.out
 
-      - name: System Bash guidance smoke
+      - name: macOS system Bash guidance smoke
+        if: ${{ matrix.label == 'macOS' }}
         run: |
           if /bin/bash ./g8ldfish.sh help >/tmp/g8ldfish-system-bash.out 2>/tmp/g8ldfish-system-bash.err; then
             echo '[ERROR] macOS system Bash unexpectedly passed'
             exit 1
           fi
           grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-system-bash.err
+          if /bin/bash ./install.sh >/tmp/g8ldfish-install-system-bash.out 2>/tmp/g8ldfish-install-system-bash.err; then
+            echo '[ERROR] macOS system Bash unexpectedly passed install'
+            exit 1
+          fi
+          grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-install-system-bash.err
 
-  windows-smoke:
-    name: Windows smoke (15m)
-    runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install smoke dependencies
+      - name: Install Windows smoke dependencies
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: choco install jq -y --no-progress
 
       - name: Git Bash smoke
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: |
           $bash = 'C:\Program Files\Git\bin\bash.exe'
           $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
           & $bash -lc "cd '$workspaceUnix' && bash --version"
           & $bash -lc "cd '$workspaceUnix' && bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'"
-          & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' | xargs -r bash -n"
+          & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' ':!:bin/*.js' | xargs -r bash -n"
           & $bash -lc "cd '$workspaceUnix' && ./g8ldfish.sh help >/tmp/g8ldfish-help.out"
           & $bash -lc "cd '$workspaceUnix' && ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/goldfish help >/tmp/goldfish-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/gf help >/tmp/gf-bin-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/g8 help >/tmp/g8-bin-help.out"
+
+      - name: Windows wrapper smoke
+        if: ${{ matrix.label == 'Windows' }}
+        shell: pwsh
+        run: |
+          $bash = 'C:\Program Files\Git\bin\bash.exe'
+          $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
+          & $bash -lc "cd '$workspaceUnix' && tests/bats/bin/bats --print-output-on-failure tests/unit/install.bats tests/unit/uninstall.bats"
 
       - name: Installed cmd launcher smoke
+        if: ${{ matrix.label == 'Windows' }}
         shell: pwsh
         run: |
           $bash = 'C:\Program Files\Git\bin\bash.exe'
@@ -312,7 +562,11 @@ jobs:
           & $bash -lc "chmod +x '$fakeGitUnix' && HOME='$homeUnix' PATH='$fakeBinUnix':`$PATH bash '$workspaceUnix/install.sh'"
           & (Join-Path $installHome '.local\bin\g8ldfish.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installHome '.local\bin\goldfish.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $installHome '.local\bin\gf.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installHome '.local\bin\g8.cmd') help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   required:
@@ -321,9 +575,8 @@ jobs:
     needs:
       - static
       - unit
-      - linux-smoke
-      - macos-smoke
-      - windows-smoke
+      - package-smoke
+      - os-smoke
     if: always()
     steps:
       - name: Check required jobs
@@ -338,17 +591,12 @@ jobs:
             exit 1
           fi
 
-          if [[ '${{ needs.linux-smoke.result }}' != 'success' ]]; then
-            echo 'linux-smoke failed'
+          if [[ '${{ needs.package-smoke.result }}' != 'success' ]]; then
+            echo 'package-smoke failed'
             exit 1
           fi
 
-          if [[ '${{ needs.macos-smoke.result }}' != 'success' ]]; then
-            echo 'macos-smoke failed'
-            exit 1
-          fi
-
-          if [[ '${{ needs.windows-smoke.result }}' != 'success' ]]; then
-            echo 'windows-smoke failed'
+          if [[ '${{ needs.os-smoke.result }}' != 'success' ]]; then
+            echo 'os-smoke failed'
             exit 1
           fi

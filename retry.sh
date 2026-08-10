@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retry.sh — Prepare and rerun a failed g8ldfish run or selected tickets
+# retry.sh — Create a new run from a failed g8ldfish run's failure boundary
 #
 # Usage:
 #   g8ldfish retry [latest|RUN_ID] [options]
@@ -7,16 +7,11 @@
 # Aliases: loop, stim
 #
 # Options:
-#   --tickets <ids>     Choose failed, blocked, in-progress, or approval-pending ticket ids explicitly
-#   --backlog           Move all Backlog tickets back to Ready
-#   --leave             Leave Backlog tickets alone
-#   --reset             Stop registered live work, archive all run folders/worktrees, and remove unused g8ldfish branches
-#   --scale             Increase timeout-failed tickets by one size tier
-#   --parallel <n>      Maximum concurrent workers for the launched run (1-5)
-#   --quality <profile> Quality gate profile for the launched run: fast, balanced, or strict
-#   --dangerous         Auto-accept worker actions for the launched run
+#   --dangerous         Renew dangerous worker-policy authorization when the source run requires it
+# Options (Output):
 #   --json|-j           Emit machine-readable output
 #   --quiet|-q          Suppress human-readable output
+#   --help|-h           Show retry usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -24,51 +19,18 @@ set -euo pipefail
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
+G8LDFISH_INTERNAL_RETRY_LAUNCH=false
+export G8LDFISH_INTERNAL_RETRY_LAUNCH
+unset G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH
+unset G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIND
 
 # ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
-retry_tickets_csv=''
-retry_backlog_mode='failed'
-retry_backlog_all_seen='false'
-retry_leave_seen='false'
-retry_reset='false'
-retry_scale='false'
-max_parallel=''
-quality_profile_override=''
+run_selector_set='false'
 dangerous_mode='false'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tickets)
-      [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
-      retry_tickets_csv="$2"
-      shift 2 ;;
-    --ticket)
-      _error 'Unknown option for retry: --ticket. Use --tickets instead.' ;;
-    --run|--move-ready|--bump-size|--size|--yes|-y|--no-run|--maxparallel)
-      _error "Unknown option for retry: $1" ;;
-    --backlog)
-      retry_backlog_mode='all'
-      retry_backlog_all_seen='true'
-      shift ;;
-    --leave)
-      retry_backlog_mode='leave'
-      retry_leave_seen='true'
-      shift ;;
-    --reset)
-      retry_reset='true'
-      shift ;;
-    --scale)
-      retry_scale='true'
-      shift ;;
-    --parallel)
-      [[ $# -lt 2 ]] && _error '--parallel requires a value.'
-      max_parallel="$2"
-      shift 2 ;;
-    --quality)
-      [[ $# -lt 2 ]] && _error '--quality requires a profile: fast, balanced, or strict.'
-      quality_profile_override="$2"
-      shift 2 ;;
     --dangerous)
       dangerous_mode='true'
       shift ;;
@@ -83,10 +45,13 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       _show_help "$0"
       exit 0 ;;
+    --*)
+      _error "Unknown option for retry: $1" ;;
     *)
-      if [[ -n "$run_requested" && "$run_requested" != 'latest' ]]; then
+      if [[ "$run_selector_set" == 'true' ]]; then
         _error "Only one run id may be provided. Use: g8ldfish retry [latest|RUN_ID]."
       fi
+      run_selector_set='true'
       case "$1" in
         latest)
           run_requested='latest'
@@ -102,29 +67,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$retry_backlog_all_seen" == 'true' && "$retry_leave_seen" == 'true' ]]; then
-  _error 'Cannot combine --backlog and --leave.'
-fi
-if [[ "$retry_backlog_mode" == 'leave' && -n "$retry_tickets_csv" ]]; then
-  _error 'Cannot use --leave with --tickets. If g8ldfish leaves the tickets in Backlog, they cannot be worked on.'
-fi
-
-if [[ -n "$max_parallel" ]]; then
-  if ! [[ "$max_parallel" =~ ^[0-9]+$ ]] || [[ "$max_parallel" -lt 1 || "$max_parallel" -gt 5 ]]; then
-    _error "Invalid parallel value: $max_parallel. Use a number from 1 to 5."
-  fi
-fi
-
 # ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
-_acquire_project_command_lock retry
+_acquire_project_command_lock retry true
 _load_config
-if [[ -n "$quality_profile_override" ]]; then
-  QUALITY_PROFILE="$(_validate_quality_profile "$quality_profile_override" '--quality')"
-  export QUALITY_PROFILE
-fi
 _require_git_repo
+_rerun_recover_incomplete_transactions
+_clean_recover_incomplete_ticket_prep
 
 if [[ "$run_requested" == 'latest' && -z "$(_latest_run_id)" ]]; then
   _error 'No previous runs found.'
@@ -133,41 +83,64 @@ elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestr
 fi
 
 RUN_REQUESTED="$run_requested"
-RETRY_TICKETS_CSV="$retry_tickets_csv"
-RETRY_BACKLOG_MODE="$retry_backlog_mode"
-RETRY_RESET="$retry_reset"
-RETRY_SCALE="$retry_scale"
-export RUN_REQUESTED RETRY_TICKETS_CSV RETRY_BACKLOG_MODE RETRY_RESET RETRY_SCALE
-
-# Reset can stop process trees and remove unused worker branches, so it requires
-# explicit danger acknowledgement when g8ldfish cannot ask interactively.
-
-if [[ "$retry_reset" == 'true' && "$dangerous_mode" != 'true' ]]; then
-  if _clean_prompt_allowed; then
-    _clean_prompt_yes_no "Reset g8ldfish run history for $PROJECT_ROOT and remove unused g8ldfish branches?" 'n' || _error 'Reset cancelled.'
-  else
-    _error 'retry --reset requires --dangerous in non-interactive mode.'
-  fi
-fi
+export RUN_REQUESTED
 
 if [[ "$dangerous_mode" == 'true' ]]; then
   ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
   export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
 
-# ── Delegate Cleanup Then Launch ──────────────────────────────────────────────
+# ── Resolve lineage, delegate prep, then launch ───────────────────────────────
+retry_source_run_id="$(_retry_run_selector "$RUN_REQUESTED")"
+if ! G8LDFISH_INTERNAL_EXECUTION_JSON="$(_run_execution_contract_json "$retry_source_run_id")"; then
+  [[ -z "$G8LDFISH_INTERNAL_EXECUTION_JSON" ]] || printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON"
+  exit 1
+fi
+recorded_policy_mode="$(printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON" | jq -r '.policy_mode')"
+if [[ "$recorded_policy_mode" == 'dangerous' && "$dangerous_mode" != 'true' ]]; then
+  _error "Run $retry_source_run_id used dangerous worker policy. Pass --dangerous again to authorize retry."
+elif [[ "$recorded_policy_mode" == 'approval-aware' && "$dangerous_mode" == 'true' ]]; then
+  _error 'Retry cannot change an approval-aware run to dangerous policy. Start a fresh run with --dangerous instead.'
+fi
+export G8LDFISH_INTERNAL_EXECUTION_JSON
+if ! retry_lineage_json="$(_retry_source_lineage_before_prep_json "$retry_source_run_id")"; then
+  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
+  exit 1
+fi
+next_run_id="$(_next_fresh_run_id)"
+_retry_validate_fresh_target "$next_run_id"
+_retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit_before_prep')"
+G8LDFISH_RETRY_HANDOFF_PENDING='true'
+G8LDFISH_RETRY_TARGET_RUN_ID="$next_run_id"
+export G8LDFISH_RETRY_HANDOFF_PENDING G8LDFISH_RETRY_TARGET_RUN_ID
+_clean_arm_retry_handoff_exit_guard
 _run_retry_prep
+if ! retry_lineage_json="$(_retry_source_lineage_after_prep_json "$retry_lineage_json" "$RETRY_SUMMARY_JSON")"; then
+  [[ -z "$retry_lineage_json" ]] || printf '%s\n' "$retry_lineage_json"
+  exit 1
+fi
+_retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit')"
+G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_run_id')"
+G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_integration_branch // empty')"
+G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit')"
+G8LDFISH_INTERNAL_RETRY_BASELINE_KIND="$(printf '%s\n' "$retry_lineage_json" | _jq_text '.baseline_kind')"
+retry_ticket_ids_json="$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq -c '[.tickets[]?.id | tostring]')"
+[[ "$(printf '%s\n' "$retry_ticket_ids_json" | jq 'length')" -gt 0 ]] \
+  || _error "Run $retry_source_run_id has no unfinished tickets left to retry. Start a fresh run when new Ready tickets are available."
+G8LDFISH_INTERNAL_EXECUTION_JSON="$(printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON" | jq -c --argjson ids "$retry_ticket_ids_json" '.ticket_ids = $ids')"
+export G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH
+export G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIND
+export G8LDFISH_INTERNAL_EXECUTION_JSON
+G8LDFISH_INTERNAL_RETRY_TARGET_RUN_ID="$next_run_id"
+export G8LDFISH_INTERNAL_RETRY_TARGET_RUN_ID
+_run_logf \
+  'Retry prepared %s ticket(s) from run %s; launching fresh run %s.' \
+  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq '.tickets | length')" \
+  "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | _jq_text '.run_id')" \
+  "$next_run_id"
 
 run_args=()
-if [[ -n "$retry_tickets_csv" ]]; then
-  run_args+=(--tickets "$retry_tickets_csv")
-fi
-if [[ -n "$max_parallel" ]]; then
-  run_args+=(--parallel "$max_parallel")
-fi
-if [[ -n "$quality_profile_override" ]]; then
-  run_args+=(--quality "$QUALITY_PROFILE")
-fi
+run_args+=(--g8ldfish-internal-retry-launch)
 if [[ "$dangerous_mode" == 'true' ]]; then
   run_args+=(--dangerous)
 fi
@@ -178,4 +151,6 @@ if [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]]; then
   run_args+=(--quiet)
 fi
 
+retry_handoff_binding="$(_command_lock_retry_exec_binding)"
+_command_lock_prepare_exec_handoff retry run "$retry_handoff_binding"
 exec "${BASH:-bash}" "$ORCHESTRATOR_DIR/run.sh" "${run_args[@]}"

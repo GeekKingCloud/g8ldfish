@@ -23,18 +23,20 @@ teardown() {
   teardown_temp_test_root
 }
 
-@test "uninstall has no command-local help" {
+@test "uninstall --help prints usage without removing launchers" {
   run env HOME="$TEST_HOME" bash "$ORCHESTRATOR_REPO/uninstall.sh" --help
   [ "$status" -eq 0 ]
-  [[ "$output" != *"g8ldfish uninstall [install-path]"* ]]
-  [[ ! -e "$TEST_HOME/.local/bin/g8ldfish" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/g8ldfish.cmd" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/goldfish" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/goldfish.cmd" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/gf" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/gf.cmd" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/g8" ]]
-  [[ ! -e "$TEST_HOME/.local/bin/g8.cmd" ]]
+  [[ "$output" == *"Usage:"* ]]
+  [[ "$output" == *"g8ldfish uninstall"* ]]
+  [[ "$output" == *"Aliases: flush, purge"* ]]
+  [[ -e "$TEST_HOME/.local/bin/g8ldfish" ]]
+  [[ -e "$TEST_HOME/.local/bin/g8ldfish.cmd" ]]
+  [[ -e "$TEST_HOME/.local/bin/goldfish" ]]
+  [[ -e "$TEST_HOME/.local/bin/goldfish.cmd" ]]
+  [[ -e "$TEST_HOME/.local/bin/gf" ]]
+  [[ -e "$TEST_HOME/.local/bin/gf.cmd" ]]
+  [[ -e "$TEST_HOME/.local/bin/g8" ]]
+  [[ -e "$TEST_HOME/.local/bin/g8.cmd" ]]
   [[ -d "$TEST_HOME/g8ldfish" ]]
 }
 
@@ -59,6 +61,15 @@ teardown() {
   [[ ! -e "$TEST_HOME/.local/bin/g8" ]]
   [[ ! -e "$TEST_HOME/.local/bin/g8.cmd" ]]
   [[ -d "$TEST_HOME/g8ldfish" ]]
+}
+
+@test "uninstall unknown option strips terminal controls from human error" {
+  run env HOME="$TEST_HOME" bash "$ORCHESTRATOR_REPO/uninstall.sh" $'--bad\e]52;c;SGVsbG8=\aopt'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--badopt"* ]]
+  [[ "$output" != *$'\e'* ]]
+  [[ "$output" != *$'\a'* ]]
+  [[ -e "$TEST_HOME/.local/bin/g8ldfish" ]]
 }
 
 @test "uninstall keeps install directory on a negative confirmation response" {

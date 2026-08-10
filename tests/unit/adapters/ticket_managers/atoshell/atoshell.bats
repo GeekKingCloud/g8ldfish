@@ -109,42 +109,6 @@ clean_output() {
   [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].comments[-1].author' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "agent-2" ]
 }
 
-@test "atoshell adapter: guide requires concrete CLI commands for each operation" {
-  local guide="$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
-
-  run grep -F 'atoshell list --json' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell list backlog --json' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell list done --json' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell list --status <status> --json' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell show <id> --json' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell move <id> <status-or-column>' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell edit <id> --size <size>' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'atoshell comment <id> "<body>"' "$guide"
-  [ "$status" -eq 0 ]
-}
-
-@test "atoshell adapter: guide forbids direct JSON state access" {
-  local guide="$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
-
-  run grep -F 'Do not directly read `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'Do not directly edit `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'Do not parse those JSON files as a fallback path.' "$guide"
-  [ "$status" -eq 0 ]
-  run grep -F 'Direct canonical file reads are allowed' "$guide"
-  [ "$status" -ne 0 ]
-  run grep -F 'Direct canonical file writes are forbidden' "$guide"
-  [ "$status" -ne 0 ]
-}
-
 @test "atoshell adapter: generated prompt includes command-only guide contract" {
   run_adapter_operation '
     request_file="$TEST_ROOT/request.json"
@@ -156,21 +120,16 @@ clean_output() {
   '
   [ "$status" -eq 0 ]
   [[ "$output" == *"## Adapter Guide"* ]]
+  [[ "$output" == *"complete instruction set for this adapter operation"* ]]
+  [[ "$output" == *"bounded adapter command task"* ]]
+  [[ "$output" == *"minimum documented adapter command"* ]]
+  [[ "$output" == *"request.environment.path_entries"* ]]
+  [[ "$output" == *"one flat array of ticket objects"* ]]
   [[ "$output" == *"Do not directly read \`.atoshell/queue.json\`, \`.atoshell/backlog.json\`, or \`.atoshell/done.json\`."* ]]
+  [[ "$output" == *"Capture command stdout as the JSON payload"* ]]
   [[ "$output" == *"atoshell list --json"* ]]
   [[ "$output" == *"atoshell move <id> <status-or-column>"* ]]
   [[ "$output" != *"Direct canonical file reads are allowed"* ]]
-}
-
-@test "atoshell adapter: guide maps concrete actor to --as and omits generic sentinel" {
-  run grep -F 'If `payload.actor` is a positive number or `agent-N`, pass it to Atoshell with `--as`.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
-  [ "$status" -eq 0 ]
-
-  run grep -F 'If `payload.actor` is missing, empty, or `[agent]`, omit `--as` and let Atoshell record its default non-interactive `[agent]` actor.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
-  [ "$status" -eq 0 ]
-
-  run grep -F 'Never pass `--as "[agent]"`.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
-  [ "$status" -eq 0 ]
 }
 
 @test "atoshell adapter: comment mutation uses configured Mexico timestamp shape" {

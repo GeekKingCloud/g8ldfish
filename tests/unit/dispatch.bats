@@ -14,14 +14,14 @@ setup_dispatch_stub_repo() {
   local stub_repo="$TEST_ROOT/dispatch-stub"
   mkdir -p "$stub_repo/funcs"
   cp "$ORCHESTRATOR_REPO/g8ldfish.sh" "$stub_repo/g8ldfish.sh"
-  printf '1.0.0\n' > "$stub_repo/VERSION"
+  cp "$ORCHESTRATOR_REPO/VERSION" "$stub_repo/VERSION"
   cat > "$stub_repo/funcs/helpers.sh" <<'SCRIPT'
 _stdin_is_tty() { return 1; }
 _terminal_safe_line() { printf '%s' "$1"; }
 SCRIPT
 
   local command_name
-  for command_name in init scan spec run retry clean check cancel install update uninstall; do
+  for command_name in init run resume retry clean check cancel install update uninstall; do
     cat > "$stub_repo/$command_name.sh" <<SCRIPT
 #!/usr/bin/env bash
 printf '%s\n' "$command_name"
@@ -37,10 +37,11 @@ SCRIPT
   [ "$status" -eq 0 ]
   [[ "$output" == *"Usage"* ]]
   [[ "$output" == *"init"* ]]
-  [[ "$output" == *"scan"* ]]
-  [[ "$output" == *"spec"* ]]
+  [[ "$output" != *"  scan"* ]]
+  [[ "$output" != *"  spec"* ]]
   [[ "$output" != *"  context"* ]]
   [[ "$output" == *"run"* ]]
+  [[ "$output" == *"resume"* ]]
   [[ "$output" == *"retry"* ]]
   [[ "$output" == *"clean"* ]]
   [[ "$output" == *"check"* ]]
@@ -54,17 +55,16 @@ SCRIPT
 @test "g8ldfish.sh help command advertises fish and cyberpunk aliases" {
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"  init       | spawn     | boot       — Set up .g8ldfish runtime state for a project"* ]]
-  [[ "$output" == *"  scan       | snoop     | probe      — Create or distill worker-facing project context"* ]]
-  [[ "$output" == *"  spec       | case      | eval       — Import the future-state spec pointer"* ]]
-  [[ "$output" == *"  run        | swim      | execute    — Orchestrate ready tickets with short-lived workers"* ]]
-  [[ "$output" == *"  retry      | loop      | stim       — Prepare and rerun a failed run or selected tickets"* ]]
-  [[ "$output" == *"  clean      | scavenge  | sweep      — Prepare a fresh run without launching workers"* ]]
-  [[ "$output" == *"  check      | peek      | ping       — Report run status, issues, and next steps"* ]]
-  [[ "$output" == *"  cancel     | forget    | terminate  — Stop live g8ldfish work recorded for this project"* ]]
-  [[ "$output" == *"  install                             — Install g8ldfish locally"* ]]
-  [[ "$output" == *"  update     | migrate   | patch      — Update a local g8ldfish install"* ]]
-  [[ "$output" == *"  uninstall  | flush     | purge      — Remove a local g8ldfish install"* ]]
+  [[ "$output" == *"  init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project"* ]]
+  [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
+  [[ "$output" == *"  resume     | awaken     | unpause    — Resume an existing run without retry prep"* ]]
+  [[ "$output" == *"  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets"* ]]
+  [[ "$output" == *"  clean      | scavenge   | sweep      — Close out eligible run state or retain retry sources"* ]]
+  [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
+  [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]
+  [[ "$output" == *"  install                              — Install g8ldfish locally"* ]]
+  [[ "$output" == *"  update     | patch                   — Update a local g8ldfish install"* ]]
+  [[ "$output" == *"  uninstall  | flush      | purge      — Remove a local g8ldfish install"* ]]
   [[ "$output" != *"  install    |"* ]]
 }
 
@@ -80,16 +80,13 @@ SCRIPT
   done <<'EOF'
 spawn:init
 boot:init
-migrate:update
 patch:update
 flush:uninstall
 purge:uninstall
-snoop:scan
-probe:scan
-case:spec
-eval:spec
 swim:run
 execute:run
+awaken:resume
+unpause:resume
 scavenge:clean
 sweep:clean
 loop:retry
@@ -101,10 +98,19 @@ terminate:cancel
 EOF
 }
 
-@test "g8ldfish.sh does not expose removed context command" {
-  run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" context
+@test "g8ldfish.sh does not expose context pipeline commands or aliases" {
+  local command_name
+  for command_name in scan snoop probe spec case eval; do
+    run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" "$command_name"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unknown command: $command_name"* ]]
+  done
+}
+
+@test "g8ldfish.sh does not expose removed continue alias" {
+  run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" continue
   [ "$status" -eq 1 ]
-  [[ "$output" == *"unknown command: context"* ]]
+  [[ "$output" == *"unknown command: continue"* ]]
 }
 
 @test "g8ldfish.sh accepts --help and -h" {
@@ -184,19 +190,25 @@ SCRIPT
 }
 
 @test "dispatcher prints the g8ldfish version" {
+  local expected_version
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
+
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 1.0.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "dispatcher accepts --version and -v" {
+  local expected_version
+  expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
+
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" --version
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 1.0.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 
   run bash "$ORCHESTRATOR_REPO/g8ldfish.sh" -v
   [ "$status" -eq 0 ]
-  [ "$output" = "g8ldfish 1.0.0" ]
+  [ "$output" = "g8ldfish $expected_version" ]
 }
 
 @test "dispatcher rejects unknown commands with a stable error" {

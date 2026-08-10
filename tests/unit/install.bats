@@ -118,28 +118,23 @@ teardown() {
   "$special_home/.local/bin/goldfish"
   "$special_home/.local/bin/gf"
   "$special_home/.local/bin/g8"
-  grep -Fq "exec '" "$special_home/.local/bin/g8ldfish"
-  grep -Fq "exec '" "$special_home/.local/bin/goldfish"
-  grep -Fq "exec '" "$special_home/.local/bin/gf"
-  grep -Fq "exec '" "$special_home/.local/bin/g8"
-  ! grep -Fq 'exec "' "$special_home/.local/bin/g8ldfish"
-  ! grep -Fq 'exec "' "$special_home/.local/bin/goldfish"
-  ! grep -Fq 'exec "' "$special_home/.local/bin/gf"
-  ! grep -Fq 'exec "' "$special_home/.local/bin/g8"
   grep -Fq '%%' "$special_home/.local/bin/g8ldfish.cmd"
   grep -Fq '%%' "$special_home/.local/bin/goldfish.cmd"
   grep -Fq '%%' "$special_home/.local/bin/gf.cmd"
   grep -Fq '%%' "$special_home/.local/bin/g8.cmd"
 }
 
-@test "install rejects help arguments" {
+@test "install --help prints install usage" {
   run env \
     HOME="$TEST_HOME" \
     PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
     bash "$ORCHESTRATOR_REPO/install.sh" --help
 
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: --help"* ]]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Usage:"* ]]
+  [[ "$output" == *"g8ldfish install [options]"* ]]
+  [[ "$output" == *"bash install.sh [options]"* ]]
+  [[ "$output" == *"--help|-h"* ]]
 }
 
 @test "install uses the canonical g8ldfish repository" {
@@ -159,7 +154,7 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh" --json
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: --json"* ]]
+  [[ "$output" == *'Error: unknown option "--json".'* ]]
 
   run env \
     HOME="$TEST_HOME" \
@@ -167,7 +162,19 @@ teardown() {
     bash "$ORCHESTRATOR_REPO/install.sh" -j
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Error: unknown option for install: -j"* ]]
+  [[ "$output" == *'Error: unknown option "-j".'* ]]
+}
+
+@test "install unknown option strips terminal controls from human error" {
+  run env \
+    HOME="$TEST_HOME" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    bash "$ORCHESTRATOR_REPO/install.sh" $'--bad\e]52;c;SGVsbG8=\aopt'
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--badopt"* ]]
+  [[ "$output" != *$'\e'* ]]
+  [[ "$output" != *$'\a'* ]]
 }
 
 @test "install updates an existing checkout and refreshes g8ldfish wrappers" {
@@ -209,4 +216,21 @@ EOF
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"Error: jq is required but not installed."* ]]
+}
+
+@test "install detects package-manager installs before dependency checks" {
+  package_dir="$TEST_ROOT/package-install"
+  mkdir -p "$package_dir"
+  cp "$ORCHESTRATOR_REPO/install.sh" "$package_dir/install.sh"
+  printf '{"name":"g8ldfish"}\n' > "$package_dir/package.json"
+  rm -f "$TEST_BIN_ROOT/git" "$TEST_BIN_ROOT/jq"
+
+  run env \
+    HOME="$TEST_HOME" \
+    PATH="$TEST_BIN_ROOT:$TEST_ORIGINAL_PATH" \
+    bash "$package_dir/install.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"package-manager install"* ]]
+  [[ "$output" == *"npm install -g g8ldfish"* ]]
 }

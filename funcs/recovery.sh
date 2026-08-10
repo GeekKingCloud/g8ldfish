@@ -48,7 +48,10 @@ _default_run_recovery_json() {
       status: $status,
       reason: (if $reason == "" then null else $reason end),
       round: (($round | tonumber?) // 0),
-      parent_run_id: (if $parent_run_id == "" then null else $parent_run_id end)
+      parent_run_id: (if $parent_run_id == "" then null else $parent_run_id end),
+      error: null,
+      recommended_fix: null,
+      agent_fix_prompt: null
     }'
 }
 
@@ -60,6 +63,7 @@ _goal_status_from_reevaluation_json() {
   case "$(printf '%s\n' "$reevaluation_json" | jq -r '.status // "not_accomplished"')" in
     accomplished) printf 'accomplished\n' ;;
     partially_accomplished) printf 'partially_accomplished\n' ;;
+    unconfirmed|failed) printf 'unconfirmed\n' ;;
     *) printf 'not_accomplished\n' ;;
   esac
 }
@@ -69,6 +73,40 @@ _write_recovery_artifacts_from_json() {
 
   printf '%s\n' "$recovery_json" > "$(_run_recovery_assessment_json_file)"
   _write_recovery_plan_from_json "$recovery_json" "$(_run_recovery_plan_file)"
+}
+
+_final_review_recovery_json() {
+  local reevaluation_json="$1"
+  local summary status log_file attempts_count last_attempt last_log error recommended_fix agent_fix_prompt
+
+  status="$(printf '%s\n' "$reevaluation_json" | jq -r '.status // "failed"')"
+  summary="$(printf '%s\n' "$reevaluation_json" | jq -r '.summary // "Final review did not complete."')"
+  log_file="$(printf '%s\n' "$reevaluation_json" | jq -r '.log_file // empty')"
+  attempts_count="$(printf '%s\n' "$reevaluation_json" | jq '(.attempts // []) | length')"
+  last_attempt="$(printf '%s\n' "$reevaluation_json" | jq -r '(.attempts // []) | last // {} | .attempt // empty')"
+  last_log="$(printf '%s\n' "$reevaluation_json" | jq -r '(.attempts // []) | last // {} | .log_file // empty')"
+  [[ -n "$last_log" ]] || last_log="$log_file"
+  error="$summary"
+  if [[ "$attempts_count" -gt 0 ]]; then
+    error="$summary Final review used ${attempts_count} attempt(s); last attempt ${last_attempt:-unknown} log: ${last_log:-not recorded}."
+  fi
+  recommended_fix='Rerun or repair the final review proof path, then confirm the run integration branch against the spec before preparing a PR.'
+  agent_fix_prompt="$(printf 'Inspect g8ldfish run %s final review artifacts. The integrated ticket work completed, but final review status is %s: %s. Read the spec, project context, changelog, run state, spec-reevaluation report, and final review logs. Fix any broken final-review harness or proof setup first; if product behavior is actually wrong, make the smallest product fix on the integration branch. Then rerun the final review and update the run evidence honestly.' "$RUN_ID" "$status" "$summary")"
+
+  _default_run_recovery_json 'manual_review_required' "$summary" | jq -c \
+    --arg error "$error" \
+    --arg summary "$summary" \
+    --arg recommended_fix "$recommended_fix" \
+    --arg agent_fix_prompt "$agent_fix_prompt" \
+    '.error = $error
+     | .failure_mode = "verification_gap"
+     | .summary = $summary
+     | .unmet_goals = ["Final end-to-end review did not complete cleanly."]
+     | .evidence = [$error]
+     | .repairs = [$recommended_fix]
+     | .rerun_ready = false
+     | .recommended_fix = $recommended_fix
+     | .agent_fix_prompt = $agent_fix_prompt'
 }
 
 _post_reevaluation_recovery_json() {
@@ -81,8 +119,8 @@ _post_reevaluation_recovery_json() {
   fi
 
   case "$(printf '%s\n' "$reevaluation_json" | jq -r '.status // "failed"')" in
-    failed|not_run)
-      recovery_json="$(_default_run_recovery_json 'manual_review_required' "$(printf '%s\n' "$reevaluation_json" | jq -r '.summary // "Spec reevaluation did not complete."')")"
+    unconfirmed|failed|not_run)
+      recovery_json="$(_final_review_recovery_json "$reevaluation_json")"
       _write_recovery_artifacts_from_json "$recovery_json"
       printf '%s\n' "$recovery_json"
       return 0

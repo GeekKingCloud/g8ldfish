@@ -68,6 +68,59 @@ JSON
   [ "$(printf "%s\n" "$runtimes_json" | jq '[.[] | select(. == "browser")] | length')" -eq 1 ]
 }
 
+@test "_available_proof_runtimes_json reads object-shaped runtime capability matrices" {
+  cat > "$RUN_DIR/runtime-capabilities.json" <<'JSON'
+{"schema_version":"1","grants":["browser","device","device"],"capabilities":[]}
+JSON
+
+  run_capability_helper '_available_proof_runtimes_json'
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r 'index("browser") != null')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r 'index("device") != null')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq '[.[] | select(. == "device")] | length')" -eq 1 ]
+}
+
+@test "_available_proof_runtimes_json merges root and run-scoped grants" {
+  cat > "$ORCHESTRATOR_ROOT/runtime-capabilities.json" <<'JSON'
+{"schema_version":"1","grants":["browser"],"capabilities":[]}
+JSON
+  cat > "$RUN_DIR/runtime-capabilities.json" <<'JSON'
+["device"]
+JSON
+
+  run_capability_helper '_available_proof_runtimes_json'
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r 'index("browser") != null')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r 'index("device") != null')" = "true" ]
+}
+
+@test "capability preflight blocks missing engine runtimes before execution" {
+  run_capability_helper '
+    tickets_json="$(jq -nc '"'"'[{id:"1",title:"Build Unreal game",description:"Create an Unreal Engine prototype.",status:"Ready",priority:"P1",size:"M"}]'"'"')"
+    pending_json="$(jq -nc '"'"'["1"]'"'"')"
+    preflight="$(_run_capability_preflight_json "$tickets_json" "$pending_json")"
+    printf "%s\n" "$preflight"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.decision.status')" = "blocked" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.capabilities[] | select(.id == "unreal_engine") | .status')" = "missing" ]
+  [ -f "$ORCHESTRATOR_ROOT/runtime-capabilities.json" ]
+  [ "$(jq -r '.decision.status' "$ORCHESTRATOR_ROOT/runtime-capabilities.json")" = "blocked" ]
+}
+
+@test "capability preflight marks missing target proof runtime as pending proof" {
+  run_capability_helper '
+    missing_runtime="xr-headset"
+    tickets_json="$(jq -nc --arg runtime "$missing_runtime" '"'"'[{id:"2",title:"Manual target proof",description:("## Verification Contract\n\n- Completion Mode: target_runtime_required\n- Target Runtime: " + $runtime),status:"Ready",priority:"P1",size:"S"}]'"'"')"
+    pending_json="$(jq -nc '"'"'["2"]'"'"')"
+    preflight="$(_run_capability_preflight_json "$tickets_json" "$pending_json")"
+    printf "%s\n" "$preflight"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.decision.status')" = "ready_with_pending_target_proof" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.capabilities[] | select(.id == "target_runtime_xr-headset") | .status')" = "target_runtime_unavailable" ]
+}
+
 @test "_ticket_effective_execution_mode honors dangerous ticket grants" {
   cat > "$RUN_DIR/policy-grants.json" <<'JSON'
 {"dangerous_tickets":["12"]}

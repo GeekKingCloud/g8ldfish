@@ -5,12 +5,11 @@ setup() {
   source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
 }
 
-@test ".g8ldfish.example contains concrete v1 project and internal run artifacts" {
+@test ".g8ldfish.example contains concrete v0.9 project and internal run artifacts" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     ! find .g8ldfish.example -name .gitkeep | grep .
-    ! find .g8ldfish.example -name README.md | grep .
     ! test -d .g8ldfish.example/adapters
     ! test -d .g8ldfish.example/orchestrator
     ! test -d .g8ldfish.example/worker
@@ -52,10 +51,18 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      keys_unsorted == [\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"recovery\"] and
+      def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
+      has_exact_keys([\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"integration_branch_established\",\"base\",\"retry\",\"rerun\",\"execution\",\"recovery\"]) and
       .run_id == \"001\" and
-      .integration_branch == \"g8ldfish\" and
-      (.recovery | keys_unsorted == [\"round\",\"parent_run_id\"]) and
+      .ticket_cohort_file == \".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json\" and
+      .integration_branch == \"g8ldfish_001\" and
+      .integration_branch_established == true and
+      .base.ref == \"main\" and
+      (.base.commit | test(\"^[0-9a-f]{40}$\")) and
+      .retry == null and
+      .rerun == null and
+      .execution == {schema_version:\"1\",ticket_ids:[\"1\",\"2\"],max_parallel:1,verification_level:\"medium\",policy_mode:\"approval-aware\",backlog:false} and
+      (.recovery | has_exact_keys([\"round\",\"parent_run_id\"])) and
       .recovery.round == 0 and
       .recovery.parent_run_id == null
     " .g8ldfish.example/internal/orchestrator/runs/001/run.json >/dev/null
@@ -63,18 +70,43 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "example run artifacts agree on the durable integration branch" {
+@test "example run artifacts agree on the run-scoped integration branch" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     run_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/run.json)"
     summary_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/summary.json)"
     state_branch="$(jq -r ".integration_branch" .g8ldfish.example/internal/orchestrator/runs/001/state.json)"
-    test "$run_branch" = "g8ldfish"
+    reviewed_commit="$(jq -r ".spec_reevaluation.reviewed_commit_sha" .g8ldfish.example/internal/orchestrator/runs/001/summary.json)"
+    test "$run_branch" = "g8ldfish_001"
     test "$summary_branch" = "$run_branch"
     test "$state_branch" = "$run_branch"
-    grep -q "^- Integration branch: g8ldfish$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
+    test "$reviewed_commit" = "$(jq -r ".run_verification.spec_reevaluation.reviewed_commit_sha" .g8ldfish.example/internal/orchestrator/runs/001/state.json)"
+    grep -q "^- Integration branch: g8ldfish_001$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
+    grep -q "^- Reviewed commit: $reviewed_commit$" .g8ldfish.example/internal/orchestrator/runs/001/pr-message.md
     ! grep -R "g8ldfish/001" .g8ldfish.example/internal/orchestrator/runs/001 >/dev/null
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "example finalized run records trusted integration and cohort identity" {
+  run_test_bash '
+    set -euo pipefail
+    cd "$ORCHESTRATOR_REPO"
+    trust=.g8ldfish.example/internal/orchestrator/runtime/run-trust/001.json
+    cohort=.g8ldfish.example/internal/orchestrator/runs/001/ticket-cohort.json
+    summary=.g8ldfish.example/internal/orchestrator/runs/001/summary.json
+    jq -e --slurpfile cohort "$cohort" --slurpfile summary "$summary" \
+      --arg cohort_oid "$(git hash-object --no-filters "$cohort")" "
+        (keys | sort) == ([\"schema_version\",\"run_id\",\"captured_at\",\"integration_branch\",\"integration_head\",\"cohort\",\"base\"] | sort) and
+        .schema_version == 1 and
+        .run_id == \"001\" and
+        .integration_branch == \$summary[0].integration_branch and
+        .integration_head == \$summary[0].spec_reevaluation.reviewed_commit_sha and
+        .cohort.oid == \$cohort_oid and
+        .cohort.ticket_ids == \$cohort[0].ticket_ids and
+        .base == \$cohort[0].base
+      " "$trust" >/dev/null
   '
   [ "$status" -eq 0 ]
 }
@@ -84,17 +116,38 @@ setup() {
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     jq -e "
-      keys_unsorted == [\"status\",\"run_id\",\"run_dir\",\"integration_branch\",\"integration_dir\",\"state_file\",\"quality_profile\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\"] and
-      .quality_profile == \"balanced\" and
+      def has_exact_keys(\$expected): ((keys - \$expected) == [] and (\$expected - keys) == []);
+      has_exact_keys([\"status\",\"run_id\",\"run_dir\",\"ticket_cohort_file\",\"integration_branch\",\"integration_dir\",\"state_file\",\"verification_level\",\"goal_status\",\"ready_for_pr\",\"processed\",\"failed\",\"blocked\",\"pending_proof\",\"approval_needed\",\"issues\",\"backlog_complete\",\"rolled_up_branch\",\"pr_message_file\",\"spec_reevaluation\",\"recovery\",\"rerun\"]) and
+      .verification_level == \"medium\" and
+      .ticket_cohort_file == \".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json\" and
       .integration_dir == \".g8ldfish/internal/orchestrator/worktrees/001/integration\" and
       .state_file == \".g8ldfish/internal/orchestrator/runs/001/state.json\" and
       .pending_proof == [] and
       .approval_needed == [] and
       .backlog_complete == true and
-      .rolled_up_branch == \"g8ldfish\" and
+      .rolled_up_branch == \"g8ldfish_001\" and
+      .rerun == null and
       (.spec_reevaluation | type == \"object\") and
-      (.recovery | keys_unsorted == [\"status\",\"reason\",\"round\",\"parent_run_id\"])
+      (.recovery | has_exact_keys([\"status\",\"reason\",\"round\",\"parent_run_id\",\"error\",\"recommended_fix\",\"agent_fix_prompt\"]))
     " .g8ldfish.example/internal/orchestrator/runs/001/summary.json >/dev/null
+  '
+  [ "$status" -eq 0 ]
+}
+
+@test "example run ticket cohort records its accepted queue boundary" {
+  run_test_bash '
+    set -euo pipefail
+    cd "$ORCHESTRATOR_REPO"
+    jq -e "
+      (keys | sort) == ([\"base\",\"captured_at\",\"run_id\",\"schema_version\",\"ticket_ids\",\"tickets\"] | sort) and
+      .schema_version == \"1\" and
+      .run_id == \"001\" and
+      .base.ref == \"main\" and
+      (.base.commit | test(\"^[0-9a-f]{40}$\")) and
+      .ticket_ids == [\"1\",\"2\"] and
+      [.tickets[].id] == .ticket_ids and
+      all(.tickets[]; .status == \"Ready\" and .failure_count == 0 and .approval_entry == null)
+    " .g8ldfish.example/internal/orchestrator/runs/001/ticket-cohort.json >/dev/null
   '
   [ "$status" -eq 0 ]
 }
@@ -137,6 +190,11 @@ setup() {
           (.evidence.coding_agent | type == \"string\") and
           (.evidence.coding_agent_model | type == \"string\") and
           (.evidence.coding_agent_route.adapter == .evidence.coding_agent) and
+          (.candidate_sha == .commit_sha) and
+          (.post_worker_gate_decision.review_required == .post_worker_gate_decision.verify_required) and
+          (.post_worker_gate_decision.candidate_range.candidate_sha == .candidate_sha) and
+          (.quality_review.candidate_sha == .candidate_sha) and
+          ((.independent_verification // {candidate_sha:.candidate_sha}).candidate_sha == .candidate_sha) and
           (.retry_mode | type == \"string\") and
           (.verification_contract.completion_mode | type == \"string\") and
           (.completion_report.verdict == \"complete\")
@@ -146,6 +204,11 @@ setup() {
           [[ -n "$artifact_path" ]] || continue
           test -f ".g8ldfish.example/${artifact_path#.g8ldfish/}"
         done
+        verifier_artifact="$(jq -r ".evidence.independent_verify_report // empty" "$result_file")"
+        if [[ -n "$verifier_artifact" ]]; then
+          test -f ".g8ldfish.example/${verifier_artifact#.g8ldfish/}"
+          jq -e --arg candidate_sha "$(jq -r ".candidate_sha" "$result_file")" ".candidate_sha == \$candidate_sha and .status == \"passed\"" ".g8ldfish.example/${verifier_artifact#.g8ldfish/}" >/dev/null
+        fi
       done
   '
   [ "$status" -eq 0 ]

@@ -1,8 +1,24 @@
 {
   "run_id": "001",
   "run_dir": ".g8ldfish/internal/orchestrator/runs/001",
-  "integration_branch": "g8ldfish",
+  "ticket_cohort_file": ".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json",
+  "integration_branch": "g8ldfish_001",
   "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
+  "integration_branch_established": true,
+  "base": {
+    "ref": "main",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "retry": null,
+  "rerun": null,
+  "execution": {
+    "schema_version": "1",
+    "ticket_ids": ["1", "2"],
+    "max_parallel": 1,
+    "verification_level": "medium",
+    "policy_mode": "approval-aware",
+    "backlog": false
+  },
   "recovery": {
     "round": 0,
     "parent_run_id": null

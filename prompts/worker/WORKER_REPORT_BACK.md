@@ -30,4 +30,4 @@ __RETRY_INSTRUCTIONS__
 __RESEARCH_INSTRUCTIONS__
 If g8ldfish interrupts you because the ticket time budget expired, stop __EXECUTION_PHASE__ immediately, emit a `wrap_up` progress marker, update lessons/changelog with blockers and next steps, then exit cleanly.
 
-g8ldfish will merge those per-agent files into `__SHARED_CHANGELOG_FILE__` and `__SHARED_LESSONS_FILE__` after you report back.
+g8ldfish will merge those per-agent files into its coordinator-owned continuity records after you report back.

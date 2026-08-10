@@ -21,7 +21,7 @@ Convert completed research-ticket findings, project context, and the shared spec
 
 ## Task Contract
 
-- Read `__RESEARCH_FILE__`, `__SPEC_FILE__`, `__PROJECT_CONTEXT_FILE__`, and `__RUN_STATE_FILE__`.
+- Use only the research, spec, and project-context sections included in this prompt.
 - Write the implementation brief to `__SYNTHESIS_FILE__`.
 - Keep it concise and actionable.
 - Include these sections exactly: `# Implementation Brief`, `## Settled Decisions`, `## Queue Rationale`, `## Explicit Non-Goals`, `## Verification Expectations`.

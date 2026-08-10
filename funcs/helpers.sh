@@ -70,6 +70,10 @@ source "$ORCHESTRATOR_DIR/funcs/git.sh"
 source "$ORCHESTRATOR_DIR/funcs/state.sh"
 # shellcheck source=funcs/agent.sh
 source "$ORCHESTRATOR_DIR/funcs/agent.sh"
+# shellcheck source=funcs/source_resolver.sh
+source "$ORCHESTRATOR_DIR/funcs/source_resolver.sh"
+# shellcheck source=funcs/context_preflight.sh
+source "$ORCHESTRATOR_DIR/funcs/context_preflight.sh"
 # shellcheck source=funcs/command_lock.sh
 source "$ORCHESTRATOR_DIR/funcs/command_lock.sh"
 # shellcheck source=funcs/runtime_cleanup.sh
@@ -86,6 +90,8 @@ source "$ORCHESTRATOR_DIR/funcs/check_reports.sh"
 source "$ORCHESTRATOR_DIR/funcs/run_cleanup.sh"
 # shellcheck source=funcs/retry_prep.sh
 source "$ORCHESTRATOR_DIR/funcs/retry_prep.sh"
+# shellcheck source=funcs/rerun_prep.sh
+source "$ORCHESTRATOR_DIR/funcs/rerun_prep.sh"
 # ── Interactive helpers ───────────────────────────────────────────────────────
 _stdin_is_tty() {
   [[ -t 0 ]]

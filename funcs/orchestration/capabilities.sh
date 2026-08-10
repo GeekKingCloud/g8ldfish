@@ -113,14 +113,22 @@ _normalize_worker_capability_request_json() {
     type == "object"
     and ((.type // "") | type == "string")
     and ((.subtype // "") | type == "string")
-  ' "$request_file" > /dev/null 2>&1 || return 1
+  ' "$request_file" > /dev/null 2>&1 || return 3
 
   request_type="$(jq -r '.type // empty' "$request_file")"
   request_subtype="$(jq -r '.subtype // empty' "$request_file")"
+  case "$request_type/$request_subtype" in
+    permission/command_escalation|bootstrap/git_safe_directory|bootstrap/temp_root|bootstrap/project_runtime|runtime/target_runtime_access) ;;
+    *) return 4 ;;
+  esac
   summary="$(jq -r '.summary // "Worker requested a missing g8ldfish capability."' "$request_file")"
   justification="$(jq -r '.justification // "The worker reported it cannot continue honestly without this capability."' "$request_file")"
   requested_action="$(jq -r '.requested_action // "Resolve the requested capability and retry the preserved worktree."' "$request_file")"
   risk="$(jq -r '.risk // "medium"' "$request_file")"
+  case "$risk" in
+    low|medium|high) ;;
+    *) return 5 ;;
+  esac
   extra_json="$(jq -c '
     {
       target_runtime: (.target_runtime // empty)
@@ -132,19 +140,35 @@ _normalize_worker_capability_request_json() {
 
 _latest_capability_request_from_inbox() {
   local ticket_id="$1" attempt="$2"
-  local inbox_dir="" request_file=""
+  local inbox_dir="" request_file="" request_count=0
 
   inbox_dir="$(_ticket_request_inbox_dir "$ticket_id" "$attempt")"
   [[ -d "$inbox_dir" ]] || return 1
 
-  while IFS= read -r request_file; do
-    [[ -n "$request_file" ]] || continue
-    if _normalize_worker_capability_request_json "$request_file" "$ticket_id" "$attempt"; then
-      return 0
-    fi
-  done < <(find "$inbox_dir" -maxdepth 1 -type f -name '*.json' 2>/dev/null | sort -r)
+  request_count="$(find "$inbox_dir" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d '[:space:]')"
+  [[ "$request_count" =~ ^[0-9]+$ ]] || return 2
+  [[ "$request_count" -gt 0 ]] || return 1
+  [[ "$request_count" -eq 1 ]] || return 2
+  request_file="$(find "$inbox_dir" -maxdepth 1 -type f -name '*.json' 2>/dev/null | head -n 1)"
+  _normalize_worker_capability_request_json "$request_file" "$ticket_id" "$attempt"
+}
 
-  return 1
+_capability_consecutive_grant_count() {
+  local result_file="$1" previous_result_file="${2:-}"
+  local current_fingerprint previous_fingerprint previous_count=0
+
+  current_fingerprint="$(jq -c '.active_request | {type:(.type // ""),subtype:(.subtype // ""),target_runtime:(.target_runtime // ""),requested_action:(.requested_action // ""),risk:(.risk // "")}' "$result_file")"
+  if [[ -n "$previous_result_file" && -f "$previous_result_file" ]]; then
+    previous_fingerprint="$(jq -c '.active_request | {type:(.type // ""),subtype:(.subtype // ""),target_runtime:(.target_runtime // ""),requested_action:(.requested_action // ""),risk:(.risk // "")}' "$previous_result_file")"
+    previous_count="$(jq -r '.evidence.consecutive_capability_grants // 0' "$previous_result_file")"
+  else
+    previous_fingerprint=''
+  fi
+  if [[ "$current_fingerprint" == "$previous_fingerprint" && "$previous_count" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$((previous_count + 1))"
+  else
+    printf '1\n'
+  fi
 }
 
 _approval_cli_reply_decision_json() {
@@ -280,11 +304,13 @@ _write_capability_request_result() {
   local result_file="$1" ticket_id="$2" ticket_title="$3" attempt="$4" branch="$5" worktree="$6" agent_id="$7" log_file="$8"
   local agent_changelog_file="$9" agent_lessons_file="${10}" completion_report_file="${11}" retry_mode="${12}" verification_contract_json="${13}"
   local completion_report_json="${14}" implementation_status="${15}" local_verification_status="${16}" cleanup_status="${17}" request_json="${18}" decision_json="${19}"
-  local request_type="" request_subtype="" request_status="" result_status="" reason="" summary="" recommended_next_step="" block_classification=""
+  local request_type="" request_subtype="" request_status="" result_status="" reason="" summary="" recommended_fix="" agent_fix_prompt="" recommended_next_step="" block_classification=""
   local proof_status='not_required'
   local unmet_proof_json='[]'
   local decision_value=""
   local commit_sha="${20:-}"
+  local commit_failure_reason="${21:-}"
+  local assigned_base_sha="${22:-}"
   local commit_candidate='false'
 
   request_type="$(printf '%s\n' "$request_json" | jq -r '.type')"
@@ -293,6 +319,12 @@ _write_capability_request_result() {
   decision_value="$(printf '%s\n' "$decision_json" | jq -r '.decision // "pending"')"
   recommended_next_step="$(_capability_request_next_action "$request_type")"
   block_classification="$(_capability_request_block_classification "$request_type")"
+  recommended_fix="$(printf '%s\n' "$request_json" | jq -r '.requested_action // "Provide the requested capability, then retry this ticket."')"
+  agent_fix_prompt="$(printf 'Prepare this machine so g8ldfish ticket %s can continue. The worker requested capability %s/%s. Request: %s Justification: %s Do not change product code to bypass the missing capability. Confirm the capability is actually available, then run g8ldfish resume %s.' \
+    "$ticket_id" "$request_type" "$request_subtype" \
+    "$(printf '%s\n' "$request_json" | jq -r '.requested_action // "Resolve the requested capability."')" \
+    "$(printf '%s\n' "$request_json" | jq -r '.justification // "The worker cannot continue honestly without it."')" \
+    "$RUN_ID")"
 
   if [[ "$request_type" == 'runtime' || "$(printf '%s\n' "$verification_contract_json" | jq -r '.completion_mode // "local_only"')" == 'target_runtime_required' ]]; then
     proof_status='pending_target_runtime'
@@ -309,7 +341,7 @@ _write_capability_request_result() {
     denied:denied)
       result_status='failed'
       reason='capability_request_denied'
-      summary="g8ldfish denied capability request ${request_type}/${request_subtype}. Manual review is required before retrying."
+      summary="g8ldfish denied capability request ${request_type}/${request_subtype}. The requested access must be resolved before retrying."
       recommended_next_step='manual_review'
       ;;
     failed:failed)
@@ -325,7 +357,15 @@ _write_capability_request_result() {
       ;;
   esac
 
+  if [[ -n "$commit_failure_reason" ]]; then
+    result_status='failed'
+    reason="$commit_failure_reason"
+    summary="$(_result_summary_for_reason "$commit_failure_reason" 'implement')"
+    recommended_next_step="$(_recommended_next_step_for_reason "$commit_failure_reason")"
+  fi
+
   if [[ "$request_type" == 'runtime' \
+    && -z "$commit_failure_reason" \
     && "$decision_value" == 'pending' \
     && "$proof_status" == 'pending_target_runtime' \
     && "$implementation_status" == 'complete' \
@@ -348,12 +388,15 @@ _write_capability_request_result() {
     --arg branch "$branch" \
     --arg worktree "$worktree" \
     --arg commit_sha "$commit_sha" \
+    --arg assigned_base_sha "$assigned_base_sha" \
     --arg log_file "$log_file" \
     --arg agent_changelog_file "$agent_changelog_file" \
     --arg agent_lessons_file "$agent_lessons_file" \
     --arg completion_report_file "$completion_report_file" \
     --arg phase 'blocked' \
     --arg summary "$summary" \
+    --arg recommended_fix "$recommended_fix" \
+    --arg agent_fix_prompt "$agent_fix_prompt" \
     --arg recommended_next_step "$recommended_next_step" \
     --arg retry_mode "$retry_mode" \
     --arg completion_verdict 'blocked' \
@@ -380,6 +423,7 @@ _write_capability_request_result() {
       branch:$branch,
       worktree:$worktree,
       commit_sha:$commit_sha,
+      assigned_base_sha:$assigned_base_sha,
       log_file:$log_file,
       agent_changelog_file:$agent_changelog_file,
       agent_lessons_file:$agent_lessons_file,
@@ -387,6 +431,8 @@ _write_capability_request_result() {
       phase:$phase,
       attempt:$attempt,
       summary:$summary,
+      recommended_fix:$recommended_fix,
+      agent_fix_prompt:$agent_fix_prompt,
       recommended_next_step:$recommended_next_step,
       retry_mode:$retry_mode,
       completion_verdict:$completion_verdict,
@@ -450,6 +496,11 @@ _apply_result_capability_decision() {
       fi
       [[ -n "$target_runtime" ]] || return 0
       file="$(_runtime_capability_grants_file)"
+      if [[ -f "$file" ]] && jq -e 'type == "object"' "$file" > /dev/null 2>&1; then
+        jq --arg runtime "$target_runtime" '.grants = (((.grants // []) + [$runtime]) | unique)' "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        return 0
+      fi
       if [[ ! -f "$file" ]] || ! jq -e 'type == "array"' "$file" > /dev/null 2>&1; then
         printf '[]\n' > "$file"
       fi
@@ -463,11 +514,6 @@ _apply_result_capability_decision() {
 _pending_remove_id() {
   local pending_json="$1" ticket_id="$2"
   printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" 'map(select(. != $id))'
-}
-
-_pending_add_id() {
-  local pending_json="$1" ticket_id="$2"
-  printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" 'if index($id) == null then . + [$id] else . end'
 }
 
 _pending_prepend_id() {

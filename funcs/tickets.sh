@@ -30,6 +30,23 @@ _ticket_require_safe_id() {
 # consumes the canonical shape produced here.
 _normalize_ticket_json() {
   jq '
+    def decode_json_string:
+      . as $value
+      | try (("\"" + $value + "\"") | fromjson) catch $value;
+    def canonical_markdown(v):
+      (v // "" | tostring | gsub("\r\n"; "\n") | gsub("\r"; "\n")) as $raw
+      | if ($raw | contains("\n")) then $raw
+        elif (($raw | startswith("## "))
+          and (($raw | contains("\\n## "))
+            or ($raw | contains("\\\\n## "))
+            or ($raw | contains("\\n\\n## "))
+            or ($raw | contains("\\\\n\\\\n## ")))) then
+          # Decode only complete serialized Markdown documents. A bounded
+          # JSON-string decode preserves literal backslashes inside code while
+          # removing accidental adapter serialization layers.
+          reduce range(0; 4) as $pass ($raw;
+            if contains("\n") then . else decode_json_string end)
+        else $raw end;
     def arr(v):
       if v == null then []
       elif (v | type) == "array" then v
@@ -65,7 +82,7 @@ _normalize_ticket_json() {
         | {
             id: ((.id // .number // .ticket_id) | tostring),
             title: (.title // .name // "Untitled"),
-            description: (.description // .body // ""),
+            description: canonical_markdown(.description // .body // ""),
             status: (.status // "Backlog"),
             type: (.type // "Task"),
             priority: (.priority // "P2"),

@@ -1,0 +1,38 @@
+{
+  "name": "g8ldfish",
+  "version": "1.0.0",
+  "description": "Parallel coding execution orchestrator for already-defined tickets.",
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/GeekKingCloud/g8ldfish#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GeekKingCloud/g8ldfish.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GeekKingCloud/g8ldfish/issues"
+  },
+  "bin": {
+    "g8ldfish": "bin/g8ldfish.js",
+    "goldfish": "bin/g8ldfish.js",
+    "gf": "bin/g8ldfish.js",
+    "g8": "bin/g8ldfish.js"
+  },
+  "files": [
+    ".g8ldfish.example",
+    "adapters",
+    "bin",
+    "funcs",
+    "prompts",
+    "*.sh",
+    "VERSION",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "cli",
+    "agents",
+    "orchestration",
+    "automation",
+    "bash"
+  ]
+}

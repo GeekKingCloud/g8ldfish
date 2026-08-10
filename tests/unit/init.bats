@@ -41,6 +41,7 @@ teardown() {
   grep -q '^BASE_REMOTE=origin$' "$CONFIG_FILE"
   grep -q '^G8LDFISH_BRANCH=g8ldfish$' "$CONFIG_FILE"
   grep -q '^TIMEZONE="UTC"$' "$CONFIG_FILE"
+  grep -q '^VERBOSE_OUTPUT=false$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^CODING_AGENT_MODEL_DEFAULT=$' "$CONFIG_FILE"
   grep -q '^WORKER_TIMEOUT_XS=300$' "$CONFIG_FILE"
@@ -48,15 +49,32 @@ teardown() {
   grep -q '^WORKER_TIMEOUT_M=1200$' "$CONFIG_FILE"
   grep -q '^WORKER_TIMEOUT_L=1800$' "$CONFIG_FILE"
   grep -q '^WORKER_TIMEOUT_XL=2700$' "$CONFIG_FILE"
-  ! grep -q '^PROJECT_NAME=' "$CONFIG_FILE"
-  ! grep -q '^GIT_REMOTE=' "$CONFIG_FILE"
+  grep -q '^QUALITY_REVIEW_TIMEOUT=600$' "$CONFIG_FILE"
+  grep -q '^REEVALUATION_MAX_ATTEMPTS=3$' "$CONFIG_FILE"
+  grep -q '^REEVALUATION_TIMEOUT_ATTEMPT_2=420$' "$CONFIG_FILE"
 }
 
-@test "init ignores extra arguments like other no-flag commands" {
+@test "init --help prints usage without creating project state" {
   cd "$PROJECT_ROOT"
 
-  run bash "$ORCHESTRATOR_REPO/init.sh" --help --json ignored
+  run bash "$ORCHESTRATOR_REPO/init.sh" --help
   [ "$status" -eq 0 ]
-  [ -f "$CONFIG_FILE" ]
-  [[ "$output" != *"Usage:"* ]]
+  [[ "$output" == *"Usage:"* ]]
+  [[ "$output" == *"g8ldfish init"* ]]
+  [[ "$output" == *"Aliases: spawn, boot"* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
+}
+
+@test "init rejects unknown options and arguments" {
+  cd "$PROJECT_ROOT"
+
+  run bash "$ORCHESTRATOR_REPO/init.sh" --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Error: unknown option "--json".'* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
+
+  run bash "$ORCHESTRATOR_REPO/init.sh" ignored
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Error: unexpected argument "ignored".'* ]]
+  [[ ! -f "$CONFIG_FILE" ]]
 }

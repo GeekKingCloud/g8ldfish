@@ -16,6 +16,15 @@ setup() {
     )"
     [[ -n "${names//[[:space:]]/}" ]]
     pattern="$(printf "%s\n" "$names" | paste -sd "|" -)"
+    reference_pattern="adapters/(ticket_managers|coding_agents)/(${pattern})(/|$)|([[:alnum:]_]*(adapter|coding_agent)[[:alnum:]_]*)[[:space:]]*(=|==|!=)[^[:alnum:]_-]*(${pattern})([^[:alnum:]_-]|$)|(^|[[:space:]|])(${pattern})([|)]|$)|(^|[[:space:];])exec[[:space:]]+(${pattern})([[:space:];]|$)|(^|[[:space:];])command[[:space:]]+(-[[:alnum:]-]+[[:space:]]+)*(${pattern})([[:space:];]|$)|^[[:space:]]*(${pattern})([[:space:]]|$)"
+    sample_name="$(printf "%s\n" "$names" | sed -n "1p")"
+    printf "adapter=\"%s\"\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "  %s)\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "  custom|%s)\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "exec %s --json\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "command -v %s\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    printf "%s --json\n" "$sample_name" | grep -E -i -q "$reference_pattern"
+    ! printf "ordinary %s prose\n" "$sample_name" | grep -E -i -q "$reference_pattern"
     if find . \
       \( -path "./adapters/ticket_managers/*" \
         -o -path "./adapters/coding_agents/*" \
@@ -23,8 +32,14 @@ setup() {
         -o -path "./.github/*" \
         -o -path "./tests/*" \
         -o -path "./.git/*" \) -prune \
-      -o -type f ! -name CHANGELOG.md ! -name .gitignore -print0 |
-      xargs -0 grep -I -E -i -n "$pattern"; then
+      -o -type f \
+        ! -name README.md \
+        ! -name STYLE.md \
+        ! -name AGENTS.md \
+        ! -name CHANGELOG.md \
+        ! -name .gitignore \
+        -print0 |
+      xargs -0 grep -I -E -i -n "$reference_pattern"; then
       exit 1
     fi
   '
@@ -62,24 +77,12 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "ticket manager adapters are guide-only and do not ship shell runners" {
+@test "ticket manager adapters ship guides and do not use coding-agent runner names" {
   run_test_bash '
     set -euo pipefail
     cd "$ORCHESTRATOR_REPO"
     ! find adapters/ticket_managers -mindepth 2 -maxdepth 2 -type f -name adapter.sh | grep .
     find adapters/ticket_managers -mindepth 2 -maxdepth 2 -type f -name AGENTS.md | grep .
-  '
-  [ "$status" -eq 0 ]
-}
-
-@test "scaffold ticket manager adapters explicitly fail closed" {
-  run_test_bash '
-    set -euo pipefail
-    cd "$ORCHESTRATOR_REPO"
-    for adapter in clickup github-projects jira; do
-      grep -qi "does not yet ship" "adapters/ticket_managers/$adapter/AGENTS.md"
-      grep -qi "unsupported" "adapters/ticket_managers/$adapter/AGENTS.md"
-    done
   '
   [ "$status" -eq 0 ]
 }

@@ -2,12 +2,30 @@
 # install.sh — g8ldfish installer
 #
 # Usage:
-#   bash install.sh
+#   g8ldfish install [options]
+#   bash install.sh [options]  # with Bash 4.3+
+#
+# Install from the canonical repository:
+#   Linux/Git Bash:
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
+#   macOS:
+#     brew install bash jq git
+#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
+#
+# Or run directly after cloning:
+#   bash install.sh                         # Linux/Git Bash
+#   "$(brew --prefix)/bin/bash" install.sh  # macOS
+#
+# Options:
+#   --help|-h  Show install usage help and exit
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+SCRIPT_DIR="${SCRIPT_SOURCE%/*}"
+[[ "$SCRIPT_DIR" == "$SCRIPT_SOURCE" ]] && SCRIPT_DIR="."
+SCRIPT_DIR="$(cd "$SCRIPT_DIR" && pwd)"
 REPO="https://github.com/GeekKingCloud/g8ldfish.git"
 INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
@@ -29,18 +47,30 @@ require_modern_bash() {
 
 require_modern_bash
 
+show_help() {
+  awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$0"
+}
+
+safe_arg() {
+  printf '%s' "$1" |
+    LC_ALL=C sed -E $'s/\x1B\\][^\x07\x1B]*(\x07|\x1B\\\\)//g; s/\x1B[P_^X][^\x1B]*(\x1B\\\\)//g; s/\x1B\\[[0-?]*[ -/]*[@-~]//g; s/\x1B\\].*//g; s/\x1B[P_^X].*//g; s/\x1B[@-Z\\\\-_]//g; s/\x1B//g' |
+    LC_ALL=C tr '\n\t' '  ' |
+    LC_ALL=C tr -d '\000-\010\013\014\015-\037\177'
+}
+
 for arg in "$@"; do
   case "$arg" in
-    --help|-h|--json|-j|--quiet|-q)
-      printf 'Error: unknown option for install: %s\n' "$arg" >&2
+    --help|-h) show_help; exit 0 ;;
+    --json|-j|--quiet|-q)
+      printf 'Error: unknown option "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
     -*)
-      printf 'Error: unknown option for install: %s\n' "$arg" >&2
+      printf 'Error: unknown option "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
     *)
-      printf 'Error: unexpected argument for install: %s\n' "$arg" >&2
+      printf 'Error: unexpected argument "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
       ;;
   esac
@@ -54,6 +84,10 @@ shell_quote() {
 cmd_escape_path() {
   local value="${1//%/%%}"
   printf '%s' "$value"
+}
+
+is_package_install() {
+  [[ -f "$SCRIPT_DIR/package.json" && ! -d "$SCRIPT_DIR/.git" ]]
 }
 
 write_windows_cmd_wrapper() {
@@ -85,9 +119,21 @@ write_windows_cmd_wrapper() {
 
 printf '\n'
 printf '+--------------------------------------------------+\n'
-printf '|               g8ldfish — installer                   |\n'
+printf '|               g8ldfish — installer              |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
+
+if is_package_install; then
+  printf '  This looks like a package-manager install.\n'
+  printf '  g8ldfish is already installed through the package manager.\n'
+  printf '  Update or reinstall with one of:\n\n'
+  printf '    bun update -g g8ldfish\n'
+  printf '    npm update -g g8ldfish\n'
+  printf '    bun install -g g8ldfish\n'
+  printf '    npm install -g g8ldfish\n\n'
+  printf '  Run "g8ldfish init" inside a project directory to get started.\n\n'
+  exit 0
+fi
 
 # ── Dependencies ──────────────────────────────────────────────────────────────
 for _dep in bash git jq; do

@@ -6,10 +6,29 @@
 # ── Ticket Markdown Readers ───────────────────────────────────────────────────
 # These deterministic readers are the fallback path when optional agent
 # assessment is unavailable or returns invalid output.
+_ticket_canonical_markdown_text() {
+  jq -Rsr '
+    def decode_json_string:
+      . as $value
+      | try (("\"" + $value + "\"") | fromjson) catch $value;
+    (gsub("\r\n"; "\n") | gsub("\r"; "\n")) as $raw
+    | if ($raw | contains("\n")) then $raw
+      elif (($raw | startswith("## "))
+        and (($raw | contains("\\n## "))
+          or ($raw | contains("\\\\n## "))
+          or ($raw | contains("\\n\\n## "))
+          or ($raw | contains("\\\\n\\\\n## ")))) then
+        reduce range(0; 4) as $pass ($raw;
+          if contains("\n") then . else decode_json_string end)
+      else $raw end
+  '
+}
+
 _ticket_markdown_section_body() {
   local body="$1"
   local heading="$2"
 
+  body="$(printf '%s' "$body" | _ticket_canonical_markdown_text)"
   printf '%s\n' "$body" | awk -v heading="$heading" '
     $0 == heading { capture=1; next }
     capture && /^## / { exit }
@@ -229,7 +248,7 @@ _ticket_contract_assessment_json() {
   mkdir -p "$report_dir"
   jq -n \
     --slurpfile ticket "$ticket_file" \
-    --arg project_root "$PROJECT_ROOT" \
+    --arg project_root "$worktree" \
     --arg project_context_file "$(_shared_project_context_current_file)" \
     --arg project_context_metadata_file "$(_shared_project_context_metadata_file)" \
     --arg spec_file "$(_shared_spec_file)" \
@@ -318,8 +337,11 @@ _ticket_execution_policy_json() {
   local section_present='false'
   local required='false'
   local inferred='false'
+  local attempts_source='none'
+  local max_auto_repair_attempts="${MAX_FAILURES:-3}"
 
   description="$(jq -r '.description // ""' "$ticket_file")"
+  description="$(printf '%s' "$description" | _ticket_canonical_markdown_text)"
   section_body="$(_ticket_markdown_section_body "$description" "## Execution Policy")"
 
   if [[ -n "${section_body//[[:space:]]/}" ]]; then
@@ -328,6 +350,12 @@ _ticket_execution_policy_json() {
     continue_policy="$(_ticket_markdown_field_value "$description" "## Execution Policy" "Continue Policy")"
     proof_auto_repair_attempts="$(_ticket_markdown_field_value "$description" "## Execution Policy" "Proof Auto-Repair Attempts")"
     required='true'
+    if [[ "$proof_auto_repair_attempts" =~ ^[0-9]+$ ]]; then
+      attempts_source='explicit'
+    else
+      attempts_source='safe_default'
+      proof_auto_repair_attempts='1'
+    fi
   fi
 
   if [[ "$required" != 'true' ]] && _ticket_requires_verification_contract "$ticket_file"; then
@@ -339,10 +367,18 @@ _ticket_execution_policy_json() {
     ticket_model='single_ticket_phased'
     continue_policy='allow_non_proof_dependents'
     proof_auto_repair_attempts='1'
+    attempts_source='inferred'
   elif [[ "$section_present" != 'true' ]]; then
     ticket_model=''
     continue_policy=''
     proof_auto_repair_attempts='0'
+    attempts_source='none'
+  fi
+
+  [[ "$max_auto_repair_attempts" =~ ^[1-9][0-9]*$ ]] || max_auto_repair_attempts=3
+  if [[ "$proof_auto_repair_attempts" =~ ^[0-9]+$ ]] && (( proof_auto_repair_attempts > max_auto_repair_attempts )); then
+    proof_auto_repair_attempts="$max_auto_repair_attempts"
+    attempts_source="${attempts_source}_bounded"
   fi
 
   jq -nc \
@@ -352,12 +388,14 @@ _ticket_execution_policy_json() {
     --arg ticket_model "$ticket_model" \
     --arg continue_policy "$continue_policy" \
     --arg proof_auto_repair_attempts "$proof_auto_repair_attempts" \
+    --arg proof_auto_repair_attempts_source "$attempts_source" \
     '{
       required: $required,
       section_present: $section_present,
       inferred: $inferred,
       ticket_model: $ticket_model,
       continue_policy: $continue_policy,
+      proof_auto_repair_attempts_source: $proof_auto_repair_attempts_source,
       proof_auto_repair_attempts: (
         if ($proof_auto_repair_attempts | test("^[0-9]+$")) then
           ($proof_auto_repair_attempts | tonumber)
@@ -576,11 +614,13 @@ _default_spec_reevaluation_json() {
   local status="${1:-failed}"
   local summary_text="${2:-Spec reevaluation did not complete cleanly.}"
   local pr_summary="${3:-The integrated branch still needs manual spec reevaluation before it is ready for a trustworthy PR.}"
+  local validation_status="${4:-}"
 
   jq -nc \
     --arg status "$status" \
     --arg summary_text "$summary_text" \
     --arg pr_summary "$pr_summary" \
+    --arg validation_status "$validation_status" \
     '{
       status: $status,
       goal_accomplished: ($status == "accomplished"),
@@ -588,7 +628,7 @@ _default_spec_reevaluation_json() {
       why_not: (if $status == "accomplished" then [] else [$summary_text] end),
       evidence: [],
       pr_summary: $pr_summary
-    }'
+    } + (if $validation_status == "" then {} else {validation_status:$validation_status} end)'
 }
 
 _read_spec_reevaluation_json() {
@@ -598,24 +638,27 @@ _read_spec_reevaluation_json() {
     _default_spec_reevaluation_json \
       'failed' \
       'Spec reevaluation did not produce its JSON report.' \
-      'Spec reevaluation did not finish cleanly, so the PR draft should call that out before merging.'
+      'Spec reevaluation did not finish cleanly, so the PR draft should call that out before merging.' \
+      'missing_json'
     return 0
   fi
 
   if ! jq -e '
-    (.status == "accomplished" or .status == "partially_accomplished" or .status == "not_accomplished" or .status == "failed" or .status == "not_run")
+    (.status == "accomplished" or .status == "partially_accomplished" or .status == "not_accomplished" or .status == "unconfirmed" or .status == "failed" or .status == "not_run")
     and (.goal_accomplished | type == "boolean")
     and (.summary | type == "string")
     and (.why_not | type == "array")
     and (.evidence | type == "array")
     and (.pr_summary | type == "string")
+    and ((.status == "accomplished") == (.goal_accomplished == true))
     and all(.why_not[]?; type == "string")
     and all(.evidence[]?; type == "string")
   ' "$report_file" > /dev/null 2>&1; then
     _default_spec_reevaluation_json \
       'failed' \
       'Spec reevaluation wrote invalid JSON.' \
-      'The reevaluation artifact was invalid, so the PR draft should not claim the spec is met.'
+      'The reevaluation artifact was invalid, so the PR draft should not claim the spec is met.' \
+      'invalid_json'
     return 0
   fi
 
@@ -711,6 +754,12 @@ _write_recovery_plan_from_json() {
     printf -- '- Status: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.status')"
     printf -- '- Failure mode: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.failure_mode')"
     printf -- '- Summary: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.summary')"
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.error // empty')" != '' ]]; then
+      printf -- '- Error: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.error')"
+    fi
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix // empty')" != '' ]]; then
+      printf -- '- Recommended fix: %s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.recommended_fix')"
+    fi
     printf '\n## Unmet Goals\n\n'
     if [[ "$(printf '%s\n' "$recovery_json" | jq '.unmet_goals | length')" -gt 0 ]]; then
       printf '%s\n' "$recovery_json" | jq -r '.unmet_goals[] | "- " + .'
@@ -728,6 +777,10 @@ _write_recovery_plan_from_json() {
       printf '%s\n' "$recovery_json" | jq -r '.repairs[] | "- " + .'
     else
       printf -- '- No automatic repair actions were deemed safe.\n'
+    fi
+    if [[ "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt // empty')" != '' ]]; then
+      printf '\n## Agent Fix Prompt\n\n'
+      printf '%s\n' "$(printf '%s\n' "$recovery_json" | jq -r '.agent_fix_prompt')"
     fi
   } > "$report_file"
 }
@@ -756,7 +809,7 @@ _completion_assessment_json() {
   mkdir -p "$report_dir"
   jq -n \
     --slurpfile ticket "$ticket_file" \
-    --arg project_root "$PROJECT_ROOT" \
+    --arg project_root "$assessment_worktree" \
     --arg worktree "$assessment_worktree" \
     --arg completion_report_file "$report_file" \
     --arg project_context_file "$(_shared_project_context_current_file)" \
@@ -795,6 +848,7 @@ _completion_contract_gate_json() {
   local ticket_file="$1"
   local report_file="$2"
   local assessment_worktree="${3:-${INTEGRATION_DIR:-$PROJECT_ROOT}}"
+  local frozen_verification_contract="${4:-}"
   local verification_contract=""
   local completion_report=""
   local phase_meta_json=""
@@ -820,11 +874,19 @@ _completion_contract_gate_json() {
   local status=''
   local reason=''
   local summary=''
+  local recommended_fix=''
+  local agent_fix_prompt=''
   local recommended_next_step=''
   local deterministic_gate_json=''
   local completion_assessment_json=''
 
-  verification_contract="$(_ticket_verification_contract_json "$ticket_file")"
+  if [[ -n "$frozen_verification_contract" ]]; then
+    jq -e 'type == "object"' >/dev/null 2>&1 <<< "$frozen_verification_contract" \
+      || _error 'Completion gate received an invalid frozen verification contract.'
+    verification_contract="$(printf '%s\n' "$frozen_verification_contract" | jq -c '.')"
+  else
+    verification_contract="$(_ticket_verification_contract_json "$ticket_file")"
+  fi
   completion_report="$(_read_completion_report_json "$report_file")"
   phase_meta_json="$(_completion_phase_metadata_json "$completion_report" "$verification_contract")"
   host_runtime="$(_current_host_runtime)"
@@ -933,7 +995,7 @@ _completion_contract_gate_json() {
         status='failed'
         reason='product_behavior_failed'
         summary='Target-runtime proof ran, but the actual product behavior did not satisfy the ticket promise.'
-        recommended_next_step='manual_review'
+        recommended_next_step='retry_continue'
         proof_status='failed'
         ;;
       *)
@@ -972,7 +1034,7 @@ _completion_contract_gate_json() {
       reason='acceptance_incomplete'
       summary='Completion report did not satisfy acceptance, proof, or cleanup obligations.'
     fi
-    recommended_next_step='manual_review'
+    recommended_next_step='retry_continue'
   fi
 
   if [[ "$status" != 'blocked' && "$status" != 'failed' ]]; then
@@ -999,18 +1061,21 @@ _completion_contract_gate_json() {
       unmet_acceptance:$unmet_acceptance,
       unmet_proof:$unmet_proof
     }')"
-  if [[ "$status" == 'success' || "$reason" == 'acceptance_incomplete' ]]; then
+  if [[ "$status" == 'success' || "$reason" == 'acceptance_incomplete' || "$reason" == 'product_behavior_failed' ]]; then
     completion_assessment_json="$(_completion_assessment_json "$ticket_file" "$report_file" "$verification_contract" "$completion_report" "$deterministic_gate_json" "$assessment_worktree")"
   else
     completion_assessment_json="$(_agent_task_completion_default_json)"
   fi
   if [[ "$(printf '%s\n' "$completion_assessment_json" | jq -r '.ok // false')" == 'true' ]]; then
-    local assessed_status assessed_reason assessed_summary assessed_next_step assessed_proof_status
+    local assessed_status assessed_reason_code assessed_reason assessed_summary assessed_recommended_fix assessed_agent_fix_prompt assessed_next_step assessed_proof_status
     local assessed_acceptance_unmet assessed_proof_unmet
 
     assessed_status="$(printf '%s\n' "$completion_assessment_json" | jq -r '.status')"
+    assessed_reason_code="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason_code // empty')"
     assessed_reason="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason // empty')"
     assessed_summary="$(printf '%s\n' "$completion_assessment_json" | jq -r '.summary // empty')"
+    assessed_recommended_fix="$(printf '%s\n' "$completion_assessment_json" | jq -r '.recommended_fix // empty')"
+    assessed_agent_fix_prompt="$(printf '%s\n' "$completion_assessment_json" | jq -r '.agent_fix_prompt // empty')"
     assessed_next_step="$(printf '%s\n' "$completion_assessment_json" | jq -r '.recommended_next_step // empty')"
     assessed_proof_status="$(printf '%s\n' "$completion_assessment_json" | jq -r '.proof_status // empty')"
     assessed_acceptance_unmet="$(printf '%s\n' "$completion_assessment_json" | jq -c '.unmet_acceptance // []')"
@@ -1020,13 +1085,54 @@ _completion_contract_gate_json() {
     proof_unmet="$(jq -nc --argjson current "$proof_unmet" --argjson assessed "$assessed_proof_unmet" '($current + $assessed) | unique')"
     if [[ "$status" == 'success' && ( "$assessed_status" == 'blocked' || "$assessed_status" == 'failed' ) ]]; then
       status="$assessed_status"
-      reason="${assessed_reason:-acceptance_incomplete}"
-      summary="${assessed_summary:-Completion assessment found unresolved acceptance or proof risk.}"
+      reason="$assessed_reason_code"
+      summary="${assessed_summary:-${assessed_reason:-Completion assessment found unresolved acceptance or proof risk.}}"
+      recommended_fix="$assessed_recommended_fix"
+      agent_fix_prompt="$assessed_agent_fix_prompt"
       recommended_next_step="${assessed_next_step:-manual_review}"
       if [[ -n "$assessed_proof_status" ]]; then
         proof_status="$assessed_proof_status"
       fi
+    elif [[ "$status" == 'failed' \
+      && ( "$reason" == 'acceptance_incomplete' || "$reason" == 'product_behavior_failed' ) \
+      && "$assessed_status" == 'failed' \
+      && ( "$assessed_reason_code" == 'acceptance_incomplete' || "$assessed_reason_code" == 'product_behavior_failed' ) ]]; then
+      reason="$assessed_reason_code"
+      summary="${assessed_summary:-${assessed_reason:-$summary}}"
+      recommended_fix="$assessed_recommended_fix"
+      agent_fix_prompt="$assessed_agent_fix_prompt"
+      recommended_next_step="${assessed_next_step:-retry_continue}"
+      if [[ -n "$assessed_proof_status" ]]; then
+        proof_status="$assessed_proof_status"
+      fi
     fi
+  fi
+
+  if [[ "$status" != 'success' && -z "$recommended_fix" ]]; then
+    case "$reason" in
+      product_behavior_failed)
+        recommended_fix='Correct the product behavior described below, add a regression check for the uncovered case, and retry the ticket.'
+        ;;
+      acceptance_incomplete)
+        recommended_fix='Complete the unmet acceptance requirements, record concrete verification evidence, and retry the ticket.'
+        ;;
+      proof_harness_failure|proof_inconclusive)
+        recommended_fix='Repair or strengthen the proof path, then rerun verification without replacing real runtime evidence with a stub or replay.'
+        ;;
+      *)
+        recommended_fix='Resolve the reported blocker, verify the affected behavior, and retry the ticket.'
+        ;;
+    esac
+  fi
+  if [[ "$status" != 'success' && -z "$agent_fix_prompt" ]]; then
+    local ticket_id ticket_title assessment_detail unmet_acceptance_text unmet_proof_text
+    ticket_id="$(jq -r '.id // "unknown"' "$ticket_file")"
+    ticket_title="$(jq -r '.title // "Untitled ticket"' "$ticket_file")"
+    assessment_detail="$(printf '%s\n' "$completion_assessment_json" | jq -r '.reason // empty')"
+    unmet_acceptance_text="$(printf '%s\n' "$acceptance_unmet" | jq -r 'if length == 0 then "None recorded." else map("- " + .) | join("\n") end')"
+    unmet_proof_text="$(printf '%s\n' "$proof_unmet" | jq -r 'if length == 0 then "None recorded." else map("- " + .) | join("\n") end')"
+    agent_fix_prompt="$(printf 'Fix g8ldfish ticket %s: %s.\n\nWhat happened:\n%s\n\nDetailed assessment:\n%s\n\nUnmet acceptance:\n%s\n\nUnmet proof:\n%s\n\nMake the smallest product or proof-harness correction that resolves this failure. Add a durable regression check for the uncovered case, rerun the required verification, and report only evidence you actually observed.' \
+      "$ticket_id" "$ticket_title" "$summary" "${assessment_detail:-No additional assessment detail was recorded.}" "$unmet_acceptance_text" "$unmet_proof_text")"
   fi
 
   jq -n \
@@ -1034,6 +1140,8 @@ _completion_contract_gate_json() {
     --arg reason "$reason" \
     --arg phase "$(if [[ "$status" == 'blocked' ]]; then printf 'blocked'; else printf 'verify'; fi)" \
     --arg summary "$summary" \
+    --arg recommended_fix "$recommended_fix" \
+    --arg agent_fix_prompt "$agent_fix_prompt" \
     --arg recommended_next_step "$recommended_next_step" \
     --arg completion_verdict "${completion_verdict:-incomplete}" \
     --arg proof_status "$proof_status" \
@@ -1054,6 +1162,8 @@ _completion_contract_gate_json() {
       reason:$reason,
       phase:$phase,
       summary:$summary,
+      recommended_fix:(if $recommended_fix == "" then null else $recommended_fix end),
+      agent_fix_prompt:(if $agent_fix_prompt == "" then null else $agent_fix_prompt end),
       recommended_next_step:$recommended_next_step,
       completion_verdict:$completion_verdict,
       proof_status:$proof_status,
