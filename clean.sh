@@ -116,6 +116,16 @@ if [[ "$(printf '%s\n' "$protected_run_ids_json" | jq 'length')" -gt 0 ]]; then
   _clean_assert_no_unregistered_kept_processes "$protected_run_ids_json"
 fi
 
+protected_ticket_ids_json='[]'
+if _rerun_has_unresolved_transaction_for_runs "$run_ids_json"; then
+  while IFS= read -r protected_run_id; do
+    [[ -n "$protected_run_id" ]] || continue
+    protected_cohort_ids_json="$(_clean_ticket_evidence_ids_json "$protected_run_id")"
+    protected_ticket_ids_json="$(jq -nc --argjson existing "$protected_ticket_ids_json" --argjson ids "$protected_cohort_ids_json" '$existing + $ids | unique')"
+  done < <(printf '%s\n' "$protected_run_ids_json" | _jq_text '.[]')
+fi
+_rerun_recover_incomplete_transactions destructive_clean "$protected_run_ids_json" "$protected_ticket_ids_json" "$run_ids_json"
+
 stale_process_records_json="$(_cleanup_stale_registered_project_processes_json "$protected_run_ids_json")"
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 
@@ -165,8 +175,8 @@ if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   printf '%s\n' "$CLEAN_SUMMARY_JSON"
 else
   print_banner 'g8ldfish clean'
-  print_field 'Protected runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r 'if (.protected_run_ids | length) == 0 then "-" else (.protected_run_ids | join(", ")) end')"
-  print_field 'Runs cleaned' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.run_ids | join(", ")')"
-  print_field 'Archived runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.archived_runs_count')"
-  print_field 'Deleted branches' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.deleted_branches | join(", ")')"
+  print_field 'Protected runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r 'if (.protected_run_ids | length) == 0 then "-" else (.protected_run_ids | join(", ")) end')" 16
+  print_field 'Runs cleaned' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.run_ids | join(", ")')" 16
+  print_field 'Archived runs' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.archived_runs_count')" 16
+  print_field 'Deleted branches' "$(printf '%s\n' "$CLEAN_SUMMARY_JSON" | jq -r '.actions.deleted_branches | join(", ")')" 16
 fi

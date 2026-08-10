@@ -79,6 +79,7 @@ JSON
 
   run_recovery_helper '
     export INTEGRATION_BRANCH=g8ldfish_440
+    _write_run_ticket_cohort "[]" "[]"
     _write_run_metadata
     jq -c ".retry" "$RUN_DIR/run.json"
   '

@@ -24,5 +24,6 @@ print_section() {
 print_field() {
   local label="$1"
   local value="${2:-}"
-  _outf '  %-18s  %s\n' "$label" "$value"
+  local width="${3:-${#label}}"
+  _outf '  %-*s  %s\n' "$width" "$label" "$value"
 }

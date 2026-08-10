@@ -35,7 +35,7 @@ _acquire_project_command_lock init
 _load_config
 
 print_banner 'g8ldfish init'
-print_field 'Project root' "$PROJECT_ROOT"
-print_field 'Config root' "$CONFIG_ROOT"
+print_field 'Project root' "$PROJECT_ROOT" 12
+print_field 'Config root' "$CONFIG_ROOT" 12
 printf '\n'
 _out '  Next: edit .g8ldfish/project_context.md and .g8ldfish/spec/spec.md.'

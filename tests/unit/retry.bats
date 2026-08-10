@@ -27,9 +27,10 @@ write_failed_run_summary() {
     git -C "$PROJECT_ROOT" branch "$integration_branch" main
   fi
   tickets_json="$(jq -c --argjson ids "$ids_json" '
-    [.tickets[]
+    [$ids[] as $wanted
+      | .tickets[]
       | (.id | tostring) as $id
-      | select(($ids | index($id)) != null)
+      | select($id == $wanted)
       | {id:$id,title:(.title // ""),status:"Ready",failure_count:0,approval_entry:null}]
   ' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")"
   jq -n \
@@ -68,6 +69,30 @@ write_failed_run_summary() {
     > "$ORCHESTRATOR_ROOT/runs/$run_id/summary.json"
 }
 
+@test "direct internal retry launch is rejected without an authenticated handoff" {
+  run env G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_CONSUMED=true \
+    bash "$ORCHESTRATOR_REPO/run.sh" --g8ldfish-internal-retry-launch --quiet --json
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"requires an authenticated retry command handoff"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "run snapshot cleanup marker cannot delete an unrelated file" {
+  victim="$TEST_ROOT/unrelated-snapshot-victim.txt"
+  printf 'keep\n' > "$victim"
+
+  run env \
+    G8LDFISH_RUN_SCRIPT_SNAPSHOT=true \
+    G8LDFISH_RUN_SNAPSHOT_FILE="$victim" \
+    G8LDFISH_RUN_SOURCE_DIR="$ORCHESTRATOR_REPO" \
+    bash "$ORCHESTRATOR_REPO/run.sh" --help
+
+  [ "$status" -eq 0 ]
+  [ -f "$victim" ]
+  [ "$(cat "$victim")" = "keep" ]
+}
+
 @test "retry rejects unknown options" {
   run bash "$ORCHESTRATOR_REPO/retry.sh" --not-a-real-option
 
@@ -84,7 +109,7 @@ write_failed_run_summary() {
 
 @test "retry carries the source run integration commit into the fresh run" {
   local source_sha invocation_log
-  invocation_log="$ORCHESTRATOR_ROOT/retry-lineage-workers.log"
+  invocation_log="$TEST_ROOT/retry-lineage-workers.log"
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFY_CMD="true"
 MAX_FAILURES=1
@@ -97,7 +122,7 @@ EOF
 JSON
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
-printf '%s|%s\n' "$ORCHESTRATOR_RUN_ID" "$ORCHESTRATOR_TICKET_ID" >> "$ORCHESTRATOR_PROJECT_ROOT/.g8ldfish/internal/orchestrator/retry-lineage-workers.log"
+printf '%s|%s\n' "$ORCHESTRATOR_RUN_ID" "$ORCHESTRATOR_TICKET_ID" >> "$TEST_ROOT/retry-lineage-workers.log"
 case "$ORCHESTRATOR_TICKET_ID" in
   1)
     printf 'foundation from run 001\n' > foundation.txt
@@ -564,7 +589,7 @@ JSON
   [[ "$output" == *"Retry source run 001 checked 2 ticket(s): 2 moved to Ready, 0 already Ready, 0 failure counter(s) cleared, 0 approval hold(s) cleared, 0 size bump(s)."* ]]
   [[ "$output" == *"Cleanup checked process/artifact state: 0 registered process record(s), 0 unregistered runtime process(es), run artifact archive: skipped (0), branch cleanup: skipped (0)."* ]]
   [[ "$output" == *"Retry prepared 2 ticket(s) from run 001; launching fresh run 002."* ]]
-  [[ "$output" == *"Starting orchestration (parallel=1, verification=medium, ticket_scope=1,2)."* ]]
+  [[ "$output" == *"Starting orchestration (parallel=1, verification=low, ticket_scope=1,2)."* ]]
   [[ "$output" == *"Loading 2 ticket detail(s) for this run."* ]]
   [[ "$output" != *"selected="* ]]
   [[ "$output" != *"Preparing ticket #1"* ]]
@@ -575,6 +600,9 @@ JSON
 }
 
 @test "retry surfaces adapter list failures without jq follow-on errors" {
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"adapter failure","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
   write_failed_run_summary 001 1
   export ORCHESTRATOR_TEST_ADAPTER_LIST_ERROR='adapter list unavailable'
 
@@ -815,7 +843,7 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
 }
 
-@test "retry rejects a missing declared ticket cohort before mutation" {
+@test "retry rejects a missing canonical ticket cohort before mutation" {
   write_backlog <<'JSON'
 {"tickets":[
   {"id":1,"title":"missing cohort source","description":"one","status":"Backlog","priority":"P1","size":"S"}
@@ -824,6 +852,7 @@ JSON
   write_failed_run_summary 001 1
   jq '.ticket_cohort_file = ".g8ldfish/internal/orchestrator/runs/001/ticket-cohort.json"' "$ORCHESTRATOR_ROOT/runs/001/run.json" > "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp"
   mv "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/run.json"
+  rm "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
 
   run bash "$ORCHESTRATOR_REPO/retry.sh" 001 --quiet --json
   [ "$status" -eq 1 ]
@@ -884,8 +913,7 @@ JSON
   run _clean_ticket_cohort_ids_json 001
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "20,3,10" ]
-  run _run_retry_prep
-  [ "$status" -eq 0 ]
+  _run_retry_prep
   [ "$(printf '%s\n' "$RETRY_SUMMARY_JSON" | jq -r '[.tickets[].id] | join(",")')" = "3,20,10" ]
 }
 

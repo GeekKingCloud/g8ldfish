@@ -26,7 +26,12 @@ _restore_recoverable_proof_blocked_tickets() {
     result_file="$RUN_DIR/results/${ticket_id}.json"
     [[ -f "$ticket_file" && -f "$result_file" ]] || continue
 
-    execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
+    if ! execution_policy_json="$(jq -ce --arg id "$ticket_id" '.tickets[$id].execution_policy | select(type == "object")' "$state_file" 2>/dev/null)"; then
+      if ! execution_policy_json="$(jq -ce '.execution_policy | select(type == "object")' "$result_file" 2>/dev/null)"; then
+        _run_logf 'Ticket #%s has no immutable saved execution policy; proof-repair recovery remains disabled.' "$ticket_id"
+        continue
+      fi
+    fi
     allowed="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
     policy_source="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts_source // "unknown"')"
     used="$(_state_get_ticket_proof_auto_repair_count "$ticket_id")"
@@ -541,7 +546,16 @@ _execute_worker_job() {
   prompt_file="$RUN_DIR/tickets/${ticket_id}.attempt-${attempt}.prompt.md"
   log_file="$RUN_DIR/logs/${ticket_id}.attempt-${attempt}.log"
   completion_report_file="$RUN_DIR/notes/${ticket_id}.attempt-${attempt}.completion.json"
-  verification_contract_json="$(_ticket_verification_contract_json "$ticket_file")"
+  if [[ -n "${G8LDFISH_SCHEDULED_VERIFICATION_CONTRACT_JSON:-}" ]]; then
+    verification_contract_json="$(printf '%s\n' "$G8LDFISH_SCHEDULED_VERIFICATION_CONTRACT_JSON" | jq -ce 'select(type == "object")')" \
+      || _error "Ticket #$ticket_id received an invalid frozen verification contract."
+  else
+    verification_contract_json="$(_ticket_verification_contract_json "$ticket_file")"
+  fi
+  if [[ -n "${G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID:-}" ]] \
+    && [[ "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$ticket_file" 2>/dev/null || true)" != "$G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID" ]]; then
+    _error "Ticket #$ticket_id contract snapshot changed during coordinator-owned contract assessment."
+  fi
   completion_report_json="$(_default_completion_report_json "Completion report missing.")"
   completion_verdict='incomplete'
   proof_status='not_required'
@@ -682,6 +696,10 @@ _execute_worker_job() {
   selected_coding_agent="$(printf '%s\n' "$coding_agent_selection_json" | jq -r '.adapter')"
   selected_coding_agent_model="$(printf '%s\n' "$coding_agent_selection_json" | jq -r '.model // empty')"
   orchestrator_brief_json="$(_orchestrator_brief_json "$ticket_file" "$worktree" "$attempt" "$retry_mode" "$execution_phase" "$previous_result_file" "$verification_contract_json" "$coding_agent_selection_json")"
+  if [[ -n "${G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID:-}" ]] \
+    && [[ "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$ticket_file" 2>/dev/null || true)" != "$G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID" ]]; then
+    _error "Ticket #$ticket_id contract snapshot changed during coordinator-owned brief generation."
+  fi
   orchestrator_brief_file="$(printf '%s\n' "$orchestrator_brief_json" | jq -r '.output_file // empty')"
   worker_start_epoch="$(date -u +%s)"
   worker_started_at="$(_timestamp_at_epoch "$worker_start_epoch")"
@@ -704,6 +722,16 @@ _execute_worker_job() {
     worker_rc=$?
   fi
   unset ORCHESTRATOR_ASSIGNED_BASE_SHA
+  if [[ -n "${G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID:-}" ]] \
+    && [[ "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$ticket_file" 2>/dev/null || true)" != "$G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID" ]]; then
+    worker_rc=65
+    status='failed'
+    reason='ticket_contract_changed'
+    summary='The worker changed its coordinator-owned ticket contract snapshot, so Goldfish rejected the attempt.'
+    failure_error='The worker changed its immutable ticket contract snapshot during execution.'
+    failure_recommended_fix='Restore the ticket contract and rerun without changing coordinator-owned ticket metadata.'
+    failure_agent_fix_prompt="Implement ticket $ticket_id without modifying its Goldfish ticket contract snapshot, then rerun the required verification."
+  fi
   if [[ "$execution_phase" == 'proof_verify' ]] \
     && ! _proof_verify_worktree_is_immutable "$worktree" "$proof_target_sha"; then
     proof_worktree_mutated='true'
@@ -852,7 +880,7 @@ _execute_worker_job() {
       _run_logf 'Worker ticket #%s local verification finished with exit code %s.' "$ticket_id" "$verify_rc"
     fi
     if [[ "$verify_rc" -eq 0 ]]; then
-      contract_gate_json="$(_completion_contract_gate_json "$ticket_file" "$completion_report_file" "$worktree")"
+      contract_gate_json="$(_completion_contract_gate_json "$ticket_file" "$completion_report_file" "$worktree" "$verification_contract_json")"
       status="$(printf '%s\n' "$contract_gate_json" | jq -r '.status')"
       reason="$(printf '%s\n' "$contract_gate_json" | jq -r '.reason // ""')"
       summary="$(printf '%s\n' "$contract_gate_json" | jq -r '.summary // ""')"
@@ -1700,10 +1728,12 @@ _worker_batch_activity_stop() {
 _run_orchestration() {
   local tickets_csv="$1" max_parallel="$2"
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
-  local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor
+  local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor unscheduled_proof_blocked_ids
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
   local ticket_id ticket_file result_file worker_done_file attempt state_attempt previous_attempt retry_mode previous_result_file execution_phase retry_context_file
+  local recovered_execution_policy_json recovered_ticket_contract_oid scheduled_ticket_snapshot scheduled_ticket_snapshot_dir
+  local scheduled_execution_policy_json scheduled_verification_contract_json scheduled_ticket_contract_oid
   local backlog_complete rolled_up_branch summary_processed_json summary_failed_json summary_blocked_json adapter_sync_recovered_count
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
@@ -1757,6 +1787,18 @@ _run_orchestration() {
   fi
   pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
   pending_json="$(_pending_prioritize_scheduled_proof_repairs "$pending_json" "$scheduled_proof_repair_ids")"
+  unscheduled_proof_blocked_ids='[]'
+  if [[ -f "$(_run_state_file)" ]]; then
+    unscheduled_proof_blocked_ids="$(jq -c '[
+      .tickets // {} | to_entries[]
+      | select(.value.phase == "blocked")
+      | select(.value.next_action == "proof_blocked")
+      | select(.value.provisional_integration == true)
+      | select((.value.proof_auto_repair_scheduled // false) == false)
+      | .key
+    ]' "$(_run_state_file)")"
+    pending_json="$(jq -nc --argjson pending "$pending_json" --argjson blocked "$unscheduled_proof_blocked_ids" '[$pending[] as $id | select($blocked | index($id) == null) | $id]')"
+  fi
   pending_count="$(printf '%s\n' "$pending_json" | jq 'length')"
   _write_run_ticket_cohort "$tickets_json" "$pending_json"
   # Run identity must survive capability preflight and no-ready exits. Those
@@ -1855,8 +1897,10 @@ _run_orchestration() {
   while IFS= read -r ticket_id; do
     [[ -n "$ticket_id" ]] || continue
     ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
-    _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
-    _state_register_ticket "$ticket_file" 'queued' 'await_ready'
+    if [[ ! -f "$ticket_file" ]]; then
+      _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
+    fi
+    _state_register_ticket "$ticket_file" 'queued' 'await_ready' 0 "$(_ticket_execution_policy_json "$ticket_file")"
     _run_verbose_logf 'Queued ticket #%s.' "$ticket_id"
   done < <(printf '%s\n' "$pending_json" | jq -r '.[]' | tr -d '\r')
   _write_run_metadata
@@ -1943,10 +1987,17 @@ _run_orchestration() {
     # reconciled after the whole batch exits.
     for ticket_id in "${batch_ids[@]}"; do
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
-      _adapter_operation_write_ticket_file "$ticket_id" "$ticket_file"
       result_file="$RUN_DIR/results/${ticket_id}.json"
       if [[ -f "$result_file" && "$(jq -r '.recovered_candidate // false' "$result_file")" == 'true' ]]; then
         attempt="$(jq -r '.attempt // 1' "$result_file")"
+        recovered_execution_policy_json="$(jq -ce --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt].execution_policy | select(type == "object")' "$(_run_state_file)" 2>/dev/null)" \
+          || _error "Recovered ticket #$ticket_id is missing its frozen execution policy for attempt $attempt."
+        recovered_ticket_contract_oid="$(jq -re --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt].ticket_contract_oid | select(type == "string" and test("^[0-9a-fA-F]{40,64}$"))' "$(_run_state_file)" 2>/dev/null)" \
+          || _error "Recovered ticket #$ticket_id is missing its frozen contract identity for attempt $attempt."
+        _result_update "$result_file" \
+          --argjson policy "$recovered_execution_policy_json" \
+          --arg ticket_contract_oid "$recovered_ticket_contract_oid" \
+          '.execution_policy = $policy | .ticket_contract_oid = $ticket_contract_oid'
         worker_actor="$(_adapter_operation_mutation_actor_from_ticket_id "$ticket_id")"
         _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
         worker_done_file="$RUN_DIR/tmp/worker-status/${ticket_id}.attempt-${attempt}.done"
@@ -1990,9 +2041,70 @@ _run_orchestration() {
       _adapter_operation_set_ticket_status "$ticket_id" "$in_progress_status" "$worker_actor"
       worker_done_file="$RUN_DIR/tmp/worker-status/${ticket_id}.attempt-${attempt}.done"
       rm -f "$worker_done_file"
+      scheduled_ticket_snapshot_dir="$RUN_DIR/tmp/ticket-contracts"
+      _path_has_symlink_component_below_project "$scheduled_ticket_snapshot_dir" \
+        && _error "Refusing to create the authoritative ticket-contract snapshot through a symbolic-link path: $scheduled_ticket_snapshot_dir"
+      [[ ! -L "$scheduled_ticket_snapshot_dir" ]] \
+        || _error "Refusing to create the authoritative ticket-contract snapshot in a symbolic-link directory: $scheduled_ticket_snapshot_dir"
+      mkdir -p "$scheduled_ticket_snapshot_dir"
+      _path_has_symlink_component_below_project "$scheduled_ticket_snapshot_dir" \
+        && _error "The authoritative ticket-contract snapshot directory became linked during creation: $scheduled_ticket_snapshot_dir"
+      scheduled_ticket_snapshot="$scheduled_ticket_snapshot_dir/${ticket_id}.attempt-${attempt}.json"
+      [[ ! -e "$scheduled_ticket_snapshot" && ! -L "$scheduled_ticket_snapshot" ]] \
+        || _error "Ticket #$ticket_id contract snapshot path is already occupied."
+      (umask 077; cp "$ticket_file" "$scheduled_ticket_snapshot") \
+        || _error "Could not snapshot the authoritative contract for ticket #$ticket_id."
+      chmod 400 "$scheduled_ticket_snapshot" \
+        || _error "Could not seal the authoritative contract snapshot for ticket #$ticket_id."
+      scheduled_ticket_contract_oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$scheduled_ticket_snapshot")"
+      if jq -e --arg id "$ticket_id" '.tickets[$id].ticket_contract_oid | type == "string" and length > 0' "$(_run_state_file)" >/dev/null 2>&1; then
+        [[ "$(jq -r --arg id "$ticket_id" '.tickets[$id].ticket_contract_oid' "$(_run_state_file)")" == "$scheduled_ticket_contract_oid" ]] \
+          || _error "Ticket #$ticket_id contract changed between attempts; refusing to reopen its verification or execution policy."
+        scheduled_execution_policy_json="$(jq -ce --arg id "$ticket_id" '.tickets[$id].execution_policy | select(type == "object")' "$(_run_state_file)")" \
+          || _error "Ticket #$ticket_id is missing its frozen execution policy."
+        scheduled_verification_contract_json="$(jq -ce --arg id "$ticket_id" '.tickets[$id].verification_contract | select(type == "object")' "$(_run_state_file)")" \
+          || _error "Ticket #$ticket_id is missing its frozen verification contract."
+      else
+        if jq -e --arg id "$ticket_id" '.tickets[$id].execution_policy | type == "object"' "$(_run_state_file)" >/dev/null 2>&1; then
+          scheduled_execution_policy_json="$(jq -c --arg id "$ticket_id" '.tickets[$id].execution_policy' "$(_run_state_file)")"
+        elif [[ -n "$previous_result_file" && -f "$previous_result_file" ]] \
+          && jq -e '.execution_policy | type == "object"' "$previous_result_file" >/dev/null 2>&1; then
+          scheduled_execution_policy_json="$(jq -c '.execution_policy' "$previous_result_file")"
+        else
+          scheduled_execution_policy_json="$(_ticket_execution_policy_json "$scheduled_ticket_snapshot")"
+        fi
+        scheduled_verification_contract_json="$(_ticket_verification_contract_json "$scheduled_ticket_snapshot")"
+      fi
+      [[ "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$scheduled_ticket_snapshot" 2>/dev/null || true)" == "$scheduled_ticket_contract_oid" ]] \
+        || _error "Ticket #$ticket_id contract snapshot changed during coordinator-owned contract assessment."
+      _state_record_ticket_contract_snapshot "$ticket_id" "$attempt" "$scheduled_ticket_contract_oid" "$scheduled_verification_contract_json" "$scheduled_execution_policy_json"
       (
         worker_rc=0
-        _execute_worker_job "$ticket_file" "$result_file" "$base_sha" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" "$activity_disabled_for_batch" || worker_rc=$?
+        export G8LDFISH_SCHEDULED_TICKET_CONTRACT_OID="$scheduled_ticket_contract_oid"
+        export G8LDFISH_SCHEDULED_VERIFICATION_CONTRACT_JSON="$scheduled_verification_contract_json"
+        _execute_worker_job "$scheduled_ticket_snapshot" "$result_file" "$base_sha" "$attempt" "$retry_mode" "$previous_result_file" "$execution_phase" "$activity_disabled_for_batch" || worker_rc=$?
+        if [[ -f "$result_file" ]]; then
+          _result_update "$result_file" \
+            --argjson policy "$scheduled_execution_policy_json" \
+            --arg ticket_contract_oid "$scheduled_ticket_contract_oid" \
+            '.execution_policy = $policy | .ticket_contract_oid = $ticket_contract_oid'
+          if [[ "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$ticket_file" 2>/dev/null || true)" != "$scheduled_ticket_contract_oid" \
+            || "$(git -C "$PROJECT_ROOT" hash-object --no-filters "$scheduled_ticket_snapshot" 2>/dev/null || true)" != "$scheduled_ticket_contract_oid" ]]; then
+            _result_update "$result_file" \
+              --arg status 'failed' \
+              --arg reason 'ticket_contract_changed' \
+              --arg summary 'The authoritative ticket contract changed while its worker was running; Goldfish refused post-worker policy decisions.' \
+              --arg recommended_next_step 'retry_fresh' \
+              --arg recommended_fix 'Restore the recorded ticket contract, then retry from a fresh worker.' \
+              '.status = $status
+               | .reason = $reason
+               | .summary = $summary
+               | .error = $summary
+               | .recommended_next_step = $recommended_next_step
+               | .recommended_fix = $recommended_fix
+               | .commit_candidate = false'
+          fi
+        fi
         printf '%s\n' "$worker_rc" > "$worker_done_file"
         exit "$worker_rc"
       ) &
@@ -2501,6 +2613,8 @@ _run_orchestration() {
         fi
       fi
 
+      jq -e '.execution_policy | type == "object"' "$result_file" >/dev/null 2>&1 \
+        || _error "Ticket #$ticket_id result is missing its immutable execution policy."
       _state_sync_result_metadata "$ticket_id" "$result_file"
 
       if [[ "$(jq -r '.status' "$result_file")" == 'blocked' && "$(jq -r '.reason // empty' "$result_file")" == 'quality_review_blocked' ]]; then
@@ -2560,7 +2674,8 @@ _run_orchestration() {
           _cleanup_worker_result_unless_continuing "$result_file" "$RUN_ID"
           continue
         fi
-        execution_policy_json="$(_ticket_execution_policy_json "$ticket_file")"
+        execution_policy_json="$(jq -ce '.execution_policy | select(type == "object")' "$result_file" 2>/dev/null)" \
+          || _error "Ticket #$ticket_id result is missing its immutable execution policy."
         auto_repair_attempts="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts // 0')"
         proof_auto_repair_policy_source="$(printf '%s\n' "$execution_policy_json" | jq -r '.proof_auto_repair_attempts_source // "unknown"')"
         proof_auto_repair_count="$(_state_get_ticket_proof_auto_repair_count "$ticket_id")"

@@ -37,10 +37,38 @@ _codex_run_filtered() (
   return "$status"
 )
 
+_codex_path_is_within_root() {
+  local path="$1" root="$2"
+  [[ "$path" == "$root" || "$path" == "$root"/* ]]
+}
+
 _codex_add_writable_dir() {
-  local dir="${1:-}" existing_arg
+  local dir="${1:-}" existing_arg trusted_root logical_root physical_root physical_dir
   [[ -n "$dir" ]] || return 0
+  if [[ -L "$dir" ]]; then
+    printf 'Error: Goldfish refused a symbolic-link Codex writable directory: %s\n' "$dir" >&2
+    return 1
+  fi
   mkdir -p "$dir"
+  if [[ -L "$dir" || ! -d "$dir" ]]; then
+    printf 'Error: Goldfish could not validate a Codex writable directory: %s\n' "$dir" >&2
+    return 1
+  fi
+  for trusted_root in \
+    "${ORCHESTRATOR_PROJECT_ROOT:-}" \
+    "${ORCHESTRATOR_WORKTREE:-}" \
+    "${ORCHESTRATOR_RUN_DIR:-}"; do
+    [[ -n "$trusted_root" && -d "$trusted_root" ]] || continue
+    if _codex_path_is_within_root "$dir" "$trusted_root"; then
+      physical_root="$(cd -P "$trusted_root" && pwd)" || return 1
+      physical_dir="$(cd -P "$dir" && pwd)" || return 1
+      if ! _codex_path_is_within_root "$physical_dir" "$physical_root"; then
+        printf 'Error: Goldfish refused a Codex writable directory that escapes its trusted root: %s\n' "$dir" >&2
+        return 1
+      fi
+      break
+    fi
+  done
   for existing_arg in "${workspace_args[@]:-}"; do
     [[ "$existing_arg" == "$dir" ]] && return 0
   done

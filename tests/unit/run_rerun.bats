@@ -667,7 +667,7 @@ JSON
   jq -n '{status:"restored",source_run_id:"001",target_run_id:"002",restored_ticket_ids:["1","2"],selected_ticket_ids:["1","2"]}' > "$run_dir/rerun.json"
   write_worker <<'SCRIPT'
 #!/usr/bin/env bash
-printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> "$ORCHESTRATOR_PROJECT_ROOT/resume-workers.log"
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> "$TEST_ROOT/resume-workers.log"
 printf 'resumed\n' > "resumed-$ORCHESTRATOR_TICKET_ID.txt"
 SCRIPT
 
@@ -675,7 +675,7 @@ SCRIPT
 
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.processed | join(",")')" = "1,2" ]
-  [ "$(sort "$PROJECT_ROOT/resume-workers.log" | paste -sd, -)" = "1,2" ]
+  [ "$(sort "$TEST_ROOT/resume-workers.log" | paste -sd, -)" = "1,2" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [ "$(adapter_ticket_field 2 status)" = "Done" ]
   [ "$(adapter_ticket_field 9 status)" = "Ready" ]
@@ -735,14 +735,16 @@ JSON
   write_backlog <<'JSON'
 {"tickets":[{"id":1,"title":"guard rerun","description":"one","status":"Done","priority":"P1","size":"S","disciplines":["Core"]}]}
 JSON
-  mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
+  write_rerun_source 001 '["1"]'
+  rm "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
   [ "$status" -eq 1 ]
-  [[ "$output" == *"no authoritative ticket cohort snapshot"* ]]
+  [[ "$output" == *"declares a ticket cohort artifact, but it is missing"* ]]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
 
   rm -rf "$ORCHESTRATOR_ROOT/runs/001"
+  git -C "$PROJECT_ROOT" branch -D g8ldfish_001 >/dev/null 2>&1 || true
   write_rerun_source 001 '[]'
   run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
   [ "$status" -eq 1 ]
@@ -750,6 +752,7 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
 
   rm -rf "$ORCHESTRATOR_ROOT/runs/001"
+  git -C "$PROJECT_ROOT" branch -D g8ldfish_001 >/dev/null 2>&1 || true
   write_rerun_source 001 '["1"]'
   git -C "$PROJECT_ROOT" branch g8ldfish_002 main
   run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
@@ -787,10 +790,13 @@ JSON
   jq '.base.commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
     "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json" > "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json.tmp"
   mv "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
+  jq '.base.commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+    "$ORCHESTRATOR_ROOT/runs/001/run.json" > "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/run.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/run.json"
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
   [ "$status" -eq 1 ]
-  [[ "$output" == *"original base commit"*"is unavailable"* ]]
+  [[ "$output" == *"recorded base commit is unavailable"* ]]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
   [ -z "$(git -C "$PROJECT_ROOT" branch --list g8ldfish_002)" ]
@@ -992,6 +998,50 @@ JSON
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
   [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "rerun transaction discovery rejects malformed and unknown status evidence" {
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/001"
+  printf '{not-json\n' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    _rerun_has_nonterminal_transaction
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed or missing status"* ]]
+
+  jq -n '{status:"mystery",source_run_id:"001"}' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    _rerun_has_unresolved_transaction
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown status"* ]]
+
+  jq -n '{status:"planned",source_run_id:"001",target_run_id:"003"}' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
+  mkdir -p "$ORCHESTRATOR_ROOT/runs/002"
+  printf '{not-json\n' > "$ORCHESTRATOR_ROOT/runs/002/rerun.json"
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    _rerun_has_nonterminal_transaction
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"runs/002/rerun.json"* ]]
+  [[ "$output" == *"malformed or missing status"* ]]
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _load_config
+    _rerun_has_unresolved_transaction_for_runs "[\"001\"]"
+  '
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"runs/002/rerun.json"* ]]
+  [[ "$output" == *"malformed or missing status"* ]]
 }
 
 @test "run rerun requires dangerous confirmation" {

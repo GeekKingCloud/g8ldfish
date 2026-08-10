@@ -10,3 +10,4 @@ CLAUDE.md
 .lumber-hack/
 .atoshell/
 .g8ldfish/
+tests/bats/

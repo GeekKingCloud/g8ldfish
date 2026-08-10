@@ -38,17 +38,17 @@ Run `g8ldfish` with no arguments for an interactive menu:
 |            g8ldfish — Menu                       |
 +--------------------------------------------------+
 
-  1) init        — Set up .g8ldfish/ runtime state for a project
-  2) run         — Orchestrate ready tickets with short-lived workers
-  3) resume      — Resume an existing run without retry prep
-  4) retry       — Continue failed work in a new run from its failure boundary
-  5) clean       — Close out eligible run state or retain retry sources
-  6) check       — Report run status, issues, and next steps
-  7) cancel      — Stop live g8ldfish work recorded for this project
-  8) update      — Update a local g8ldfish install
-  9) uninstall   — Remove a local g8ldfish install
-  10) install    — Install g8ldfish locally
-  11) version    — Print the g8ldfish version
+  1) init       — Set up .g8ldfish/ runtime state for a project
+  2) run        — Orchestrate ready tickets with short-lived workers
+  3) resume     — Resume an existing run without retry prep
+  4) retry      — Prepare and rerun a failed run or selected tickets
+  5) clean      — Close out eligible run state or retain retry sources
+  6) check      — Report run status, issues, and next steps
+  7) cancel     — Stop live g8ldfish work recorded for this project
+  8) update     — Update a local g8ldfish install
+  9) uninstall  — Remove a local g8ldfish install
+  10) install   — Install g8ldfish locally
+  11) version   — Print the g8ldfish version
 ```
 
 After setup, run work with `g8ldfish run`, review the resulting integration
@@ -539,19 +539,19 @@ Inside `.g8ldfish/`:
 
 Inside `.g8ldfish/internal/orchestrator/`:
 
-| File                        | Purpose                                                                                                                           |
-|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
-| `runs/`                     | Run summaries, worker tickets, logs, adapter-operation files, and run-scoped `tmp/` worker cache while a run is active or failed  |
-| `scan_reports/`             | Coding-agent generated project-context reports from internal `run --scan` aggregation                                             |
-| `scan_reviews/`             | Coding-agent context-sufficiency reviews from internal `run --scan` aggregation                                                   |
+| File                        | Purpose                                                                                                                                                  |
+|-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `runs/`                     | Run summaries, worker tickets, logs, adapter-operation files, and run-scoped `tmp/` worker cache while a run is active or failed                         |
+| `scan_reports/`             | Coding-agent generated project-context reports from internal `run --scan` aggregation                                                                    |
+| `scan_reviews/`             | Coding-agent context-sufficiency reviews from internal `run --scan` aggregation                                                                          |
 | `worktrees/`                | Linked integration checkout plus standalone worker, research-synthesis, verifier, and shell-proof repositories retained only while required by run state |
-| `failed-runs/`              | Clean archives for non-temp run evidence from failed, blocked, timed-out, interrupted, or intentionally abandoned runs            |
-| `runtime/processes/`        | Registry of live worker and adapter process trees so retry, clean, and cancel can stop stale work before new execution or cleanup |
-| `runtime/command-lock/`     | Project command owner record used for command exclusivity and cancellation                                                        |
-| `approval-pending.json`     | Tickets waiting on a g8ldfish approval follow-up                                                                                  |
-| `failure-counts.json`       | Retry counters for repeated failures                                                                                              |
-| `runtime-capabilities.json` | Latest runtime capability preflight matrix plus any granted proof/runtime capabilities outside an active run                      |
-| `policy-grants.json`        | Ticket-specific capability grants; these do not persist or replace the per-invocation `--dangerous` worker-policy authorization   |
+| `failed-runs/`              | Clean archives for non-temp run evidence from failed, blocked, timed-out, interrupted, or intentionally abandoned runs                                   |
+| `runtime/processes/`        | Registry of live worker and adapter process trees so retry, clean, and cancel can stop stale work before new execution or cleanup                        |
+| `runtime/command-lock/`     | Project command owner record used for command exclusivity and cancellation                                                                               |
+| `approval-pending.json`     | Tickets waiting on a g8ldfish approval follow-up                                                                                                         |
+| `failure-counts.json`       | Retry counters for repeated failures                                                                                                                     |
+| `runtime-capabilities.json` | Latest runtime capability preflight matrix plus any granted proof/runtime capabilities outside an active run                                             |
+| `policy-grants.json`        | Ticket-specific capability grants; these do not persist or replace the per-invocation `--dangerous` worker-policy authorization                          |
 
 Inside `.g8ldfish/internal/worker/`:
 

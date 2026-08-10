@@ -44,6 +44,12 @@ if [[ "${G8LDFISH_RUN_SCRIPT_SNAPSHOT:-false}" != 'true' ]]; then
     printf 'Error: Goldfish could not snapshot the run script.\n' >&2
     exit 1
   fi
+  if [[ -n "${G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN:-}" ]]; then
+    G8LDFISH_RUN_SCRIPT_SNAPSHOT=true \
+    G8LDFISH_RUN_SOURCE_DIR="$_run_source_dir" \
+    G8LDFISH_RUN_SNAPSHOT_FILE="$_run_snapshot_file" \
+      exec "${BASH:-bash}" "$_run_snapshot_file" "$@"
+  fi
   G8LDFISH_RUN_SCRIPT_SNAPSHOT=true \
   G8LDFISH_RUN_SOURCE_DIR="$_run_source_dir" \
     "${BASH:-bash}" "$_run_snapshot_file" "$@"
@@ -57,6 +63,23 @@ fi
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
+if [[ -n "${G8LDFISH_RUN_SNAPSHOT_FILE:-}" ]]; then
+  _active_snapshot="${BASH_SOURCE[0]}"
+  _expected_snapshot_root="${TMPDIR:-${TEMP:-/tmp}}/g8ldfish-run-snapshots"
+  case "$G8LDFISH_RUN_SNAPSHOT_FILE" in
+    "$_expected_snapshot_root"/run.*.sh)
+      if [[ "$G8LDFISH_RUN_SNAPSHOT_FILE" == "$_active_snapshot" \
+        && -f "$G8LDFISH_RUN_SNAPSHOT_FILE" \
+        && ! -L "$G8LDFISH_RUN_SNAPSHOT_FILE" ]]; then
+        rm -f -- "$G8LDFISH_RUN_SNAPSHOT_FILE" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  unset G8LDFISH_RUN_SNAPSHOT_FILE _active_snapshot _expected_snapshot_root
+fi
+# Internal authorization state is reconstructed below from parsed flags or a
+# validated recorded execution contract; ambient callers cannot grant policy.
+unset ORCHESTRATOR_ACTIVE_POLICY_MODE G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_CONSUMED
 
 ORCHESTRATOR_DIR="${G8LDFISH_RUN_SOURCE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # shellcheck source=funcs/helpers.sh
@@ -119,14 +142,14 @@ _print_run_final_review_recovery() {
   [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
   _out ''
   print_section 'Recovery Guidance'
-  print_field 'What happened' 'The final review did not produce a trusted PR-ready verdict.'
-  print_field 'What Goldfish tried' "Goldfish completed $attempts bounded final-review attempt(s) and preserved the run evidence."
-  print_field 'What remains' 'The integration commit still needs a trusted final-review verdict.'
-  print_field 'Recommended fix' 'Inspect the deterministic check result, then use bounded final-review recovery only when it is eligible.'
+  print_field 'What happened' 'The final review did not produce a trusted PR-ready verdict.' 19
+  print_field 'What Goldfish tried' "Goldfish completed $attempts bounded final-review attempt(s) and preserved the run evidence." 19
+  print_field 'What remains' 'The integration commit still needs a trusted final-review verdict.' 19
+  print_field 'Recommended fix' 'Inspect the deterministic check result, then use bounded final-review recovery only when it is eligible.' 19
   _out ''
   print_section 'Reusable Agent Prompt'
   _out "Inspect g8ldfish run $run_id final-review evidence without trusting agent-authored prose or serialized paths. Preserve repository state, resolve only the recorded final-review blocker, then run: g8ldfish check $run_id --fix"
-  print_field 'Next command' "g8ldfish check $run_id --fix"
+  print_field 'Next command' "g8ldfish check $run_id --fix" 19
 }
 
 while [[ $# -gt 0 ]]; do
@@ -244,7 +267,13 @@ allow_registered_process_recovery='false'
 if [[ -f "$(_clean_ticket_prep_transaction_file)" ]] || _rerun_has_nonterminal_transaction; then
   allow_registered_process_recovery='true'
 fi
-_acquire_project_command_lock run "$allow_registered_process_recovery"
+retry_handoff_binding=''
+required_handoff_source=''
+if [[ "$internal_retry_launch" == 'true' ]]; then
+  retry_handoff_binding="$(_command_lock_retry_exec_binding)"
+  required_handoff_source='retry'
+fi
+_acquire_project_command_lock run "$allow_registered_process_recovery" "$retry_handoff_binding" "$required_handoff_source"
 _command_lock_enable_context_handoff
 if [[ "$internal_retry_launch" == 'true' ]]; then
   _clean_arm_retry_handoff_exit_guard
@@ -261,12 +290,18 @@ _assert_no_live_registered_project_processes
 if [[ "$internal_resume" == 'true' ]]; then
   execution_source_run_id="$run_requested"
   [[ "$execution_source_run_id" == 'latest' ]] && execution_source_run_id="$(_latest_run_id)"
-  execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"
+  if ! execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"; then
+    [[ -z "$execution_contract_json" ]] || printf '%s\n' "$execution_contract_json"
+    exit 1
+  fi
   _run_apply_recorded_identity "$execution_source_run_id" \
     || _error "Run $execution_source_run_id has invalid recorded integration identity and cannot be resumed safely."
 elif [[ -n "$rerun_requested" ]]; then
   execution_source_run_id="$(_rerun_run_selector "$rerun_requested")"
-  execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"
+  if ! execution_contract_json="$(_run_execution_contract_json "$execution_source_run_id")"; then
+    [[ -z "$execution_contract_json" ]] || printf '%s\n' "$execution_contract_json"
+    exit 1
+  fi
 elif [[ "$internal_retry_launch" == 'true' ]]; then
   execution_source_run_id="${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}"
   execution_contract_json="${G8LDFISH_INTERNAL_EXECUTION_JSON:-}"
@@ -538,17 +573,17 @@ fi
 printf '%s\n' "$SUMMARY_JSON" | _atomic_replace_canonical_file "$RUN_DIR/summary.json" 'run summary'
 if [[ -n "$finalized_reviewed_commit_sha" ]]; then
   _assert_canonical_final_review_commit "$finalized_reviewed_commit_sha"
+  _assert_canonical_final_review_artifacts "$finalized_reviewed_commit_sha"
+  # Keep state non-ready while cleanup removes the disposable canonical worktree.
+  # The durable branch and canonical artifacts are revalidated afterward.
+  _cleanup_finalized_git_state
+  _assert_canonical_final_review_branch_commit "$finalized_reviewed_commit_sha"
+  _assert_canonical_final_review_artifacts "$finalized_reviewed_commit_sha"
+  _state_record_run_final_outcome "$RUN_SPEC_REEVALUATION_JSON" "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+else
+  _state_record_run_final_outcome "$RUN_SPEC_REEVALUATION_JSON" "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
+  _cleanup_finalized_git_state
 fi
-# Readiness is the last durable finalization write. Any earlier fault leaves
-# state non-ready even if a diagnostic summary from the attempt exists.
-_state_record_run_final_outcome "$RUN_SPEC_REEVALUATION_JSON" "$RUN_GOAL_STATUS" "$RUN_READY_FOR_PR" "$RUN_RECOVERY_JSON"
-if [[ -n "$finalized_reviewed_commit_sha" ]]; then
-  _assert_canonical_final_review_commit "$finalized_reviewed_commit_sha"
-fi
-# Finalized worktrees are disposable only after the exact reviewed commit,
-# summary, and readiness state are all durable. The latest integration branch
-# remains as the operator's PR source.
-_cleanup_finalized_git_state
 if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status // empty')" == 'completed' ]]; then
   _clean_abandon_run_scratch_json "$(jq -nc --arg id "$RUN_ID" '[$id]')" > /dev/null
 fi
@@ -560,18 +595,18 @@ else
   raw_run_status="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.status // empty')"
   raw_review_status="$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.spec_reevaluation.status // empty')"
   print_banner 'g8ldfish run'
-  print_field 'Run' "$RUN_ID"
-  print_field 'Status' "$(_check_human_run_status "$raw_run_status")"
-  print_field 'Integrated' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')"
-  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')"
-  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')"
-  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')"
-  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')"
-  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // "-"')"
-  print_field 'Final review' "$(_check_human_review_status "$raw_review_status")"
-  print_field 'PR readiness' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if .ready_for_pr == true then "ready" else "not ready" end')"
+  print_field 'Run' "$RUN_ID" 18
+  print_field 'Status' "$(_check_human_run_status "$raw_run_status")" 18
+  print_field 'Integrated' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.processed // []) | length) == 0 then "-" else ((.processed // []) | join(", ")) end')" 18
+  print_field 'Failed' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.failed // []) | length) == 0 then "-" else ((.failed // []) | join(", ")) end')" 18
+  print_field 'Blocked' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.blocked // []) | length) == 0 then "-" else ((.blocked // []) | join(", ")) end')" 18
+  print_field 'Pending proof' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.pending_proof // []) | length) == 0 then "-" else ((.pending_proof // []) | join(", ")) end')" 18
+  print_field 'Awaiting approval' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if ((.approval_needed // []) | length) == 0 then "-" else ((.approval_needed // []) | join(", ")) end')" 18
+  print_field 'Integration branch' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.integration_branch // "-"')" 18
+  print_field 'Final review' "$(_check_human_review_status "$raw_review_status")" 18
+  print_field 'PR readiness' "$(printf '%s\n' "$SUMMARY_JSON" | jq -r 'if .ready_for_pr == true then "ready" else "not ready" end')" 18
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.recovery.status // "not_needed"')" != 'not_needed' ]]; then
-    print_field 'Recovery' 'needs attention'
+    print_field 'Recovery' 'needs attention' 18
   fi
   if [[ "$(printf '%s\n' "$SUMMARY_JSON" | jq -r '.pr_message_file // empty')" != '' ]]; then
     _out ''
@@ -584,7 +619,7 @@ else
     else
       pr_message_path='stored in canonical run artifacts'
     fi
-    print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")"
+    print_field 'PR message file' "$(_terminal_safe_line "$pr_message_path")" 15
   fi
   check_next_steps_json="$(_check_next_steps_json "$RUN_ID" "$SUMMARY_JSON")"
   raw_check_report_json="$(printf '%s\n%s\n' "$SUMMARY_JSON" "$check_next_steps_json" | jq -sc '.[0] as $summary | $summary + {next_steps:.[1], summary:$summary}')"

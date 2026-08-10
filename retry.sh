@@ -92,7 +92,10 @@ fi
 
 # ── Resolve lineage, delegate prep, then launch ───────────────────────────────
 retry_source_run_id="$(_retry_run_selector "$RUN_REQUESTED")"
-G8LDFISH_INTERNAL_EXECUTION_JSON="$(_run_execution_contract_json "$retry_source_run_id")"
+if ! G8LDFISH_INTERNAL_EXECUTION_JSON="$(_run_execution_contract_json "$retry_source_run_id")"; then
+  [[ -z "$G8LDFISH_INTERNAL_EXECUTION_JSON" ]] || printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON"
+  exit 1
+fi
 recorded_policy_mode="$(printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON" | jq -r '.policy_mode')"
 if [[ "$recorded_policy_mode" == 'dangerous' && "$dangerous_mode" != 'true' ]]; then
   _error "Run $retry_source_run_id used dangerous worker policy. Pass --dangerous again to authorize retry."
@@ -148,4 +151,6 @@ if [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]]; then
   run_args+=(--quiet)
 fi
 
+retry_handoff_binding="$(_command_lock_retry_exec_binding)"
+_command_lock_prepare_exec_handoff retry run "$retry_handoff_binding"
 exec "${BASH:-bash}" "$ORCHESTRATOR_DIR/run.sh" "${run_args[@]}"

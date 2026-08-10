@@ -344,8 +344,8 @@ SCRIPT
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"g8ldfish check"* ]]
-  [[ "$output" == *"Run                 001"* ]]
-  [[ "$output" == *"Status              needs attention"* ]]
+  [[ "$output" == *"Run                001"* ]]
+  [[ "$output" == *"Status             needs attention"* ]]
   [[ "$output" == *"Check report"* ]]
   [[ "$output" == *"Ticket 14 needs attention"* ]]
   [[ "$output" == *"What happened: Agent execution hit its time budget."* ]]
@@ -507,8 +507,8 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Status              stopped before startup completed"* ]]
-  [[ "$output" == *"Summary             not written"* ]]
+  [[ "$output" == *"Status             stopped before startup completed"* ]]
+  [[ "$output" == *"Summary            not written"* ]]
   [[ "$output" == *"Run needs attention"* ]]
   [[ "$output" == *"What happened: This run stopped before summary.json was written."* ]]
   [[ "$output" == *"What Goldfish tried: Goldfish preserved startup state and inspected available adapter artifacts."* ]]
@@ -526,18 +526,18 @@ SCRIPT
   run bash "$ORCHESTRATOR_REPO/check.sh"
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Final review        not confirmed"* ]]
-  [[ "$output" == *"PR readiness        not ready"* ]]
-  [[ "$output" == *"Failed              -"* ]]
-  [[ "$output" == *"Blocked             -"* ]]
-  [[ "$output" == *"Pending proof       -"* ]]
-  [[ "$output" == *"Awaiting approval   -"* ]]
+  [[ "$output" == *"Final review       not confirmed"* ]]
+  [[ "$output" == *"PR readiness       not ready"* ]]
+  [[ "$output" == *"Failed             -"* ]]
+  [[ "$output" == *"Blocked            -"* ]]
+  [[ "$output" == *"Pending proof      -"* ]]
+  [[ "$output" == *"Awaiting approval  -"* ]]
   [[ "$output" == *"Recovery Guidance"* ]]
   [[ "$output" == *"What Goldfish tried"* ]]
   [[ "$output" == *"What remains"* ]]
   [[ "$output" == *"Recommended fix"* ]]
   [[ "$output" == *"Reusable Agent Prompt"* ]]
-  [[ "$output" == *"g8ldfish check 001 --fix"* ]]
+  [[ "$output" == *"git status --short"* ]]
   [[ "$output" != *"final_review_unconfirmed"* ]]
   [[ "$output" != *"No retry needed."* ]]
 }
@@ -750,7 +750,8 @@ JSON
   make_unconfirmed_run_auto_fixable
   write_check_worker
   for attempt in 1 2 3; do
-    printf 'prior attempt %s json\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.json"
+    jq -n --argjson attempt "$attempt" '{attempt:$attempt,attempt_sequence:$attempt,exit_code:1}' \
+      > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.json"
     printf 'prior attempt %s report\n' "$attempt" > "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-${attempt}.md"
   done
   mkdir -p "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3"
@@ -782,7 +783,7 @@ JSON
   [ "$(jq -r '.spec_reevaluation.status' "$(jq -r '.check_report.input_file' <<< "$output")")" = "accomplished" ]
   [ "$(jq -r '.fix.post_fix_report.report_file' <<< "$output")" = "$(jq -r '.check_report.report_file' <<< "$output")" ]
   [ "$(jq -r '.spec_reevaluation.status' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "accomplished" ]
-  [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.json")" = "prior attempt 1 json" ]
+  [ "$(jq -r '.attempt' "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-1.json")" = "1" ]
   [ "$(cat "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-3.md")" = "prior attempt 3 report" ]
   [ -f "$ORCHESTRATOR_ROOT/runs/001/tmp/final-review/attempt-3/sentinel" ]
   [ -s "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.attempt-4.json" ]
@@ -1283,7 +1284,94 @@ SCRIPT
 
   run bash "$ORCHESTRATOR_REPO/check.sh" 1 --json
 
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.check_report.ok' <<< "$output")" = "false" ]
+  [[ "$(jq -r '.check_report.error' <<< "$output")" == *"symbolic-link path"* ]]
+  [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
+}
+
+@test "check report allocator propagates a symlinked root failure" {
+  local outside linked
+
+  write_checked_run
+  outside="$TEST_ROOT/outside-reports"
+  linked="$ORCHESTRATOR_ROOT/runs/001/check_reports"
+  mkdir -p "$outside"
+  ln -s "$outside" "$linked" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$linked" ]] || skip "this platform does not represent the test path as a symbolic link"
+
+  run bash -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    ORCHESTRATOR_JSON=true
+    export ORCHESTRATOR_JSON
+    _check_next_report_dir 001
+  '
+
   [ "$status" -ne 0 ]
+  [ "$(jq -r '.ok' <<< "$output")" = "false" ]
+  [[ "$(jq -r '.error' <<< "$output")" == *"symbolic-link path"* ]]
+  [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
+}
+
+@test "check report generator and ensure propagate allocator failure" {
+  write_checked_run
+
+  run bash -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    ORCHESTRATOR_JSON=true
+    export ORCHESTRATOR_JSON
+    snapshot="$(_check_capture_report_snapshot_json 001)"
+    report="$(jq -c .report <<< "$snapshot")"
+    identity="$(jq -c .input_identity <<< "$snapshot")"
+    _check_next_report_dir() {
+      _json_error "injected allocator failure"
+      return 73
+    }
+    set +e
+    generated="$(_check_generate_deterministic_report_json 001 "$report" "" "$identity")"
+    generated_status=$?
+    set -e
+    ensured="$(_check_ensure_deterministic_report_json 001 "$report" false "" "$identity")"
+    jq -n \
+      --argjson generated "$generated" \
+      --argjson ensured "$ensured" \
+      --argjson generated_status "$generated_status" \
+      "{generated:\$generated,ensured:\$ensured,generated_status:\$generated_status}"
+  '
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.generated_status' <<< "$output")" -ne 0 ]
+  [ "$(jq -r '.generated.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r '.generated.error' <<< "$output")" = "injected allocator failure" ]
+  [ "$(jq -r '.ensured.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r '.ensured.error' <<< "$output")" = "injected allocator failure" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001/check_reports" ]
+}
+
+@test "check fix does not mutate after a report root rejection" {
+  local outside linked summary_file result_file summary_oid result_oid
+
+  write_checked_run
+  outside="$TEST_ROOT/outside-reports"
+  linked="$ORCHESTRATOR_ROOT/runs/001/check_reports"
+  summary_file="$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  result_file="$ORCHESTRATOR_ROOT/runs/001/results/14.json"
+  summary_oid="$(git hash-object --no-filters "$summary_file")"
+  result_oid="$(git hash-object --no-filters "$result_file")"
+  mkdir -p "$outside"
+  ln -s "$outside" "$linked" 2>/dev/null || skip "symlink creation is unavailable"
+  [[ -L "$linked" ]] || skip "this platform does not represent the test path as a symbolic link"
+
+  run bash "$ORCHESTRATOR_REPO/check.sh" 1 --fix --json
+
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.check_report.ok' <<< "$output")" = "false" ]
+  [ "$(jq -r 'has("fix")' <<< "$output")" = "false" ]
+  [ "$(git hash-object --no-filters "$summary_file")" = "$summary_oid" ]
+  [ "$(git hash-object --no-filters "$result_file")" = "$result_oid" ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runtime/command-lock" ]
   [ -z "$(find "$outside" -mindepth 1 -print -quit)" ]
 }
 

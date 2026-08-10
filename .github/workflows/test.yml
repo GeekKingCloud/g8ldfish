@@ -53,8 +53,12 @@ jobs:
                 ;;
             esac
 
-            if ! grep -Fq "$file" <<< "$matrix_commands"; then
+            occurrences="$({ grep -Fo "$file" <<< "$matrix_commands" || true; } | wc -l | tr -d '[:space:]')"
+            if [[ "$occurrences" -eq 0 ]]; then
               echo "[ERROR] Unit test not listed in workflow: $file"
+              missing=1
+            elif [[ "$file" != 'tests/unit/run.bats' && "$occurrences" -gt 1 ]]; then
+              echo "[ERROR] Unit test listed more than once in workflow: $file"
               missing=1
             fi
           done < <(find tests/unit -type f -name '*.bats' | sort)
@@ -144,8 +148,8 @@ jobs:
               tests/unit/adapters/coding_agents/codex
               tests/unit/adapters/coding_agents/cursor
               tests/unit/adapters/ticket_managers/atoshell
-          - group: commands-state
-            label: Commands/state
+          - group: commands-check
+            label: Commands/check
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
@@ -157,6 +161,11 @@ jobs:
               tests/unit/scan.bats
               tests/unit/spec.bats
               tests/unit/git.bats
+          - group: state-recovery
+            label: State/recovery
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
               tests/unit/recovery.bats
               tests/unit/retry.bats
               tests/unit/runtime_cleanup.bats
@@ -202,7 +211,14 @@ jobs:
             timeout_minutes: 20
             command: >
               tests/bats/bin/bats --print-output-on-failure
-              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves scratch)'
+              --filter '^(run records synthesis|run records independent|run removes stale|run leaves unrelated stale|run requeues|run marks completed|run fails fast when adapter|run preserves finalized run integration|run deletes|failed run preserves diagnostic)'
+              tests/unit/run.bats
+          - group: run-hardening
+            label: Run hardening
+            timeout_minutes: 25
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run skips|fresh run|run backlog|interrupted run backlog|run context and backlog|run blocks only tickets|exhausted quality|resume synchronizes|run honors escaped|resume preserves|resume refuses|resume proves|resume rejects proof|run keeps proof-blocked|run repairs|run retries a transient final-review|final-review project boundary|run refuses planted canonical|run detects tracked checkout|final-review tracked|run refuses final review|final-review packet|run keeps final review|run revalidates|final-review checkout|finalized cleanup|run detects authoritative|run detects canonical|run integrates a clean|resume rejects parallel|run preserves a blocked|run requires shell-owned|run stops repeated|run caps total)'
               tests/unit/run.bats
     timeout-minutes: ${{ matrix.timeout_minutes }}
 

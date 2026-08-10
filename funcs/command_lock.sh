@@ -66,6 +66,47 @@ _command_lock_enable_context_handoff() {
   export G8LDFISH_CONTEXT_HANDOFF_TOKEN
 }
 
+_command_lock_prepare_exec_handoff() {
+  local source_command="$1" target_command="$2" binding="${3:-}" lock_root="${ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT:-}" lock_file temp_file
+  local owner_pid owner_identity owner_command token token_hash binding_hash
+  [[ -n "$lock_root" && -n "$source_command" && -n "$target_command" ]] || _error 'Command lock exec handoff requires an active lock, source command, and target command.'
+  lock_file="$lock_root/info.json"
+  [[ -f "$lock_file" && ! -L "$lock_file" ]] || _error 'Command lock exec handoff requires a valid lock record.'
+  owner_pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
+  owner_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  owner_command="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
+  [[ "$owner_pid" == "$$" && "$owner_command" == "$source_command" \
+    && "$(_process_identity_status "$owner_pid" "$owner_identity")" == 'matched' ]] \
+    || _error 'Command lock exec handoff could not verify the current lock owner and source command.'
+  token="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d '[:space:]')"
+  [[ "$token" =~ ^[0-9a-fA-F]{64}$ ]] || _error 'Could not create a secure command lock exec handoff token.'
+  token_hash="$(_command_lock_token_hash "$token")"
+  binding_hash="$(_command_lock_token_hash "$binding")"
+  temp_file="$lock_root/info.json.tmp.$$"
+  if ! jq --arg source "$source_command" --arg target "$target_command" --arg token_hash "$token_hash" --arg binding_hash "$binding_hash" \
+    '.exec_handoff={source_command:$source,target_command:$target,token_hash:$token_hash,binding_hash:$binding_hash}' "$lock_file" > "$temp_file"; then
+    rm -f "$temp_file"
+    _error 'Could not prepare the command lock exec handoff record.'
+  fi
+  mv "$temp_file" "$lock_file"
+  G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN="$token"
+  export G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN
+}
+
+_command_lock_retry_exec_binding() {
+  local execution_canonical execution_digest
+  execution_canonical="$(printf '%s\n' "${G8LDFISH_INTERNAL_EXECUTION_JSON:-}" | jq -cS '.' 2>/dev/null || printf '%s' "${G8LDFISH_INTERNAL_EXECUTION_JSON:-}")"
+  execution_digest="$(_command_lock_token_hash "$execution_canonical")"
+  jq -nc \
+    --arg source_run_id "${G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID:-}" \
+    --arg source_branch "${G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH:-}" \
+    --arg source_commit "${G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT:-}" \
+    --arg baseline_kind "${G8LDFISH_INTERNAL_RETRY_BASELINE_KIND:-}" \
+    --arg target_run_id "${G8LDFISH_INTERNAL_RETRY_TARGET_RUN_ID:-}" \
+    --arg execution_digest "$execution_digest" \
+    '{source_run_id:$source_run_id,source_branch:$source_branch,source_commit:$source_commit,baseline_kind:$baseline_kind,target_run_id:$target_run_id,execution_digest:$execution_digest}'
+}
+
 _assert_internal_run_context_handoff() {
   local lock_file owner_pid owner_command owner_identity expected_hash actual_hash
   lock_file="$(_command_lock_root)/info.json"
@@ -259,13 +300,18 @@ _release_project_command_lock() {
 }
 
 _acquire_project_command_lock() {
-  local command_name="$1" allow_registered_processes="${2:-false}" lock_root lock_file existing_pid existing_identity identity_status
+  local command_name="$1" allow_registered_processes="${2:-false}" handoff_binding="${3:-}" required_handoff_source="${4:-}" lock_root lock_file existing_pid existing_identity existing_command identity_status
+  local handoff_source handoff_target handoff_hash handoff_binding_hash supplied_hash supplied_binding_hash temp_file source_matches
   lock_root="$(_command_lock_root)"
   lock_file="$lock_root/info.json"
 
   [[ "$allow_registered_processes" == 'true' ]] || _assert_no_live_registered_project_processes
 
   if mkdir "$lock_root" 2>/dev/null; then
+    if [[ -n "$required_handoff_source" ]]; then
+      rmdir "$lock_root" 2>/dev/null || true
+      _error 'Internal retry launch requires an authenticated retry command handoff.'
+    fi
     _command_lock_record_json "$command_name" > "$lock_file"
     ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT="$lock_root"
     export ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
@@ -275,6 +321,38 @@ _acquire_project_command_lock() {
 
   existing_pid="$(jq -r '.pid // empty' "$lock_file" 2>/dev/null || true)"
   existing_identity="$(jq -r '.process_identity // empty' "$lock_file" 2>/dev/null || true)"
+  existing_command="$(jq -r '.command // empty' "$lock_file" 2>/dev/null || true)"
+  if [[ -n "${G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN:-}" && "$existing_pid" == "$$" ]]; then
+    handoff_source="$(jq -r '.exec_handoff.source_command // empty' "$lock_file" 2>/dev/null || true)"
+    handoff_target="$(jq -r '.exec_handoff.target_command // empty' "$lock_file" 2>/dev/null || true)"
+    handoff_hash="$(jq -r '.exec_handoff.token_hash // empty' "$lock_file" 2>/dev/null || true)"
+    handoff_binding_hash="$(jq -r '.exec_handoff.binding_hash // empty' "$lock_file" 2>/dev/null || true)"
+    supplied_hash="$(_command_lock_token_hash "$G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN")"
+    supplied_binding_hash="$(_command_lock_token_hash "$handoff_binding")"
+    identity_status="$(_process_identity_status "$existing_pid" "$existing_identity")"
+    source_matches='false'
+    if [[ "$handoff_source" == "$existing_command" && -n "$handoff_source" ]] \
+      && { [[ -z "$required_handoff_source" ]] || [[ "$handoff_source" == "$required_handoff_source" ]]; }; then
+      source_matches='true'
+    fi
+    if [[ "$source_matches" == 'true' \
+      && "$handoff_target" == "$command_name" && "$identity_status" == 'matched' \
+      && -n "$handoff_hash" && "$supplied_hash" == "$handoff_hash" \
+      && -n "$handoff_binding_hash" && "$supplied_binding_hash" == "$handoff_binding_hash" ]]; then
+      temp_file="$lock_root/info.json.tmp.$$"
+      _command_lock_record_json "$command_name" > "$temp_file"
+      mv "$temp_file" "$lock_file"
+      unset G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN
+      ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT="$lock_root"
+      export ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT
+      trap _release_project_command_lock EXIT
+      return 0
+    fi
+    _error 'Command lock exec handoff token, binding, target, source, or owner identity is invalid.'
+  fi
+  if [[ -n "$required_handoff_source" ]]; then
+    _error 'Internal retry launch requires an authenticated retry command handoff.'
+  fi
   identity_status="$(_process_identity_status "$existing_pid" "$existing_identity")"
   if [[ "$existing_pid" == "$$" && "$identity_status" == 'matched' ]]; then
     ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT="$lock_root"

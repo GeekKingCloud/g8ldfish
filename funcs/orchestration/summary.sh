@@ -460,14 +460,32 @@ _ensure_canonical_final_review_worktree() {
   export INTEGRATION_DIR
 }
 
-_assert_canonical_final_review_commit() {
-  local expected_head="$1" branch_head assigned
+_assert_canonical_final_review_branch_commit() {
+  local expected_head="$1" branch_head
 
   branch_head="$(git -C "$PROJECT_ROOT" rev-parse --verify "refs/heads/$INTEGRATION_BRANCH^{commit}" 2>/dev/null || true)"
   [[ "$branch_head" == "$expected_head" ]] \
-    || _error 'The integration branch moved during final review.'
+    || _error 'The integration branch moved during or after final review.'
   _run_finalization_trust_matches "$RUN_ID" "$INTEGRATION_BRANCH" "$expected_head" \
     || _error 'The immutable run finalization trust no longer matches the integration branch and head.'
+}
+
+_assert_canonical_final_review_artifacts() {
+  local expected_head="$1" spec_file pr_file
+
+  spec_file="$(_run_spec_reevaluation_json_file)"
+  [[ -f "$spec_file" && ! -L "$spec_file" ]] \
+    && jq -e --arg expected "$expected_head" 'type == "object" and .reviewed_commit_sha == $expected' "$spec_file" >/dev/null 2>&1 \
+    || _error 'The canonical final-review artifact no longer matches the reviewed integration commit.'
+  pr_file="$(_run_pr_message_file)"
+  [[ -f "$pr_file" && ! -L "$pr_file" ]] \
+    || _error 'The canonical PR artifact is missing or linked after finalization.'
+}
+
+_assert_canonical_final_review_commit() {
+  local expected_head="$1" assigned
+
+  _assert_canonical_final_review_branch_commit "$expected_head"
   assigned="$(_worktree_path_for_branch "$INTEGRATION_BRANCH" 2>/dev/null || true)"
   _canonical_integration_worktree_is_valid "$RUN_ID" "$INTEGRATION_BRANCH" "$expected_head" "$assigned" \
     || _error "The canonical final-review worktree no longer matches its branch, head, and Git assignment. ${CANONICAL_INTEGRATION_WORKTREE_ERROR:-Validation failed without a specific reason.}"
@@ -547,6 +565,12 @@ _run_final_goal_gate_if_needed() {
   if [[ "$backlog_complete" != 'true' ]]; then
     return 0
   fi
+  if [[ "$(printf '%s\n' "$processed_json" | jq 'length')" -eq 0 ]] \
+    && { [[ -z "${INTEGRATION_BRANCH:-}" ]] || ! _branch_exists "$INTEGRATION_BRANCH"; }; then
+    return 0
+  fi
+  [[ -n "${INTEGRATION_BRANCH:-}" ]] \
+    || _error 'Final spec reevaluation requires an authoritative integration branch after processing work.'
 
   pending_proof_count="$(printf '%s\n' "$pending_proof_json" | jq 'length')"
   if [[ "$pending_proof_count" -gt 0 ]]; then
@@ -570,7 +594,7 @@ _run_final_goal_gate_if_needed() {
       | _final_review_atomic_replace_artifact "$(_run_spec_reevaluation_json_file)" \
       || _error 'Final-review JSON could not be published atomically.'
   else
-    _run_log 'Final-review JSON was not published because its canonical path was linked or non-regular.'
+    _error 'Final-review JSON was not published because its canonical path was linked or non-regular.'
   fi
   _assert_canonical_final_review_commit "$reviewed_commit_sha"
   RUN_GOAL_STATUS="$(_goal_status_from_reevaluation_json "$RUN_SPEC_REEVALUATION_JSON")"
@@ -941,9 +965,41 @@ _run_apply_recorded_identity() {
 }
 
 _run_execution_contract_json() {
-  local run_id="$1" run_file execution_json rerun_plan_file rerun_source_run_id
+  local run_id="$1" run_file execution_json rerun_plan_file rerun_source_run_id cohort_file base_commit recorded_branch branch_established retry_source_commit
   run_file="$(_orchestrator_runs_root)/$run_id/run.json"
   [[ -f "$run_file" ]] || _error "Run $run_id is missing run metadata and cannot be resumed, retried, or rerun safely."
+  cohort_file="$(_run_ticket_cohort_file_for_id "$run_id")"
+  if [[ ! -f "$cohort_file" || -L "$cohort_file" ]]; then
+    if [[ "$(jq -r '.rerun != null' "$run_file" 2>/dev/null || true)" == 'true' ]]; then
+      _error "Run $run_id has no authoritative ticket cohort snapshot and cannot be rerun safely."
+    fi
+    _error "Run $run_id declares a ticket cohort artifact, but it is missing or linked."
+  fi
+  _run_ticket_cohort_file_is_valid "$cohort_file" "$run_id" \
+    || _error "Run $run_id has an invalid ticket cohort artifact."
+  base_commit="$(_jq_text '.base.commit // empty' "$run_file" 2>/dev/null || true)"
+  if [[ -z "$base_commit" ]] || ! git -C "$PROJECT_ROOT" cat-file -e "$base_commit^{commit}" >/dev/null 2>&1; then
+    if [[ "$(jq -r '.rerun != null' "$run_file" 2>/dev/null || true)" == 'true' ]]; then
+      _error "Run $run_id original base commit is unavailable."
+    fi
+    _error "Run $run_id has invalid execution metadata because its recorded base commit is unavailable."
+  fi
+  branch_established="$(_jq_text '.integration_branch_established // false' "$run_file" 2>/dev/null || true)"
+  recorded_branch="$(_jq_text '.integration_branch // empty' "$run_file" 2>/dev/null || true)"
+  retry_source_commit="$(_jq_text '.retry.source_commit // empty' "$run_file" 2>/dev/null || true)"
+  if [[ "$branch_established" == 'true' && -n "$recorded_branch" && -n "$retry_source_commit" ]] \
+    && _branch_exists "$recorded_branch" \
+    && ! git -C "$PROJECT_ROOT" merge-base --is-ancestor "$retry_source_commit" "refs/heads/$recorded_branch" >/dev/null 2>&1; then
+    _error "Run $run_id integration branch does not contain its inherited retry commit."
+  fi
+  if [[ "$branch_established" == 'true' && -n "$recorded_branch" ]] \
+    && _branch_exists "$recorded_branch" \
+    && ! git -C "$PROJECT_ROOT" merge-base --is-ancestor "$base_commit" "refs/heads/$recorded_branch" >/dev/null 2>&1; then
+    if [[ "$(jq -r '.retry != null' "$run_file" 2>/dev/null || true)" == 'true' ]]; then
+      _error "Run $run_id integration branch does not contain its inherited retry commit."
+    fi
+    _error "Run $run_id integration branch does not descend from its original base commit."
+  fi
   _run_execution_metadata_is_valid "$run_id" \
     || _error "Run $run_id has invalid execution metadata and cannot be resumed, retried, or rerun safely."
   execution_json="$(jq -c '.execution' "$run_file")"

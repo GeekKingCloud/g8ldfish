@@ -123,6 +123,70 @@ SCRIPT
   [[ "$output" == *"invalid run handoff token"* ]]
 }
 
+@test "command lock exec handoff accepts only the authenticated exec successor" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _acquire_project_command_lock retry
+    predecessor_pid="$$"
+    _command_lock_prepare_exec_handoff retry run
+    exec env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" EXPECTED_PID="$predecessor_pid" G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN="$G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN" "'"$(test_bash)"'" -c '\''
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      [ "$$" = "$EXPECTED_PID" ]
+      _acquire_project_command_lock run false "" retry
+      [ "$(jq -r ".pid" "$ORCHESTRATOR_ROOT/runtime/command-lock/info.json")" = "$$" ]
+      jq -r ".command" "$ORCHESTRATOR_ROOT/runtime/command-lock/info.json"
+    '\''
+  '
+
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | tail -1)" = "run" ]
+}
+
+@test "command lock exec handoff rejects a forged child token" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _acquire_project_command_lock retry
+    _command_lock_prepare_exec_handoff retry run
+    env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN=forged "'"$(test_bash)"'" -c '\''
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _acquire_project_command_lock run
+    '\''
+  '
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Another g8ldfish command is already running"* ]]
+}
+
+@test "command lock exec handoff rejects a non-exec child with the valid token" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c '
+    set -euo pipefail
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _acquire_project_command_lock retry
+    _command_lock_prepare_exec_handoff retry run
+    env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" PROJECT_ROOT="$PROJECT_ROOT" G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN="$G8LDFISH_COMMAND_LOCK_EXEC_HANDOFF_TOKEN" "'"$(test_bash)"'" -c '\''
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _acquire_project_command_lock run
+    '\''
+  '
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Another g8ldfish command is already running"* ]]
+}
+
 @test "live registered worker process blocks a new g8ldfish command" {
   sleep 30 &
   LOCK_TEST_PID="$!"

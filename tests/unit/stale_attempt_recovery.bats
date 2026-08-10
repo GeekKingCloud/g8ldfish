@@ -24,12 +24,40 @@ JSON
 }
 
 write_recovery_state() {
+  local base_commit ticket_snapshot policy_json verification_contract_json snapshot_dir snapshot_oid
+  local -a integration_data
   RUN_ID=001
   RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
   export RUN_ID RUN_DIR
+  base_commit="$(git -C "$PROJECT_ROOT" rev-parse main)"
+  ticket_snapshot="$(jq -c '{id:(.id|tostring),title:(.title // ""),status:(.status // "Ready"),failure_count:0,approval_entry:null}' "$RUN_DIR/tickets/1.json")"
+  jq -n --arg base_commit "$base_commit" --argjson ticket "$ticket_snapshot" '{
+    schema_version:"1",
+    run_id:"001",
+    captured_at:"2026-07-10T00:00:00Z",
+    base:{ref:"main",commit:$base_commit},
+    ticket_ids:["1"],
+    tickets:[$ticket]
+  }' > "$RUN_DIR/ticket-cohort.json"
+  RUN_BASE_REF=main
+  RUN_BASE_COMMIT="$base_commit"
+  INTEGRATION_BRANCH="$(_integration_branch_name 001)"
+  mapfile -t integration_data < <(_prepare_integration_worktree 001 "$INTEGRATION_BRANCH" "$base_commit")
+  INTEGRATION_BRANCH="${integration_data[0]}"
+  INTEGRATION_DIR="${integration_data[1]}"
+  export RUN_BASE_REF RUN_BASE_COMMIT INTEGRATION_BRANCH INTEGRATION_DIR
+  _write_run_metadata
   _state_init
-  _state_register_ticket "$RUN_DIR/tickets/1.json" 'implement' 'running' 0
+  policy_json="$(_ticket_execution_policy_json "$RUN_DIR/tickets/1.json")"
+  verification_contract_json="$(_ticket_deterministic_verification_contract_json "$RUN_DIR/tickets/1.json")"
+  snapshot_dir="$RUN_DIR/tmp/ticket-contracts"
+  mkdir -p "$snapshot_dir"
+  cp "$RUN_DIR/tickets/1.json" "$snapshot_dir/1.attempt-1.json"
+  chmod 400 "$snapshot_dir/1.attempt-1.json"
+  snapshot_oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$snapshot_dir/1.attempt-1.json")"
+  _state_register_ticket "$RUN_DIR/tickets/1.json" 'implement' 'running' 0 "$policy_json"
   _state_record_ticket_attempt 1 1 'implement' 'running'
+  _state_record_ticket_contract_snapshot 1 1 "$snapshot_oid" "$verification_contract_json" "$policy_json"
 }
 
 write_stale_process_record() {
@@ -93,6 +121,7 @@ JSON
 write_already_integrated_success_result() {
   local result_file="$ORCHESTRATOR_ROOT/runs/001/results/1.json"
   local base_sha worker_commit integrated_commit integration_branch
+  local ticket_contract_oid verification_contract_json execution_policy_json
 
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" checkout -b worker/1-stale-complete "$base_sha" >/dev/null
@@ -101,15 +130,23 @@ write_already_integrated_success_result() {
   git -C "$PROJECT_ROOT" commit -m "worker: #1 stale complete" >/dev/null
   worker_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   integration_branch="$(_integration_branch_name 001)"
-  git -C "$PROJECT_ROOT" checkout -b "$integration_branch" "$base_sha" >/dev/null
-  git -C "$PROJECT_ROOT" cherry-pick "$worker_commit" >/dev/null
-  integrated_commit="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   git -C "$PROJECT_ROOT" checkout main >/dev/null
+  git -C "$INTEGRATION_DIR" cherry-pick "$worker_commit" >/dev/null
+  integrated_commit="$(git -C "$INTEGRATION_DIR" rev-parse HEAD)"
+  INTEGRATION_BRANCH="$integration_branch"
+  export INTEGRATION_BRANCH INTEGRATION_DIR
+  _write_run_metadata
+  ticket_contract_oid="$(jq -r '.tickets["1"].attempt_contracts["1"].ticket_contract_oid' "$RUN_DIR/state.json")"
+  verification_contract_json="$(jq -c '.tickets["1"].attempt_contracts["1"].verification_contract' "$RUN_DIR/state.json")"
+  execution_policy_json="$(jq -c '.tickets["1"].attempt_contracts["1"].execution_policy' "$RUN_DIR/state.json")"
 
   jq -n \
     --arg worker_commit "$worker_commit" \
     --arg integrated_commit "$integrated_commit" \
     --arg integration_branch "$integration_branch" \
+    --arg ticket_contract_oid "$ticket_contract_oid" \
+    --argjson verification_contract "$verification_contract_json" \
+    --argjson execution_policy "$execution_policy_json" \
     '{
       id: "1",
       title: "stale complete",
@@ -134,7 +171,9 @@ write_already_integrated_success_result() {
       cleanup_status: "complete",
       provisional_integration: false,
       pending_proof: false,
-      verification_contract: {},
+      ticket_contract_oid: $ticket_contract_oid,
+      execution_policy: $execution_policy,
+      verification_contract: $verification_contract,
       completion_report: {}
     }' > "$result_file"
 }
@@ -144,11 +183,12 @@ write_already_integrated_success_result() {
   write_recovery_state
   write_stale_process_record
   write_already_integrated_success_result
+  rm "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
 
   run bash "$ORCHESTRATOR_REPO/run.sh" --rerun 001 --dangerous --quiet --json
 
   [ "$status" -eq 1 ]
-  [[ "$output" == *"no authoritative ticket cohort snapshot"* ]]
+  [[ "$output" == *"declares a ticket cohort artifact, but it is missing"* ]]
   [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
   [ "$(jq -r '.recovered_after_stale_process // false' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
   [ -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
@@ -168,6 +208,36 @@ write_already_integrated_success_result() {
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
   [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
   [ "$(jq -r '.tickets["1"].history[-1].reason' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "stale_process_completed_attempt" ]
+}
+
+@test "stale integrated success rejects a corrupt frozen snapshot without consuming the process record" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_already_integrated_success_result
+  chmod 600 "$RUN_DIR/tmp/ticket-contracts/1.attempt-1.json"
+  printf '\n' >> "$RUN_DIR/tmp/ticket-contracts/1.attempt-1.json"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq 'length')" -eq 0 ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
+}
+
+@test "stale integrated success rejects result policy that differs from frozen state" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  write_stale_process_record
+  write_already_integrated_success_result
+  jq '.execution_policy.proof_auto_repair_attempts = 3' "$RUN_DIR/results/1.json" > "$RUN_DIR/results/1.json.tmp"
+  mv "$RUN_DIR/results/1.json.tmp" "$RUN_DIR/results/1.json"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq 'length')" -eq 0 ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
 }
 
 @test "stale recovery accepts a proven already-satisfied result without a worker worktree" {
@@ -280,6 +350,27 @@ JSON
   [ "$(adapter_ticket_field 1 status)" = "Ready" ]
 }
 
+@test "stale recovery uses the frozen attempt contract after mutable ticket drift" {
+  write_recovery_ticket "In Progress"
+  write_recovery_state
+  frozen_policy="$(jq -cS '.tickets["1"].attempt_contracts["1"].execution_policy' "$ORCHESTRATOR_ROOT/runs/001/state.json")"
+  jq '.description = "Mutated after launch.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: windows\n- Required Proof:\n  - Real Windows proof.\n\n## Execution Policy\n- Proof Auto-Repair Attempts: 3"' \
+    "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json" > "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json.tmp"
+  mv "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json.tmp" "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json"
+  write_stale_process_record
+  write_complete_report
+  base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t worker_data < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  bind_stale_process_worktree "${worker_data[1]}"
+  printf 'recovered\n' > "${worker_data[1]}/recovered.txt"
+
+  recovered="$(_stale_attempt_recover_runs_json '["001"]')"
+
+  [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "candidate_recovered" ]
+  [ "$(jq -cS '.execution_policy' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "$frozen_policy" ]
+  [ "$(jq -r '.verification_contract.completion_mode' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "local_only" ]
+}
+
 @test "stale recovery uses the exact process-record worktree when attempts share a base" {
   write_recovery_ticket "In Progress"
   write_recovery_state
@@ -287,17 +378,22 @@ JSON
   write_complete_report
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
   mapfile -t older_worker < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 1)
+  older_path="${older_worker[1]}-older"
+  mv "${older_worker[1]}" "$older_path"
+  older_worker[1]="$older_path"
   mapfile -t current_worker < <(_prepare_worker_worktree 001 1 "stale complete" "$base_sha" 2)
   printf 'older attempt\n' > "${older_worker[1]}/older-attempt.txt"
   printf 'current attempt\n' > "${current_worker[1]}/current-attempt.txt"
+  git -C "${current_worker[1]}" add current-attempt.txt
+  git -C "${current_worker[1]}" commit -m 'current stale attempt' >/dev/null
   bind_stale_process_worktree "${current_worker[1]}"
 
   recovered="$(_stale_attempt_recover_runs_json '["001"]')"
 
   [ "$(printf '%s\n' "$recovered" | jq -r '.[0].status')" = "candidate_recovered" ]
   candidate_sha="$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")"
-  [ "$(git -C "$PROJECT_ROOT" show "$candidate_sha:current-attempt.txt")" = "current attempt" ]
-  [ -z "$(git -C "$PROJECT_ROOT" show "$candidate_sha:older-attempt.txt" 2>/dev/null || true)" ]
+  [ "$(git -C "${current_worker[1]}" show "$candidate_sha:current-attempt.txt")" = "current attempt" ]
+  [ -z "$(git -C "${current_worker[1]}" show "$candidate_sha:older-attempt.txt" 2>/dev/null || true)" ]
 }
 
 @test "stale recovery does not reuse another attempt's completion report" {
@@ -342,7 +438,15 @@ JSON
   [ "$(jq -r '.attempt' "$transaction_file")" = "1" ]
   [ "$(jq -r '.worker_branch' "$transaction_file")" = "${worker_data[0]}" ]
   [ "$(_path_normalize_abs "$(jq -r '.worker_worktree' "$transaction_file")")" = "$(_path_normalize_abs "${worker_data[1]}")" ]
-  jq -n --arg commit_sha "$worker_commit" --arg base_sha "$base_sha" '{
+  ticket_contract_oid="$(jq -r '.tickets["1"].attempt_contracts["1"].ticket_contract_oid' "$RUN_DIR/state.json")"
+  verification_contract_json="$(jq -c '.tickets["1"].attempt_contracts["1"].verification_contract' "$RUN_DIR/state.json")"
+  execution_policy_json="$(jq -c '.tickets["1"].attempt_contracts["1"].execution_policy' "$RUN_DIR/state.json")"
+  jq -n \
+    --arg commit_sha "$worker_commit" \
+    --arg base_sha "$base_sha" \
+    --arg ticket_contract_oid "$ticket_contract_oid" \
+    --argjson verification_contract "$verification_contract_json" \
+    --argjson execution_policy "$execution_policy_json" '{
     id:"1",
     title:"stale complete",
     status:"success",
@@ -358,9 +462,21 @@ JSON
     cleanup_status:"complete",
     proof_status:"not_required",
     unmet_acceptance:[],
-    unmet_proof:[]
+    unmet_proof:[],
+    ticket_contract_oid:$ticket_contract_oid,
+    verification_contract:$verification_contract,
+    execution_policy:$execution_policy
   }' > "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
-  git -C "$PROJECT_ROOT" worktree remove --force "${worker_data[1]}" >/dev/null
+  cp "$ORCHESTRATOR_ROOT/runs/001/results/1.json" "$ORCHESTRATOR_ROOT/runs/001/results/1.json.valid"
+  jq '.execution_policy.proof_auto_repair_attempts = 99' "$ORCHESTRATOR_ROOT/runs/001/results/1.json.valid" > "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
+  rm -rf "${worker_data[1]}"
+
+  rejected="$(_stale_attempt_recover_runs_json '["001"]')"
+  [ "$(printf '%s\n' "$rejected" | jq 'length')" -eq 0 ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ -f "$transaction_file" ]
+  [ ! -f "$PROJECT_ROOT/transaction-verified.txt" ]
+  mv "$ORCHESTRATOR_ROOT/runs/001/results/1.json.valid" "$ORCHESTRATOR_ROOT/runs/001/results/1.json"
 
   recovered="$(_stale_attempt_recover_runs_json '["001"]')"
 
@@ -572,17 +688,17 @@ EOF
 #!/usr/bin/env bash
 case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
   quality_review)
-    printf 'quality\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    printf 'quality\n' >> "$TEST_ROOT/recovered-gates.log"
     candidate_sha="$(jq -r '.result.candidate_sha' "$ORCHESTRATOR_AGENT_TASK_REQUEST_FILE")"
     jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",highest_severity:"none",findings:[],summary:"Recovered candidate quality passed.",cap_reason:"",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
     ;;
   verify)
-    printf 'independent\n' >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    printf 'independent\n' >> "$TEST_ROOT/recovered-gates.log"
     candidate_sha="$(git rev-parse HEAD)"
     jq -nc --arg candidate_sha "$candidate_sha" '{ok:true,candidate_sha:$candidate_sha,status:"passed",checks:[{claim:"The recovered candidate is integration-ready.",status:"passed",evidence:"The exact recovered candidate was inspected."}],findings:[],summary:"Recovered candidate independent verification passed.",recommended_next_step:"integrate"}' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
     ;;
   *)
-    printf 'unexpected:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" >> "$ORCHESTRATOR_PROJECT_ROOT/recovered-gates.log"
+    printf 'unexpected:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" >> "$TEST_ROOT/recovered-gates.log"
     exit 99
     ;;
 esac
@@ -593,14 +709,14 @@ SCRIPT
   [ "$status" -eq 0 ]
   if [[ "$(printf '%s\n' "$output" | jq -r '.status')" != "completed" ]]; then
     printf 'Recovered gate phases:\n'
-    cat "$PROJECT_ROOT/recovered-gates.log" 2>/dev/null || true
+    cat "$TEST_ROOT/recovered-gates.log" 2>/dev/null || true
     printf 'Recovered attempt 1 result:\n'
     jq '.' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-1.json" 2>/dev/null || true
     printf 'Recovered attempt 2 result:\n'
     jq '.' "$ORCHESTRATOR_ROOT/runs/001/results/1.attempt-2.json" 2>/dev/null || true
   fi
   [ "$(printf '%s\n' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(cat "$PROJECT_ROOT/recovered-gates.log")" = $'quality\nindependent' ]
+  [ "$(cat "$TEST_ROOT/recovered-gates.log")" = $'quality\nindependent' ]
   [ "$(git -C "$PROJECT_ROOT" show g8ldfish_001:candidate.txt)" = "candidate" ]
   [ "$(adapter_ticket_field 1 status)" = "Done" ]
 }

@@ -193,6 +193,51 @@ SCRIPT
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
+@test "codex coding-agent adapter rejects a symlinked writable directory" {
+  mkdir -p "$TEST_ROOT/external-write-target"
+  ln -s "$TEST_ROOT/external-write-target" "$TEST_ROOT/linked-requests" 2>/dev/null \
+    || skip "symlink creation is unavailable"
+  [[ -L "$TEST_ROOT/linked-requests" ]] || skip "symlink creation is unavailable"
+  cat > "$BIN_DIR/codex" <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'called\n' > "$TEST_ROOT/codex-called"
+SCRIPT
+  chmod +x "$BIN_DIR/codex"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_REQUESTS_DIR="$TEST_ROOT/linked-requests" \
+    bash "$ADAPTER"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"symbolic-link Codex writable directory"* ]]
+  [ ! -e "$TEST_ROOT/codex-called" ]
+}
+
+@test "codex coding-agent adapter rejects a symlinked writable ancestor" {
+  mkdir -p "$TEST_ROOT/run-root" "$TEST_ROOT/external-write-target"
+  ln -s "$TEST_ROOT/external-write-target" "$TEST_ROOT/run-root/linked" 2>/dev/null \
+    || skip "symlink creation is unavailable"
+  [[ -L "$TEST_ROOT/run-root/linked" ]] || skip "symlink creation is unavailable"
+  cat > "$BIN_DIR/codex" <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'called\n' > "$TEST_ROOT/codex-called"
+SCRIPT
+  chmod +x "$BIN_DIR/codex"
+
+  run env \
+    PATH="$BIN_DIR:$PATH" \
+    ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
+    ORCHESTRATOR_RUN_DIR="$TEST_ROOT/run-root" \
+    ORCHESTRATOR_REQUESTS_DIR="$TEST_ROOT/run-root/linked/nested" \
+    bash "$ADAPTER"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"escapes its trusted root"* ]]
+  [ ! -e "$TEST_ROOT/codex-called" ]
+}
+
 @test "codex coding-agent adapter passes model only on fresh launch" {
 cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash

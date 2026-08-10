@@ -143,8 +143,26 @@ _result_is_pending_adapter_sync() {
   _stale_attempt_result_commits_are_proven "$result_file"
 }
 
+_stale_attempt_result_matches_frozen_values() {
+  local result_file="$1" ticket_contract_oid="$2" verification_contract_json="$3" execution_policy_json="$4"
+  [[ -f "$result_file" && ! -L "$result_file" ]] || return 1
+  [[ "$(_jq_text '.ticket_contract_oid // empty' "$result_file")" == "$ticket_contract_oid" ]] || return 1
+  [[ "$(jq -cS '.verification_contract // null' "$result_file" 2>/dev/null)" == "$(printf '%s\n' "$verification_contract_json" | jq -cS '.')" ]] || return 1
+  [[ "$(jq -cS '.execution_policy // null' "$result_file" 2>/dev/null)" == "$(printf '%s\n' "$execution_policy_json" | jq -cS '.')" ]] || return 1
+}
+
+_stale_attempt_result_matches_frozen_snapshot() {
+  local result_file="$1" run_dir="$2" ticket_id="$3" attempt="$4" snapshot_json
+  snapshot_json="$(_stale_attempt_contract_snapshot_json "$run_dir" "$ticket_id" "$attempt")" || return 1
+  _stale_attempt_result_matches_frozen_values \
+    "$result_file" \
+    "$(printf '%s\n' "$snapshot_json" | _jq_text '.ticket_contract_oid')" \
+    "$(printf '%s\n' "$snapshot_json" | jq -c '.verification_contract')" \
+    "$(printf '%s\n' "$snapshot_json" | jq -c '.execution_policy')"
+}
+
 _recover_pending_adapter_sync_results() {
-  local result_file ticket_id actor sync_output recovered_count=0
+  local result_file ticket_id attempt actor sync_output recovered_count=0
   local result_dir="${RUN_DIR:-}/results"
 
   [[ -d "$result_dir" ]] || { printf '0\n'; return 0; }
@@ -153,6 +171,11 @@ _recover_pending_adapter_sync_results() {
     _result_is_pending_adapter_sync "$result_file" || continue
     ticket_id="$(_jq_text '.id // .ticket_id // empty' "$result_file")"
     [[ -n "$ticket_id" ]] || continue
+    attempt="$(_jq_text '.attempt // 1' "$result_file")"
+    [[ "$attempt" =~ ^[0-9]+$ ]] \
+      || _error "Pending adapter synchronization for ticket #$ticket_id has an invalid attempt identity."
+    _stale_attempt_result_matches_frozen_snapshot "$result_file" "$RUN_DIR" "$ticket_id" "$attempt" \
+      || _error "Pending adapter synchronization for ticket #$ticket_id does not match its frozen attempt contract."
     actor="$(_adapter_operation_mutation_actor_from_result_file "$result_file")"
 
     _adapter_operation_clear_ticket_failures "$ticket_id"
@@ -239,11 +262,29 @@ _stale_attempt_result_commits_are_proven() {
 }
 
 # ── Recovered Result Writes ───────────────────────────────────────────────────
+_stale_attempt_contract_snapshot_json() {
+  local run_dir="$1" ticket_id="$2" attempt="$3" state_file snapshot_file snapshot_oid recorded_oid verification_contract execution_policy
+  state_file="$run_dir/state.json"
+  snapshot_file="$run_dir/tmp/ticket-contracts/${ticket_id}.attempt-${attempt}.json"
+  [[ -f "$state_file" && ! -L "$state_file" && -f "$snapshot_file" && ! -L "$snapshot_file" ]] || return 1
+  recorded_oid="$(jq -re --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt].ticket_contract_oid | select(type == "string" and test("^[0-9a-fA-F]{40,64}$"))' "$state_file" 2>/dev/null)" || return 1
+  verification_contract="$(jq -ce --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt].verification_contract | select(type == "object")' "$state_file" 2>/dev/null)" || return 1
+  execution_policy="$(jq -ce --arg id "$ticket_id" --arg attempt "$attempt" '.tickets[$id].attempt_contracts[$attempt].execution_policy | select(type == "object")' "$state_file" 2>/dev/null)" || return 1
+  snapshot_oid="$(git -C "$PROJECT_ROOT" hash-object --no-filters "$snapshot_file" 2>/dev/null || true)"
+  [[ "$snapshot_oid" == "$recorded_oid" ]] || return 1
+  jq -nc \
+    --arg snapshot_file "$snapshot_file" \
+    --arg ticket_contract_oid "$recorded_oid" \
+    --argjson verification_contract "$verification_contract" \
+    --argjson execution_policy "$execution_policy" \
+    '{snapshot_file:$snapshot_file,ticket_contract_oid:$ticket_contract_oid,verification_contract:$verification_contract,execution_policy:$execution_policy}'
+}
+
 _stale_attempt_complete_gate_json() {
-  local ticket_file="$1" report_file="$2" gate_json
+  local ticket_file="$1" report_file="$2" frozen_verification_contract="${3:-}" gate_json
 
   [[ -f "$ticket_file" && -f "$report_file" ]] || return 1
-  gate_json="$(_completion_contract_gate_json "$ticket_file" "$report_file")"
+  gate_json="$(_completion_contract_gate_json "$ticket_file" "$report_file" "${INTEGRATION_DIR:-$PROJECT_ROOT}" "$frozen_verification_contract")"
   if ! printf '%s\n' "$gate_json" | jq -e '
     (.status == "success")
     and (.completion_verdict == "complete")
@@ -350,6 +391,7 @@ _stale_attempt_recover_record_json() {
   local record_json="$1"
   local run_id run_dir previous_run_id previous_run_dir previous_integration_branch previous_integration_dir
   local ticket_id attempt ticket_file result_file report_file gate_json worktree worker_branch ticket_title base_sha commit_sha integration_head source_integration_branch source_integration_base
+  local contract_snapshot_json contract_snapshot_file frozen_verification_contract frozen_execution_policy ticket_contract_oid
   local integration_rc integration_data integration_output commit_rc transaction_file transaction_status transaction_pre_sha transaction_candidate_sha transaction_worker_sha transaction_assigned_base_sha
   local transaction_run_id transaction_ticket_id transaction_attempt transaction_worker_branch transaction_worker_worktree result_worker_sha actor
 
@@ -371,7 +413,22 @@ _stale_attempt_recover_record_json() {
   RUN_DIR="$run_dir"
   export RUN_ID RUN_DIR
 
+  if ! contract_snapshot_json="$(_stale_attempt_contract_snapshot_json "$run_dir" "$ticket_id" "$attempt")"; then
+    _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+    return 1
+  fi
+  contract_snapshot_file="$(printf '%s\n' "$contract_snapshot_json" | _jq_text '.snapshot_file')"
+  frozen_verification_contract="$(printf '%s\n' "$contract_snapshot_json" | jq -cS '.verification_contract')"
+  frozen_execution_policy="$(printf '%s\n' "$contract_snapshot_json" | jq -cS '.execution_policy')"
+  ticket_contract_oid="$(printf '%s\n' "$contract_snapshot_json" | _jq_text '.ticket_contract_oid')"
+
   if _stale_attempt_result_is_success "$result_file"; then
+    if [[ "$(_jq_text '.ticket_contract_oid // empty' "$result_file")" != "$ticket_contract_oid" ]] \
+      || [[ "$(jq -cS '.verification_contract // null' "$result_file")" != "$frozen_verification_contract" ]] \
+      || [[ "$(jq -cS '.execution_policy // null' "$result_file")" != "$frozen_execution_policy" ]]; then
+      _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+      return 1
+    fi
     commit_sha="$(_jq_text '.commit_sha // empty' "$result_file")"
     integrated_commit_sha="$(_jq_text '.integrated_commit_sha // empty' "$result_file")"
     _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'result_file' "$(_jq_text '.completion_report_file // empty' "$result_file")" "$commit_sha" "$integrated_commit_sha" "$record_json"
@@ -388,7 +445,7 @@ _stale_attempt_recover_record_json() {
   fi
 
   report_file="$(_stale_attempt_completion_report_file "$run_dir" "$ticket_id" "$attempt")"
-  if [[ -z "$report_file" ]] || ! gate_json="$(_stale_attempt_complete_gate_json "$ticket_file" "$report_file")"; then
+  if [[ -z "$report_file" ]] || ! gate_json="$(_stale_attempt_complete_gate_json "$contract_snapshot_file" "$report_file" "$frozen_verification_contract")"; then
     _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
     return 1
   fi
@@ -446,6 +503,10 @@ _stale_attempt_recover_record_json() {
     elif [[ ( "$transaction_status" == 'prepared' || "$transaction_status" == 'published' ) \
       && -n "$transaction_candidate_sha" \
       && "$integration_head" == "$transaction_candidate_sha" ]]; then
+      if ! _stale_attempt_result_matches_frozen_values "$result_file" "$ticket_contract_oid" "$frozen_verification_contract" "$frozen_execution_policy"; then
+        _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
+        return 1
+      fi
       if _run_integration_verify "$INTEGRATION_DIR"; then
         _stale_attempt_mark_recovered_success "$result_file" "$ticket_id" 'integration_transaction' "$report_file" "$transaction_worker_sha" "$transaction_candidate_sha" "$record_json"
         rm -f "$transaction_file"
@@ -514,8 +575,10 @@ _stale_attempt_recover_record_json() {
     --arg assigned_base_sha "$base_sha" \
     --arg log_file "$(printf '%s\n' "$record_json" | _jq_text '.output_file // empty')" \
     --arg completion_report_file "$report_file" \
+    --arg ticket_contract_oid "$ticket_contract_oid" \
     --argjson attempt "$attempt" \
     --argjson gate "$gate_json" \
+    --argjson execution_policy "$frozen_execution_policy" \
     '{
       id:$id,
       title:$title,
@@ -552,6 +615,8 @@ _stale_attempt_recover_record_json() {
       recovered_candidate:true,
       recovery_source:"completion_report",
       provisional_integration:false,
+      ticket_contract_oid:$ticket_contract_oid,
+      execution_policy:$execution_policy,
       verification_contract:($gate.verification_contract // {}),
       completion_report:($gate.completion_report // {})
     }' > "$result_file"

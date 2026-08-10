@@ -48,9 +48,12 @@ write_clean_cohort() {
     > "$ORCHESTRATOR_ROOT/runs/$run_id/ticket-cohort.json"
   jq -n \
     --arg run_id "$run_id" \
+    --arg run_dir "$ORCHESTRATOR_ROOT/runs/$run_id" \
     --arg branch "g8ldfish_${run_id}" \
+    --arg integration_dir "$ORCHESTRATOR_ROOT/worktrees/$run_id/integration" \
     --arg base_commit "$base_commit" \
-    '{run_id:$run_id,integration_branch:$branch,integration_branch_established:true,base:{ref:"main",commit:$base_commit}}' \
+    --argjson ticket_ids "$ticket_ids_json" \
+    '{run_id:$run_id,run_dir:$run_dir,integration_branch:$branch,integration_dir:$integration_dir,integration_branch_established:true,ticket_cohort_file:($run_dir + "/ticket-cohort.json"),base:{ref:"main",commit:$base_commit},retry:null,rerun:null,execution:{schema_version:"1",ticket_ids:$ticket_ids,max_parallel:1,verification_level:"low",policy_mode:"approval-aware",backlog:false},recovery:{round:0,parent_run_id:null}}' \
     > "$ORCHESTRATOR_ROOT/runs/$run_id/run.json"
 }
 
@@ -215,6 +218,8 @@ JSON
   jq -n '{status:"partial_failure",run_id:"001",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
   jq -n '{status:"partial_failure",run_id:"002",failed:["2"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
   jq -n '{status:"partial_failure",run_id:"003",failed:["1","2","3"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/003/summary.json"
+  mkdir -p "$ORCHESTRATOR_ROOT/failed-runs/unrelated/run"
+  jq -n '{status:"partial_failure",source_run_id:"004",target_run_id:"005",restored_ticket_ids:["9"]}' > "$ORCHESTRATOR_ROOT/failed-runs/unrelated/run/rerun.json"
   git -C "$PROJECT_ROOT" branch g8ldfish_001 main
   git -C "$PROJECT_ROOT" branch g8ldfish_002 main
 
@@ -232,22 +237,48 @@ JSON
   [ ! -d "$ORCHESTRATOR_ROOT/runs/003" ]
 }
 
-@test "clean keep rejects an overlapping rerun transaction before mutation" {
+@test "clean keep rejects a partial rerun that overlaps protected state" {
   write_backlog <<'JSON'
 {"tickets":[{"id":1,"title":"protected","description":"one","status":"Backlog","priority":"P1","size":"S"}]}
 JSON
   write_clean_cohort 001 '["1"]'
   write_clean_cohort 002 '["1"]'
+  jq -n '{status:"partial_failure",run_id:"002",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
   jq -n '{status:"partial_failure",source_run_id:"001",target_run_id:"003",restored_ticket_ids:["1"],applied_ticket_ids:["1"]}' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
+  git -C "$PROJECT_ROOT" branch g8ldfish_002 main
 
   run bash "$ORCHESTRATOR_REPO/clean.sh" --keep 002 --dangerous --quiet --json
 
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"Interrupted rerun transaction overlaps protected clean state."* ]]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"overlaps protected clean state"* ]]
   [ -d "$ORCHESTRATOR_ROOT/runs/001" ]
   [ -d "$ORCHESTRATOR_ROOT/runs/002" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
   [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/rerun.json")" = "partial_failure" ]
+}
+
+@test "clean keep tolerates malformed retained cohorts when transaction evidence is unrelated" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"selected","description":"one","status":"Backlog","priority":"P1","size":"S"},
+  {"id":2,"title":"retained","description":"two","status":"Done","priority":"P1","size":"S"}
+]}
+JSON
+  write_clean_cohort 001 '["1"]'
+  write_clean_cohort 002 '["2"]'
+  printf '{}\n' > "$ORCHESTRATOR_ROOT/runs/002/ticket-cohort.json"
+  jq -n '{status:"partial_failure",run_id:"001",failed:["1"],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/001/summary.json"
+  jq -n '{status:"completed",backlog_complete:true,run_id:"002",processed:["2"],failed:[],blocked:[]}' > "$ORCHESTRATOR_ROOT/runs/002/summary.json"
+  jq -n '{status:"partial_failure",source_run_id:"001",target_run_id:"003",restored_ticket_ids:["1"],applied_ticket_ids:["1"]}' > "$ORCHESTRATOR_ROOT/runs/001/rerun.json"
+
+  run bash "$ORCHESTRATOR_REPO/clean.sh" --keep 002 --dangerous --quiet --json
+
+  [ "$status" -eq 0 ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/002" ]
+  [ "$(cat "$ORCHESTRATOR_ROOT/runs/002/ticket-cohort.json")" = "{}" ]
+  archived_plan="$(find "$ORCHESTRATOR_ROOT/failed-runs" -path '*/run/rerun.json' -type f -print -quit)"
+  [ "$(jq -r '.status' "$archived_plan")" = "abandoned_by_clean" ]
 }
 
 @test "clean keep refuses unregistered retained-run processes" {
@@ -322,7 +353,7 @@ JSON
   [ "$(printf '%s\n' "$retry_lineage_json" | jq -r '.source_run_id')" = "002" ]
   [ "$(_clean_unfinished_ticket_cohort_ids_json 002 | jq -r 'join(",")')" = "1" ]
 
-  run bash "$ORCHESTRATOR_REPO/retry.sh" 002 --dangerous --quiet --json
+  run bash "$ORCHESTRATOR_REPO/retry.sh" 002 --quiet --json
 
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | jq -r '.run_id')" = "003" ]
@@ -726,6 +757,30 @@ JSON
   [ "$status" -ne 0 ]
   [ ! -f "$TEST_ROOT/unexpected-stale-recovery" ]
   [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "clean preserves stale process identity when recovery returns a semantic error" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  _load_config
+  record_file="$TEST_ROOT/stale-process.json"
+  printf '{}\n' > "$record_file"
+  _clean_ticket_plan_json() { printf '{"ticket_ids":[],"scale_ids":[]}\n'; }
+  _runtime_cleanup_unregistered_processes_json() { printf '[]\n'; }
+  _clean_stop_run_processes_json() {
+    if [[ "${2:-false}" != 'true' ]]; then
+      rm -f "$record_file"
+    fi
+    printf '[]\n'
+  }
+  _stale_attempt_recover_runs_json() {
+    printf '[{"status":"error","run_id":"001","ticket_id":"1","reason":"recovery_failed"}]\n'
+  }
+
+  run _clean_prepare_runs_json '["001"]' '[]' failed false true clean false true false '[]' false
+
+  [ "$status" -ne 0 ]
+  [ -f "$record_file" ]
+  [[ "$output" == *'"status":"error"'* ]]
 }
 
 @test "clean validates an invalid scale request before stopping runtime processes" {

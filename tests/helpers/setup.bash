@@ -71,6 +71,7 @@ setup_test_repo() {
   export ORCHESTRATOR_TEST_ADAPTER_BODY_FILE="$ORCHESTRATOR_REPO/tests/helpers/stub-adapter.bash"
   export ORCHESTRATOR_TEST_ADAPTER_STORE_FILE="$TEST_ROOT/stub-adapter/tickets.json"
   export ORCHESTRATOR_TEST_ADAPTER_OPERATION_LOG="$TEST_ROOT/stub-adapter/operations.jsonl"
+  export G8LDFISH_TEST_WORKER_PATH="$TEST_ROOT/worker.sh"
   export G8LDFISH_TEST_REVIEW_WORKER_PATH="$TEST_ROOT/final-review-worker.sh"
   export G8LDFISH_ROOT="$PROJECT_ROOT/.g8ldfish"
   export CONFIG_ROOT="$G8LDFISH_ROOT"
@@ -115,7 +116,7 @@ fi
 if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" == "reevaluate" ]]; then
   exec "${G8LDFISH_TEST_REVIEW_WORKER_PATH:?missing external final-review worker}"
 fi
-exec "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+exec "${G8LDFISH_TEST_WORKER_PATH:?missing external test worker}"
 SCRIPT
   chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh"
   printf '{"tickets":[]}\n' > "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
@@ -276,7 +277,7 @@ adapter_ticket_comments_text() {
 write_worker() {
   local worker_body_file="$TEST_ROOT/worker-body.sh"
   cat > "$worker_body_file"
-cat > "$PROJECT_ROOT/worker.sh" <<EOF
+cat > "$G8LDFISH_TEST_WORKER_PATH" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -345,7 +346,7 @@ JSON
 fi
 
 if [[ "\$phase" == "reevaluate" && "\$worker_status" -eq 0 ]]; then
-  if [[ -n "\${ORCHESTRATOR_REEVALUATION_JSON_FILE:-}" && ! -f "\$ORCHESTRATOR_REEVALUATION_JSON_FILE" ]]; then
+  if [[ -n "\${ORCHESTRATOR_REEVALUATION_JSON_FILE:-}" && ! -s "\$ORCHESTRATOR_REEVALUATION_JSON_FILE" ]]; then
     cat <<'JSON' > "\$ORCHESTRATOR_REEVALUATION_JSON_FILE"
 {
   "status": "accomplished",
@@ -357,7 +358,7 @@ if [[ "\$phase" == "reevaluate" && "\$worker_status" -eq 0 ]]; then
 }
 JSON
   fi
-  if [[ -n "\${ORCHESTRATOR_REEVALUATION_REPORT_FILE:-}" && ! -f "\$ORCHESTRATOR_REEVALUATION_REPORT_FILE" ]]; then
+  if [[ -n "\${ORCHESTRATOR_REEVALUATION_REPORT_FILE:-}" && ! -s "\$ORCHESTRATOR_REEVALUATION_REPORT_FILE" ]]; then
     cat <<'REPORT' > "\$ORCHESTRATOR_REEVALUATION_REPORT_FILE"
 # Spec Reevaluation
 
@@ -423,9 +424,9 @@ fi
 
 exit "\$worker_status"
 EOF
-  chmod +x "$PROJECT_ROOT/worker.sh"
+  chmod +x "$G8LDFISH_TEST_WORKER_PATH"
   chmod +x "$worker_body_file"
-  cp "$PROJECT_ROOT/worker.sh" "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
+  cp "$G8LDFISH_TEST_WORKER_PATH" "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
   chmod +x "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
 }
 
@@ -452,8 +453,8 @@ JSON
   exit 0
 fi
 
-if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" == "adapter" && -x "${ORCHESTRATOR_PROJECT_ROOT:-}/worker.sh" ]]; then
-  exec "${ORCHESTRATOR_PROJECT_ROOT}/worker.sh"
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" == "adapter" && -x "${G8LDFISH_TEST_WORKER_PATH:-}" ]]; then
+  exec "$G8LDFISH_TEST_WORKER_PATH"
 fi
 
 if [[ -n "${ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID:-}" ]]; then
