@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# goldfish — repo-local compatibility alias for g8ldfish
+
+# ── Setup ─────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+exec "${BASH:-bash}" "$REPO_DIR/g8ldfish.sh" "$@"

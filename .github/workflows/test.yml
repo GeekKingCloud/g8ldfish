@@ -1,0 +1,354 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static checks (10m)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check dependencies
+        run: |
+          command -v bash || { echo '[ERROR] bash required'; exit 1; }
+          command -v jq   || { echo '[ERROR] jq required'; exit 1; }
+          command -v git  || { echo '[ERROR] git required'; exit 1; }
+
+      - name: Check unit test workflow coverage
+        run: |
+          workflow=".github/workflows/test.yml"
+          matrix_commands="$(
+            awk '
+              /^[[:space:]]+command: >/ { in_command = 1; next }
+              in_command && /^[[:space:]]+- name:/ { in_command = 0 }
+              in_command && /^[[:space:]]+steps:/ { in_command = 0 }
+              in_command { print }
+            ' "$workflow"
+          )"
+          missing=0
+
+          while IFS= read -r file; do
+            case "$file" in
+              tests/unit/adapters/coding_agents/claude/*)
+                grep -Fq "tests/unit/adapters/coding_agents/claude" <<< "$matrix_commands" && continue
+                ;;
+              tests/unit/adapters/coding_agents/codex/*)
+                grep -Fq "tests/unit/adapters/coding_agents/codex" <<< "$matrix_commands" && continue
+                ;;
+              tests/unit/adapters/coding_agents/cursor/*)
+                grep -Fq "tests/unit/adapters/coding_agents/cursor" <<< "$matrix_commands" && continue
+                ;;
+              tests/unit/adapters/ticket_managers/atoshell/*)
+                grep -Fq "tests/unit/adapters/ticket_managers/atoshell" <<< "$matrix_commands" && continue
+                ;;
+            esac
+
+            if ! grep -Fq "$file" <<< "$matrix_commands"; then
+              echo "[ERROR] Unit test not listed in workflow: $file"
+              missing=1
+            fi
+          done < <(find tests/unit -type f -name '*.bats' | sort)
+
+          exit "$missing"
+
+      - name: Syntax check
+        run: |
+          while IFS= read -r file; do
+            bash -n "$file"
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+
+  unit:
+    name: "Unit: ${{ matrix.label }} (${{ matrix.timeout_minutes }}m)"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: static-lifecycle
+            label: Static/lifecycle
+            timeout_minutes: 15
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              tests/unit/adapter_boundaries.bats
+              tests/unit/config.bats
+              tests/unit/example_layout.bats
+              tests/unit/init.bats
+              tests/unit/install.bats
+              tests/unit/prompts.bats
+              tests/unit/style.bats
+              tests/unit/uninstall.bats
+              tests/unit/update.bats
+          - group: agent-adapters
+            label: Agent/adapters
+            timeout_minutes: 25
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              tests/unit/agent_capabilities.bats
+              tests/unit/agent_contracts.bats
+              tests/unit/agent_launchers.bats
+              tests/unit/agent_prompts.bats
+              tests/unit/agent_tasks.bats
+              tests/unit/adapter_operations.bats
+              tests/unit/adapters/coding_agents/claude
+              tests/unit/adapters/coding_agents/codex
+              tests/unit/adapters/coding_agents/cursor
+              tests/unit/adapters/ticket_managers/atoshell
+          - group: commands-state
+            label: Commands/state
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              tests/unit/cancel.bats
+              tests/unit/check.bats
+              tests/unit/clean.bats
+              tests/unit/command_lock.bats
+              tests/unit/dispatch.bats
+              tests/unit/scan.bats
+              tests/unit/spec.bats
+              tests/unit/git.bats
+              tests/unit/recovery.bats
+              tests/unit/retry.bats
+              tests/unit/runtime_cleanup.bats
+              tests/unit/stale_attempt_recovery.bats
+              tests/unit/state.bats
+              tests/unit/tickets.bats
+          - group: run-scheduler
+            label: Run scheduler
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(_ensure|run retry policy|run prints|run bounds|run processes|run scheduler|capability-granted|retryable failed|run retries stale|run startup|run executes research|run includes|run prunes|run auto-retries|run provisionally|run comments|run does not provisionally|run reevaluates|run keeps the final|run falls back to manual)'
+              tests/unit/run.bats
+          - group: run-lifecycle
+            label: Run lifecycle
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run holds|run integrates complete local|run treats the current|worker failure|run fails closed|run allows|run treats verified|run summary|run only|run creates|run latest|run numeric|run unknown|run missing|run rejects|run enforces|run starts|run prefers|run uses G8LDFISH_BRANCH|run uses selected|run fails fast when CODING_AGENT)'
+              tests/unit/run.bats
+          - group: run-timeouts
+            label: Run timeouts
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run records state|run respawns|run uses VERIFY|run resumes verify|run keeps the same|run times out|run increases|timeout harvest|run finalizes timed-out|run synthesizes|run falls back to log-tail|run steers|run falls back to marker)'
+              tests/unit/run.bats
+          - group: run-runtime
+            label: Run runtime
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run surfaces|run leaves CLI|approval CLI|run auto-grants|run integrates completed runtime|run marks target|run provides|run does not probe|run treats approval-aware)'
+              tests/unit/run.bats
+          - group: run-cleanup
+            label: Run cleanup
+            timeout_minutes: 20
+            command: >
+              tests/bats/bin/bats --print-output-on-failure
+              --filter '^(run records synthesis|run records independent|run removes stale|run requeues|run marks completed|run fails fast when adapter|run deletes)'
+              tests/unit/run.bats
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install bats-core
+        run: git clone --depth 1 --branch v1.13.0 https://github.com/bats-core/bats-core tests/bats
+
+      - name: Check dependencies
+        run: |
+          command -v bash || { echo '[ERROR] bash required'; exit 1; }
+          command -v jq   || { echo '[ERROR] jq required'; exit 1; }
+          command -v git  || { echo '[ERROR] git required'; exit 1; }
+
+      - name: Run ${{ matrix.label }}
+        run: ${{ matrix.command }}
+
+  linux-smoke:
+    name: Linux smoke (15m)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Bash smoke
+        run: |
+          bash --version
+          bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
+          while IFS= read -r file; do
+            bash -n "$file"
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          bash ./g8ldfish.sh help >/tmp/g8ldfish-help.out
+          bash ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+
+      - name: Installed launcher smoke
+        run: |
+          install_home="$RUNNER_TEMP/g8ldfish-home"
+          fake_bin="$RUNNER_TEMP/g8ldfish-fake-bin"
+          mkdir -p "$install_home" "$fake_bin"
+          cat > "$fake_bin/git" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "${1:-}" == clone ]]; then
+            dest="${@: -1}"
+            mkdir -p "$dest"
+            repo="$GITHUB_WORKSPACE"
+            cp "$repo"/*.sh "$repo"/VERSION "$dest"/
+            cp -R "$repo"/funcs "$repo"/bin "$dest"/
+            [[ ! -d "$repo/prompts" ]] || cp -R "$repo"/prompts "$dest"/
+            [[ ! -d "$repo/adapters" ]] || cp -R "$repo"/adapters "$dest"/
+            mkdir -p "$dest/.git"
+            exit 0
+          fi
+          exit 0
+          SCRIPT
+          chmod +x "$fake_bin/git"
+
+          HOME="$install_home" PATH="$fake_bin:$PATH" bash ./install.sh
+          "$install_home/.local/bin/g8ldfish" help >/tmp/g8ldfish-installed-help.out
+          "$install_home/.local/bin/gf" help >/tmp/g8ldfish-installed-gf-help.out
+
+  macos-smoke:
+    name: macOS smoke (15m)
+    runs-on: macos-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install modern Bash
+        run: |
+          brew list --formula bash >/dev/null 2>&1 || brew install bash
+          brew list --formula jq   >/dev/null 2>&1 || brew install jq
+
+      - name: Modern Bash smoke
+        run: |
+          bash_bin="$(brew --prefix)/bin/bash"
+          "$bash_bin" --version
+          "$bash_bin" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'
+          while IFS= read -r file; do
+            "$bash_bin" -n "$file"
+          done < <(git ls-files '*.sh' '*.bash' 'bin/*')
+          "$bash_bin" ./g8ldfish.sh help >/tmp/g8ldfish-help.out
+          "$bash_bin" ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out
+
+      - name: System Bash guidance smoke
+        run: |
+          if /bin/bash ./g8ldfish.sh help >/tmp/g8ldfish-system-bash.out 2>/tmp/g8ldfish-system-bash.err; then
+            echo '[ERROR] macOS system Bash unexpectedly passed'
+            exit 1
+          fi
+          grep -q 'requires Bash 4.3 or newer' /tmp/g8ldfish-system-bash.err
+
+  windows-smoke:
+    name: Windows smoke (15m)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install smoke dependencies
+        shell: pwsh
+        run: choco install jq -y --no-progress
+
+      - name: Git Bash smoke
+        shell: pwsh
+        run: |
+          $bash = 'C:\Program Files\Git\bin\bash.exe'
+          $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
+          & $bash -lc "cd '$workspaceUnix' && bash --version"
+          & $bash -lc "cd '$workspaceUnix' && bash -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))'"
+          & $bash -lc "cd '$workspaceUnix' && git ls-files '*.sh' '*.bash' 'bin/*' | xargs -r bash -n"
+          & $bash -lc "cd '$workspaceUnix' && ./g8ldfish.sh help >/tmp/g8ldfish-help.out"
+          & $bash -lc "cd '$workspaceUnix' && ./bin/g8ldfish help >/tmp/g8ldfish-bin-help.out"
+
+      - name: Installed cmd launcher smoke
+        shell: pwsh
+        run: |
+          $bash = 'C:\Program Files\Git\bin\bash.exe'
+          $workspaceUnix = (& $bash -lc "cygpath -u '$env:GITHUB_WORKSPACE'").Trim()
+          $installHome = Join-Path $env:RUNNER_TEMP 'g8ldfish-home'
+          $fakeBin = Join-Path $env:RUNNER_TEMP 'g8ldfish-fake-bin'
+          New-Item -ItemType Directory -Force -Path $installHome, $fakeBin | Out-Null
+
+          $fakeGitPath = Join-Path $fakeBin 'git'
+          Set-Content -Path $fakeGitPath -Value @(
+            '#!/usr/bin/env bash'
+            'set -euo pipefail'
+            'if [[ "${1:-}" == clone ]]; then'
+            '  dest="${@: -1}"'
+            '  mkdir -p "$dest"'
+            "  repo='$workspaceUnix'"
+            '  cp "$repo"/*.sh "$repo"/VERSION "$dest"/'
+            '  cp -R "$repo"/funcs "$repo"/bin "$dest"/'
+            '  [[ ! -d "$repo/prompts" ]] || cp -R "$repo"/prompts "$dest"/'
+            '  [[ ! -d "$repo/adapters" ]] || cp -R "$repo"/adapters "$dest"/'
+            '  mkdir -p "$dest/.git"'
+            '  exit 0'
+            'fi'
+            'exit 0'
+          )
+          $homeUnix = (& $bash -lc "cygpath -u '$installHome'").Trim()
+          $fakeBinUnix = (& $bash -lc "cygpath -u '$fakeBin'").Trim()
+          $fakeGitUnix = (& $bash -lc "cygpath -u '$fakeGitPath'").Trim()
+
+          & $bash -lc "chmod +x '$fakeGitUnix' && HOME='$homeUnix' PATH='$fakeBinUnix':`$PATH bash '$workspaceUnix/install.sh'"
+          & (Join-Path $installHome '.local\bin\g8ldfish.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $installHome '.local\bin\gf.cmd') help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  required:
+    name: Required tests
+    runs-on: ubuntu-latest
+    needs:
+      - static
+      - unit
+      - linux-smoke
+      - macos-smoke
+      - windows-smoke
+    if: always()
+    steps:
+      - name: Check required jobs
+        run: |
+          if [[ '${{ needs.static.result }}' != 'success' ]]; then
+            echo 'static failed'
+            exit 1
+          fi
+
+          if [[ '${{ needs.unit.result }}' != 'success' ]]; then
+            echo 'unit failed'
+            exit 1
+          fi
+
+          if [[ '${{ needs.linux-smoke.result }}' != 'success' ]]; then
+            echo 'linux-smoke failed'
+            exit 1
+          fi
+
+          if [[ '${{ needs.macos-smoke.result }}' != 'success' ]]; then
+            echo 'macos-smoke failed'
+            exit 1
+          fi
+
+          if [[ '${{ needs.windows-smoke.result }}' != 'success' ]]; then
+            echo 'windows-smoke failed'
+            exit 1
+          fi

@@ -1,0 +1,20 @@
+[
+  {
+    "label": "Pocket Notes workflow",
+    "kind": "document",
+    "summary": "Describes the desired end-user behavior for the tiny notes fixture without expanding it into a full app.",
+    "source_path": ".g8ldfish/spec/references/pocket-notes-workflow.md",
+    "copied_path": ".g8ldfish/spec/references/pocket-notes-workflow.md",
+    "tags": ["product", "workflow"],
+    "disciplines": ["Core"]
+  },
+  {
+    "label": "Example run evidence map",
+    "kind": "document",
+    "summary": "Connects the product spec to the checked-in run artifacts that demonstrate ticket execution and proof.",
+    "source_path": ".g8ldfish/spec/references/example-run-evidence.md",
+    "copied_path": ".g8ldfish/spec/references/example-run-evidence.md",
+    "tags": ["proof", "orchestration"],
+    "disciplines": ["Core"]
+  }
+]

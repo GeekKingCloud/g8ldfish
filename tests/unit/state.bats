@@ -1,0 +1,195 @@
+#!/usr/bin/env bats
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
+  source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
+  setup_test_repo
+
+  export RUN_ID=420
+  export RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+  export INTEGRATION_BRANCH="$RUN_ID"
+  export INTEGRATION_DIR="$PROJECT_ROOT"
+  mkdir -p "$RUN_DIR" "$TEST_ROOT/fixtures"
+
+  cat > "$TEST_ROOT/fixtures/ticket.json" <<'JSON'
+{"id":"12","title":"State ticket","description":"Track state updates.","status":"Ready","type":"Task","priority":"P1","size":"M","disciplines":["Core"],"accountable":[],"dependencies":[],"comments":[]}
+JSON
+
+  cat > "$TEST_ROOT/fixtures/result.json" <<'JSON'
+{
+  "id": "12",
+  "title": "State ticket",
+  "attempt": 2,
+  "phase": "implement",
+  "status": "completed",
+  "reason": "",
+  "summary": "Worker finished cleanly.",
+  "recommended_next_step": "verify",
+  "agent_id": "420-12",
+  "branch": "worker/12-state-ticket",
+  "worktree": "/tmp/state-worktree",
+  "completion_verdict": "complete",
+  "unmet_acceptance": ["Add docs"],
+  "unmet_proof": ["Browser proof"],
+  "proof_status": "blocked",
+  "implementation_status": "complete",
+  "local_verification_status": "passed",
+  "cleanup_status": "complete",
+  "block_classification": "runtime_required",
+  "provisional_integration": true,
+  "completion_report_file": "/tmp/completion-report.json",
+  "verification_contract": {
+    "completion_mode": "target_runtime",
+    "target_runtime": "browser"
+  }
+}
+JSON
+
+  cat > "$TEST_ROOT/fixtures/reevaluation.json" <<'JSON'
+{
+  "status": "partially_accomplished",
+  "goal_accomplished": false,
+  "summary": "The main flow works, but browser proof is still missing.",
+  "why_not": ["No browser proof is recorded yet."],
+  "evidence": ["Independent verify remained blocked on browser proof."],
+  "pr_summary": "The core flow landed, but browser proof is still missing."
+}
+JSON
+
+  cat > "$TEST_ROOT/fixtures/recovery.json" <<'JSON'
+{
+  "status": "manual_review_required",
+  "reason": "Browser proof is still missing.",
+  "round": 1,
+  "parent_run_id": "300"
+}
+JSON
+
+  printf 'verification evidence\n' > "$TEST_ROOT/fixtures/evidence.md"
+  printf 'ENABLE_INDEPENDENT_VERIFY=1\n' >> "$CONFIG_FILE"
+}
+
+teardown() {
+  teardown_test_repo
+}
+
+run_state_helper() {
+  local command="$1"
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    TEST_ROOT="$TEST_ROOT" \
+    RUN_ID="$RUN_ID" \
+    RUN_DIR="$RUN_DIR" \
+    INTEGRATION_BRANCH="$INTEGRATION_BRANCH" \
+    INTEGRATION_DIR="$INTEGRATION_DIR" \
+    COMMAND="$command" \
+    "$(test_bash)" -c '
+      set -euo pipefail
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      export RUN_ID RUN_DIR INTEGRATION_BRANCH INTEGRATION_DIR
+      eval "$COMMAND"
+    '
+}
+
+@test "_state_init writes run metadata and enabled config flags" {
+  run_state_helper '
+    _state_init
+    cat "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.run_id')" = "$RUN_ID" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.integration_branch')" = "$INTEGRATION_BRANCH" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.config.synthesis_step')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.config.enable_independent_verify')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.config.scratchpad')" = "true" ]
+  [ -d "$RUN_DIR/scratchpad" ]
+}
+
+@test "_state_register_ticket and attempt markers append phase history" {
+  run_state_helper '
+    _state_init
+    _state_register_ticket "$TEST_ROOT/fixtures/ticket.json" "implement" "dispatch_worker" 2
+    _state_record_ticket_attempt "12" "3" "verify" "await_review"
+    cat "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].attempt')" = "3" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase')" = "verify" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history | length')" = "2" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history[0].phase')" = "implement" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].phase_history[1].next_action')" = "await_review" ]
+}
+
+@test "_state_ticket_elapsed_text formats elapsed time from phase history" {
+  run_state_helper '
+    _state_init
+    jq ".tickets[\"12\"] = {
+      id:\"12\",
+      title:\"State ticket\",
+      phase_history:[
+        {phase:\"implement\", timestamp:\"2026-04-30T10:00:00Z\"},
+        {phase:\"verify\", timestamp:\"2026-04-30T10:01:15Z\"},
+        {phase:\"completed\", timestamp:\"2026-04-30T11:02:03Z\"}
+      ]
+    }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
+    mv "$RUN_DIR/state.json.tmp" "$RUN_DIR/state.json"
+    _state_ticket_elapsed_text "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "1h 2m 3s" ]
+}
+
+@test "_state_ticket_elapsed_text parses configured timezone offsets" {
+  run_state_helper '
+    _state_init
+    jq ".tickets[\"12\"] = {
+      id:\"12\",
+      title:\"State ticket\",
+      phase_history:[
+        {phase:\"implement\", timestamp:\"2026-04-30T04:00:00-06:00\"},
+        {phase:\"completed\", timestamp:\"2026-04-30T05:02:03-06:00\"}
+      ]
+    }" "$RUN_DIR/state.json" > "$RUN_DIR/state.json.tmp"
+    mv "$RUN_DIR/state.json.tmp" "$RUN_DIR/state.json"
+    _state_ticket_elapsed_text "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "1h 2m 3s" ]
+}
+
+@test "_state_record_worker, verification, and result metadata persist branch and proof details" {
+  run_state_helper '
+    _state_init
+    _state_register_ticket "$TEST_ROOT/fixtures/ticket.json" "implement" "dispatch_worker" 2
+    _state_record_worker "12" "implement" "verify" "$TEST_ROOT/fixtures/result.json"
+    _state_record_verification "12" "independent_verify" "passed" "$TEST_ROOT/fixtures/evidence.md" "rollup"
+    _state_sync_result_metadata "12" "$TEST_ROOT/fixtures/result.json"
+    cat "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].worker.agent_id')" = "420-12" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].history | length')" = "1" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].verification.independent_verify.status')" = "passed" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].completion_verdict')" = "complete" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].proof_status')" = "blocked" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].verification_contract.target_runtime')" = "browser" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.tickets["12"].provisional_integration')" = "true" ]
+}
+
+@test "_state_record_run_spec_reevaluation and outcome persist run-level results" {
+  run_state_helper '
+    _state_init
+    _state_record_run_spec_reevaluation "$(jq -c . "$TEST_ROOT/fixtures/reevaluation.json")"
+    _state_record_run_outcome "partially_accomplished" "true" "$(jq -c . "$TEST_ROOT/fixtures/recovery.json")"
+    cat "$RUN_DIR/state.json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf "%s\n" "$output" | jq -r '.run_verification.spec_reevaluation.status')" = "partially_accomplished" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.goal_status')" = "partially_accomplished" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.ready_for_pr')" = "true" ]
+  [ "$(printf "%s\n" "$output" | jq -r '.recovery.reason')" = "Browser proof is still missing." ]
+}

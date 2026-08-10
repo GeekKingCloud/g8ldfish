@@ -1,0 +1,8 @@
+{
+  "name": "g8ldfish-sample-project",
+  "private": true,
+  "scripts": {
+    "test": "node src/check.js"
+  }
+}
+

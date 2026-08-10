@@ -1,0 +1,3311 @@
+#!/usr/bin/env bats
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)}"
+  source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
+  setup_test_repo
+}
+
+teardown() {
+  teardown_test_repo
+}
+
+current_host_runtime() {
+  local uname_s
+  uname_s="$(uname -s 2>/dev/null || printf 'Linux')"
+  case "$uname_s" in
+    Linux) printf 'linux' ;;
+    Darwin) printf 'macos' ;;
+    CYGWIN*|MINGW*|MSYS*) printf 'windows' ;;
+    *) printf 'linux' ;;
+  esac
+}
+
+non_host_runtime() {
+  case "$(current_host_runtime)" in
+    windows) printf 'linux' ;;
+    linux) printf 'windows' ;;
+    macos) printf 'linux' ;;
+    *) printf 'windows' ;;
+  esac
+}
+
+normalize_logged_path() {
+  local path="${1:-}"
+  [[ -n "$path" ]] || {
+    printf '\n'
+    return 0
+  }
+
+  if command -v cygpath > /dev/null 2>&1; then
+    cygpath -m "$path"
+  else
+    (
+      cd "$(dirname "$path")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$path")"
+    ) || printf '%s\n' "$path"
+  fi
+}
+
+@test "_ensure_worker_result_file writes a synthetic failure for missing worker results" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets" "$RUN_DIR/results" "$RUN_DIR/logs" "$RUN_DIR/notes"
+  cat > "$RUN_DIR/tickets/7.json" <<'JSON'
+{
+  "id": "7",
+  "title": "missing result worker",
+  "description": "Exercise missing result fallback.",
+  "status": "Ready",
+  "priority": "P1",
+  "size": "S"
+}
+JSON
+
+  _state_init
+  _state_register_ticket "$RUN_DIR/tickets/7.json" 'ready' 'await_worker' 0
+  _state_record_ticket_attempt 7 2 'implement' 'running'
+
+  _ensure_worker_result_file "$RUN_DIR/results/7.json" "$RUN_DIR/tickets/7.json"
+
+  [ -f "$RUN_DIR/results/7.json" ]
+  [ "$(jq -r '.id' "$RUN_DIR/results/7.json")" = "7" ]
+  [ "$(jq -r '.status' "$RUN_DIR/results/7.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$RUN_DIR/results/7.json")" = "agent_failed" ]
+  [ "$(jq -r '.attempt' "$RUN_DIR/results/7.json")" -eq 2 ]
+  [ "$(jq -r '.evidence.missing_result_file' "$RUN_DIR/results/7.json")" = "true" ]
+}
+
+@test "_ensure_worker_result_file replaces empty worker result files" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets" "$RUN_DIR/results" "$RUN_DIR/logs" "$RUN_DIR/notes"
+  cat > "$RUN_DIR/tickets/7.json" <<'JSON'
+{
+  "id": "7",
+  "title": "empty result worker",
+  "description": "Exercise empty result fallback.",
+  "status": "Ready",
+  "priority": "P1",
+  "size": "S"
+}
+JSON
+  : > "$RUN_DIR/results/7.json"
+
+  _state_init
+  _state_register_ticket "$RUN_DIR/tickets/7.json" 'ready' 'await_worker' 0
+  _state_record_ticket_attempt 7 2 'implement' 'running'
+
+  _ensure_worker_result_file "$RUN_DIR/results/7.json" "$RUN_DIR/tickets/7.json"
+
+  [ -s "$RUN_DIR/results/7.json" ]
+  [ "$(jq -r '.id' "$RUN_DIR/results/7.json")" = "7" ]
+  [ "$(jq -r '.status' "$RUN_DIR/results/7.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$RUN_DIR/results/7.json")" = "agent_failed" ]
+  [ "$(jq -r '.evidence.missing_result_file' "$RUN_DIR/results/7.json")" = "true" ]
+}
+
+@test "run retry policy preserves verify-only candidates until verification fails" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/results"
+
+  jq -n \
+    --arg reason 'acceptance_incomplete' \
+    --arg implementation_status 'complete' \
+    --arg local_verification_status 'not_run' \
+    '{
+      reason: $reason,
+      implementation_status: $implementation_status,
+      local_verification_status: $local_verification_status
+    }' > "$RUN_DIR/results/pending-verify.json"
+
+  jq -n \
+    --arg reason 'worker_verify_timed_out' \
+    --arg implementation_status 'complete' \
+    --arg local_verification_status 'not_run' \
+    '{
+      reason: $reason,
+      implementation_status: $implementation_status,
+      local_verification_status: $local_verification_status
+    }' > "$RUN_DIR/results/verify-timeout.json"
+
+  jq -n \
+    --arg reason 'worker_verify_failed' \
+    --arg implementation_status 'complete' \
+    --arg local_verification_status 'failed' \
+    '{
+      reason: $reason,
+      implementation_status: $implementation_status,
+      local_verification_status: $local_verification_status
+    }' > "$RUN_DIR/results/verify-failed.json"
+
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/pending-verify.json" 2)" = "continue" ]
+  [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/pending-verify.json" "continue")" = "verify" ]
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/verify-timeout.json" 3)" = "continue" ]
+  [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-timeout.json" "continue")" = "verify" ]
+  [ "$(_worker_retry_mode_for_result "$RUN_DIR/results/verify-failed.json" 3)" = "fresh" ]
+  [ "$(_worker_execution_phase_for_result "$RUN_DIR/results/verify-failed.json" "fresh")" = "implement" ]
+}
+
+@test "quality review policy supports fast balanced and strict profiles" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets" "$RUN_DIR/results"
+  cat > "$RUN_DIR/tickets/low.json" <<'JSON'
+{"id":"1","title":"Rename helper","description":"Rename one internal helper.","status":"Ready","priority":"P2","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/high.json" <<'JSON'
+{"id":"2","title":"Fix runtime auth config","description":"Touch token handling and runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+JSON
+  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/low.json"
+  jq -n '{attempt:1, verification_contract:{required:false,completion_mode:"local_only",required_proof:[]}}' > "$RUN_DIR/results/high.json"
+
+  QUALITY_PROFILE=balanced
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "false" ]
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "true" ]
+  [[ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.reasons | join(",")')" == *"size:L"* ]]
+
+  QUALITY_PROFILE=fast
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/high.json" "$RUN_DIR/results/high.json" | jq -r '.required')" = "false" ]
+
+  QUALITY_PROFILE=strict
+  export QUALITY_PROFILE
+  [ "$(_quality_review_decision_json "$RUN_DIR/tickets/low.json" "$RUN_DIR/results/low.json" | jq -r '.required')" = "true" ]
+}
+
+@test "run records skipped quality gate for fast profile" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"security config change","description":"Touch token runtime config.","status":"Ready","priority":"P0","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'change\n' > security-config.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quality fast --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.quality_profile' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "fast" ]
+  [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "skipped" ]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "skipped" ]
+}
+
+@test "balanced quality review can block integration with evidence" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend auth config","description":"Update UI token handling and config.","status":"Ready","priority":"P1","size":"L","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "failed",
+  "highest_severity": "medium",
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "security",
+      "evidence": "auth-config.txt stores a token-shaped value without validation evidence.",
+      "impact": "The integration could normalize unsafe credential handling.",
+      "fix": "Validate token handling and document the proof in the completion report."
+    }
+  ],
+  "summary": "Security evidence is not good enough to integrate.",
+  "cap_reason": "",
+  "recommended_next_step": "retry_fresh"
+}
+JSON
+    ;;
+  *)
+    printf 'token=unsafe\n' > auth-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [ "$(jq -r '.quality_review.findings[0].category' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "security" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  [ -f "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" ]
+  [ "$(jq -r '.tickets["1"].verification.worker.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:auth-config.txt >/dev/null 2>&1
+}
+
+@test "quality review uses ticket coding-agent route" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend"
+  cp "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend/adapter.sh"
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/frontend/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+CODING_AGENT_FOR_FRONTEND=frontend
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend runtime config","description":"Update UI runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    jq -nc --arg agent "${ORCHESTRATOR_CODING_AGENT:-}" '{
+      ok:true,
+      status:"passed",
+      highest_severity:"none",
+      findings:[],
+      summary:("reviewed by " + $agent),
+      cap_reason:"",
+      recommended_next_step:"integrate"
+    }' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+    ;;
+  *)
+    printf 'frontend=true\n' > frontend-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.quality_review.summary' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "reviewed by frontend" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+}
+
+@test "blocked quality review goes to manual follow-up instead of proof handling" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"runtime auth config","description":"Update token runtime config.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "blocked",
+  "highest_severity": "medium",
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "verification",
+      "evidence": "The quality reviewer could not inspect the runtime evidence path.",
+      "impact": "The integration readiness decision is inconclusive.",
+      "fix": "Inspect the review log and rerun the ticket with complete evidence."
+    }
+  ],
+  "summary": "Quality review could not inspect enough evidence.",
+  "cap_reason": "review_evidence_missing",
+  "recommended_next_step": "manual_review"
+}
+JSON
+    ;;
+  *)
+    printf 'token=true\n' > runtime-auth-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "blocked" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_blocked" ]
+  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
+  [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "manual_review" ]
+  [ "$(jq -r '.tickets[0].status' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" = "Backlog" ]
+  [[ "$(jq -r '.tickets[0].comments[-1].text' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" == *"quality review could not verify integration readiness"* ]]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-auth-config.txt >/dev/null 2>&1
+}
+
+@test "quality review runner failure cannot pass integration with a passing payload" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"runtime config path","description":"Touch runtime config cleanup.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  quality_review)
+    cat <<'JSON' > "$ORCHESTRATOR_AGENT_TASK_OUTPUT_FILE"
+{
+  "ok": true,
+  "status": "passed",
+  "highest_severity": "none",
+  "findings": [],
+  "summary": "Looks fine.",
+  "cap_reason": "",
+  "recommended_next_step": "integrate"
+}
+JSON
+    exit 7
+    ;;
+  *)
+    printf 'runtime=true\n' > runtime-config.txt
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "quality_review_failed" ]
+  [ "$(jq -r '.quality_review.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.quality_review.raw_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
+  [ "$(jq -r '.quality_review.agent_exit_code' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "7" ]
+  [[ "$(jq -r '.quality_review.report_file' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" == "$ORCHESTRATOR_ROOT/runs/001/agent_tasks/quality_review/"*"/output.json" ]]
+  [ "$(jq -r '.tickets["1"].verification.quality.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "failed" ]
+  ! git -C "$PROJECT_ROOT" show g8ldfish:runtime-config.txt >/dev/null 2>&1
+}
+
+@test "run prints actionable issue details for agent failures" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"fail clearly","description":"This worker fails before producing a completion report.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'fatal worker setup missing token\n' >&2
+exit 42
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ Worker\ ticket\ \#1\ launching\ stub\ agent\ 001-1\ \(model=default,\ started_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[-+][0-9]{2}:[0-9]{2}),\ timeout_w_buffer=[0-9]+s,\ forced_end=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[-+][0-9]{2}:[0-9]{2}),\ log= ]]
+  [[ "$output" =~ Ticket\ \#1\ failed\ with\ agent_failed\ after\ [0-9]+s\;\ manual\ review\ needed\. ]]
+  [[ "$output" == *"Issues"* ]]
+  [[ "$output" == *"Ticket 1 (failed)"* ]]
+  [[ "$output" == *"Reason: agent_failed"* ]]
+  [[ "$output" == *"Agent execution failed with exit code 42 before verification. Last log line: fatal worker setup missing token"* ]]
+  [[ "$output" == *"Exit: 42"* ]]
+  [[ "$output" == *"Log: "*"/logs/1.attempt-1.log"* ]]
+  [ "$(jq -r '.issues[0].reason' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "agent_failed" ]
+  [ "$(jq -r '.issues[0].evidence.worker_exit_code' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "42" ]
+  [ "$(jq -r '.issues[0].evidence.failure_log_excerpt' "$ORCHESTRATOR_ROOT/runs/001/summary.json")" = "fatal worker setup missing token" ]
+}
+
+@test "run bounds long worker failure log excerpts before result jq" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"long log failure","description":"Worker emits a very long line and fails.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+head -c 80000 /dev/zero | tr '\0' X
+printf '\n'
+exit 1
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "failed" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "agent_failed" ]
+  [ "$(jq -r '.evidence.failure_log_excerpt | length' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" -le 4000 ]
+}
+
+@test "run processes independent tickets and marks them in review" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"second","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ticket %s\n' "$ORCHESTRATOR_TICKET_ID" > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+cat <<EOF > "$ORCHESTRATOR_AGENT_CHANGELOG_FILE"
+- Added ticket-${ORCHESTRATOR_TICKET_ID}.txt
+EOF
+cat <<EOF > "$ORCHESTRATOR_AGENT_LESSONS_FILE"
+- Ticket ${ORCHESTRATOR_TICKET_ID} writes its own artifact file cleanly.
+EOF
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | length')" -eq 2 ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  grep -q 'Added ticket-1.txt' "$CONFIG_ROOT/changelog.md"
+  grep -q 'Added ticket-2.txt' "$CONFIG_ROOT/changelog.md"
+  grep -q 'Ticket 1 writes its own artifact file cleanly.' "$WORKER_ROOT/lessons_learned.md"
+  grep -q 'Ticket 2 writes its own artifact file cleanly.' "$WORKER_ROOT/lessons_learned.md"
+  [ ! -e "$AGENT_TEMP_ROOT/001-1_CHANGELOG.md" ]
+  [ ! -e "$AGENT_TEMP_ROOT/001-2_CHANGELOG.md" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-1_CHANGELOG.md" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/notes/001-2_LESSONS_LEARNED.md" ]
+  git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/g8ldfish
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
+  [ "$(git -C "$PROJECT_ROOT" log --format=%s main..g8ldfish | grep -c '^worker: #')" -eq 2 ]
+}
+
+@test "run scheduler serializes target-runtime proof tickets while preserving other parallel work" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/1.json" <<'JSON'
+{"id":1,"title":"local setup","description":"Local-only setup.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/2.json" <<'JSON'
+{"id":2,"title":"device proof one","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/3.json" <<'JSON'
+{"id":3,"title":"device proof two","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/4.json" <<'JSON'
+{"id":4,"title":"local polish","description":"Local-only polish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    _select_runtime_locked_batch_json "[\"1\",\"2\",\"3\",\"4\"]" 3
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "1,2,4" ]
+}
+
+@test "capability-granted tickets return to the front of the pending queue" {
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _pending_prepend_id "[\"8\",\"12\",\"6\"]" "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "12,8,6" ]
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _pending_prepend_id "[\"8\",\"6\"]" "12"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "12,8,6" ]
+}
+
+@test "retryable failed tickets return to the front of the pending queue" {
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _pending_prepend_id "[\"12\",\"8\",\"14\"]" "14"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "14,12,8" ]
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _pending_prepend_id "[\"12\",\"8\"]" "14"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "14,12,8" ]
+}
+
+@test "capability-granted runtime tickets reserve the next runtime proof slot" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/8.json" <<'JSON'
+{"id":8,"title":"device proof other","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/12.json" <<'JSON'
+{"id":12,"title":"device proof granted","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    ready_json="$(_pending_prepend_id "[\"8\"]" "12")"
+    _select_runtime_locked_batch_json "$ready_json" 3
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "12" ]
+}
+
+@test "retryable failed runtime tickets reserve the next runtime proof slot" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/12.json" <<'JSON'
+{"id":12,"title":"device proof other","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/14.json" <<'JSON'
+{"id":14,"title":"device proof retry","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    ready_json="$(_pending_prepend_id "[\"12\"]" "14")"
+    _select_runtime_locked_batch_json "$ready_json" 3
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "14" ]
+}
+
+@test "run scheduler batches frontend tickets when conflict assessment lanes differ" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/1.json" <<'JSON'
+{"id":1,"title":"upload screen","description":"Build the upload video page.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+  cat > "$RUN_DIR/tickets/2.json" <<'JSON'
+{"id":2,"title":"settings screen","description":"Build settings preferences.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    assessment="{\"tickets\":[{\"id\":\"1\",\"lanes\":[\"screen:upload\"],\"risk\":\"low\",\"confidence\":0.9},{\"id\":\"2\",\"lanes\":[\"screen:settings\"],\"risk\":\"low\",\"confidence\":0.9}]}"
+    _select_conflict_locked_batch_json "[\"1\",\"2\"]" 2 "$assessment"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "1,2" ]
+}
+
+@test "run scheduler serializes overlapping conflict lanes without serializing broad frontend discipline" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/1.json" <<'JSON'
+{"id":1,"title":"upload navigation","description":"Wire upload into navigation.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+  cat > "$RUN_DIR/tickets/2.json" <<'JSON'
+{"id":2,"title":"settings navigation","description":"Wire settings into navigation.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+  cat > "$RUN_DIR/tickets/3.json" <<'JSON'
+{"id":3,"title":"history screen","description":"Build history view.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    assessment="{\"tickets\":[{\"id\":\"1\",\"lanes\":[\"shared:navigation\",\"screen:upload\"],\"risk\":\"low\",\"confidence\":0.9},{\"id\":\"2\",\"lanes\":[\"shared:navigation\",\"screen:settings\"],\"risk\":\"low\",\"confidence\":0.9},{\"id\":\"3\",\"lanes\":[\"screen:history\"],\"risk\":\"low\",\"confidence\":0.9}]}"
+    _select_conflict_locked_batch_json "[\"1\",\"2\",\"3\"]" 3 "$assessment"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "1,3" ]
+}
+
+@test "run scheduler serializes uncertain conflict assessment results" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/1.json" <<'JSON'
+{"id":1,"title":"ambiguous one","description":"Ambiguous work.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+  cat > "$RUN_DIR/tickets/2.json" <<'JSON'
+{"id":2,"title":"ambiguous two","description":"Ambiguous work.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    assessment="{\"tickets\":[{\"id\":\"1\",\"lanes\":[],\"risk\":\"unknown\",\"confidence\":0.1},{\"id\":\"2\",\"lanes\":[\"screen:settings\"],\"risk\":\"low\",\"confidence\":0.9}]}"
+    _select_conflict_locked_batch_json "[\"1\",\"2\"]" 2 "$assessment"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "1" ]
+}
+
+@test "run retries stale parallel integration conflicts from the updated integration branch" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="true"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"write shared first","description":"Write the first shared file version.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]},
+  {"id":2,"title":"write shared second","description":"Write the second shared file version.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "$ORCHESTRATOR_TICKET_ID:$ORCHESTRATOR_ATTEMPT" in
+  1:*)
+    printf 'ticket1\n' > shared.txt
+    ;;
+  2:1)
+    printf 'ticket2\n' > shared.txt
+    ;;
+  2:*)
+    grep -q 'ticket1' shared.txt
+    printf 'ticket1\nticket2\n' > shared.txt
+    ;;
+esac
+SCRIPT
+
+  assessment='{"tickets":[{"id":"1","lanes":["screen:first"],"risk":"low","confidence":0.9},{"id":"2","lanes":["screen:second"],"risk":"low","confidence":0.9}]}'
+  run env ORCHESTRATOR_TEST_BATCH_ASSESSMENT_JSON="$assessment" bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --parallel 2
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["2"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [[ "$(adapter_ticket_comments_text 2)" == *"Retrying once from the updated integration branch."* ]]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:shared.txt)" = $'ticket1\nticket2' ]
+}
+
+@test "run scheduler logs when target-runtime proof tickets defer parallel slots" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/tickets"
+  cat > "$RUN_DIR/tickets/13.json" <<'JSON'
+{"id":13,"title":"device proof one","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/14.json" <<'JSON'
+{"id":14,"title":"device proof two","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+  cat > "$RUN_DIR/tickets/15.json" <<'JSON'
+{"id":15,"title":"device proof three","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a real device.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+JSON
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    export PROJECT_ROOT ORCHESTRATOR_ROOT CONFIG_ROOT RUN_ID RUN_DIR
+    batch_json="$(_select_runtime_locked_batch_json "[\"13\",\"14\",\"15\"]" 3)"
+    _log_runtime_locked_batch_selection "[\"13\",\"14\",\"15\"]" "$batch_json" 3 2> "$TEST_ROOT/scheduler.log"
+    printf "%s\n" "$batch_json"
+  '
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | jq -r 'join(",")')" = "13" ]
+  grep -q 'Scheduler serialized target-runtime/proof work: ticket #13 reserved the runtime-proof slot; deferred 2 ticket(s): 14, 15.' "$TEST_ROOT/scheduler.log"
+  grep -q 'Batch using 1/3 worker slot(s): target-runtime/proof work is serialized to avoid device or runtime contention.' "$TEST_ROOT/scheduler.log"
+}
+
+@test "run startup cleanup invokes scoped stale runtime server cleanup" {
+  setup_mock_command_path
+  cat > "$TEST_BIN_ROOT/pwsh" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$TEST_ROOT/powershell-cleanup-args.log"
+printf '2\n'
+SCRIPT
+  chmod +x "$TEST_BIN_ROOT/pwsh"
+  hash -r
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _load_config
+    export RUN_ID=005
+    export RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    mkdir -p "$RUN_DIR"
+    _cleanup_stale_project_runtime_servers
+  '
+  [ "$status" -eq 0 ]
+  [ "$output" = "2" ]
+  grep -q -- "-Command" "$TEST_ROOT/powershell-cleanup-args.log"
+  grep -q "worktrees" "$TEST_ROOT/powershell-cleanup-args.log"
+  grep -q "runs" "$TEST_ROOT/powershell-cleanup-args.log"
+}
+
+@test "run startup safe cleanup clears stale g8ldfish runtime records before scheduling" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+  mkdir -p "$ORCHESTRATOR_ROOT/runtime/processes" "$ORCHESTRATOR_ROOT/runtime/command-lock"
+  jq -n \
+    --argjson pid 999999 \
+    '{pid:$pid, command:"worker", run_id:"001", agent_id:"001-1"}' \
+    > "$ORCHESTRATOR_ROOT/runtime/processes/999999.json"
+  jq -n \
+    --argjson pid 999998 \
+    '{pid:$pid, command:"run"}' \
+    > "$ORCHESTRATOR_ROOT/runtime/command-lock/info.json"
+
+  run bash "$ORCHESTRATOR_REPO/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Safe startup cleanup removed 1 stale process record(s), cleared 1 stale command lock(s)"* ]]
+  [ ! -f "$ORCHESTRATOR_ROOT/runtime/processes/999999.json" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runtime/command-lock" ]
+}
+
+@test "run startup cleanup supports macOS and Linux process cleanup" {
+  setup_mock_command_path
+  cat > "$TEST_BIN_ROOT/ps" <<'SCRIPT'
+#!/usr/bin/env bash
+cat <<EOF
+111 $ORCHESTRATOR_ROOT/worktrees/002/8-ticket/node_modules/.bin/react-native start --port 8081
+222 /usr/bin/node unrelated.js
+333 $ORCHESTRATOR_ROOT/runs/002/tmp/8/p/node_modules/.bin/metro --port 8081
+EOF
+SCRIPT
+  chmod +x "$TEST_BIN_ROOT/ps"
+  hash -r
+
+  run bash -c '
+    source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+    _setup "$PROJECT_ROOT"
+    _ensure_config
+    _load_config
+    export RUN_ID=005
+    export RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
+    mkdir -p "$RUN_DIR"
+    HOST_UNAME=Darwin
+    uname() { printf "%s\n" "$HOST_UNAME"; }
+    _pid_is_live() { return 0; }
+    _signal_pid_tree() { printf "%s:%s\n" "$HOST_UNAME" "$1" >> "$TEST_ROOT/killed-pids.log"; return 0; }
+    _wait_for_background_command() { return 0; }
+    printf "macos=%s\n" "$(_cleanup_stale_project_runtime_servers)"
+    HOST_UNAME=Linux
+    printf "linux=%s\n" "$(_cleanup_stale_project_runtime_servers)"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"macos=2"* ]]
+  [[ "$output" == *"linux=2"* ]]
+  grep -q '^Darwin:111$' "$TEST_ROOT/killed-pids.log"
+  grep -q '^Darwin:333$' "$TEST_ROOT/killed-pids.log"
+  grep -q '^Linux:111$' "$TEST_ROOT/killed-pids.log"
+  grep -q '^Linux:333$' "$TEST_ROOT/killed-pids.log"
+  ! grep -q ':222$' "$TEST_ROOT/killed-pids.log"
+}
+
+@test "run executes research tickets first and applies updated project context to later workers" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"implement","description":"Implement the feature.","status":"Ready","priority":"P1","size":"S","disciplines":["Backend"]},
+  {"id":2,"title":"research","description":"Research the codebase.","status":"Ready","priority":"P1","size":"S","disciplines":["Research"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "$ORCHESTRATOR_TICKET_ID" == "2" ]]; then
+  printf 'research context\n' >> "$ORCHESTRATOR_CONFIG_ROOT/project_context.md"
+  printf 'RESEARCH NOTE: existing architecture prefers singleton services.\n' >> "$ORCHESTRATOR_RESEARCH_CONTEXT_FILE"
+  printf 'Research executed.\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+else
+  grep -q 'research context' "$ORCHESTRATOR_PROJECT_CONTEXT_FILE"
+  grep -q 'RESEARCH NOTE: existing architecture prefers singleton services.' "$ORCHESTRATOR_RESEARCH_CONTEXT_FILE"
+  grep -q '## Research Context' "$ORCHESTRATOR_PROMPT_FILE"
+  printf 'Implementer executed.\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+fi
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --parallel 1 --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2,1" ]
+  grep -q 'research context' "$CONFIG_ROOT/project_context.md"
+  grep -q 'RESEARCH NOTE: existing architecture prefers singleton services.' "$WORKER_ROOT/research/summary.md"
+}
+
+@test "run includes shared spec context in worker prompts" {
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
+# Product Spec
+
+- Deliver a local-first desktop proof of concept.
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"spec consumer","description":"Use spec context.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+grep -q '## Product Spec' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Deliver a local-first desktop proof of concept.' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Deliver a local-first desktop proof of concept.' "$ORCHESTRATOR_SPEC_FILE"
+grep -q '\[\[orchestrator-progress\]\]' "$ORCHESTRATOR_PROMPT_FILE"
+printf 'ok\n' > ticket.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run includes recent ticket comments in the worker prompt" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"comment consumer","description":"Use ticket comment context.","status":"Ready","priority":"P1","size":"S","comments":[
+    {"author":"[agent]","text":"First note from earlier debugging.","created_at":"2026-04-16T10:00:00Z"},
+    {"author":"operator","text":"Operator note: tray lock looked unclear and the monitor did not stay pinned.","created_at":"2026-04-16T10:05:00Z"}
+  ]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+grep -q '## Ticket Comments' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'First note from earlier debugging.' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Operator note: tray lock looked unclear and the monitor did not stay pinned.' "$ORCHESTRATOR_PROMPT_FILE"
+printf 'ok\n' > ticket.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run prunes stale integration worktree registrations before preparing a new run" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"stale integration retry","description":"Recover from a stale integration worktree registration.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ok\n' > ticket.txt
+SCRIPT
+
+  mkdir -p "$ORCHESTRATOR_ROOT/worktrees/001"
+  git -C "$PROJECT_ROOT" worktree add -b 001 "$ORCHESTRATOR_ROOT/worktrees/001/integration" main > /dev/null
+  rm -rf "$ORCHESTRATOR_ROOT/worktrees/001/integration"
+  git -C "$PROJECT_ROOT" worktree list --porcelain | grep -q 'prunable gitdir file points to non-existent location'
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run auto-retries one proof-harness failure inside the same phased ticket and then completes" {
+  local target_runtime
+  target_runtime="$(current_host_runtime)"
+  export TARGET_RUNTIME_FOR_TEST="$target_runtime"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"prove live controller","description":"## Project Context\nNeed live controller proof.\n\n## Ticket Context\nOwn the live controller implementation and proof path.\n\n## Acceptance Criteria\n- The live controller path is implemented.\n- The target-runtime proof is captured honestly.\n\n## Local Verification\n- Run the local verification path and record the result.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the promised behavior on the real ${target_runtime} runtime instead of a replay seam or stub.\n- Disallowed Substitutions:\n  - scripted replay\n\n## Execution Policy\n- Ticket Model: single_ticket_phased\n- Continue Policy: allow_non_proof_dependents\n- Proof Auto-Repair Attempts: 1","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_ATTEMPT" >> attempts.log
+if [[ "$ORCHESTRATOR_ATTEMPT" == "1" ]]; then
+  printf 'core attempt 1\n' > app.txt
+  cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "The live controller path is implemented.", "status": "passed", "evidence": "app.txt updated in attempt 1."},
+    {"criterion": "The target-runtime proof is captured honestly.", "status": "not_run", "evidence": "Proof harness failed before final capture."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "not_run", "evidence": "Harness setup failed."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "incomplete"
+  },
+  "block_classification": "proof_harness_failure"
+}
+JSON
+else
+  grep -q '1' attempts.log
+  printf 'core attempt 2\n' >> app.txt
+  cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "The live controller path is implemented.", "status": "passed", "evidence": "app.txt includes both attempts."},
+    {"criterion": "The target-runtime proof is captured honestly.", "status": "passed", "evidence": "Second attempt completed the proof flow."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "passed", "evidence": "Proof completed on retry."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "passed",
+    "cleanup": "complete"
+  }
+}
+JSON
+fi
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt >= 2' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.proof_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
+  [ "$(adapter_ticket_field 1 status)" != "error" ]
+}
+
+@test "run provisionally integrates proof-blocked implementation and unlocks only implementation-complete dependents" {
+  local target_runtime
+  target_runtime="$(current_host_runtime)"
+  export TARGET_RUNTIME_FOR_TEST="$target_runtime"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"implement live core","description":"## Project Context\nNeed a proof-sensitive core path.\n\n## Ticket Context\nImplement the live core path and prove it honestly.\n\n## Acceptance Criteria\n- The live core path is implemented.\n- Target-runtime proof is captured honestly.\n\n## Local Verification\n- Run the local verification path and record the result.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the promised behavior on the real ${target_runtime} runtime instead of a replay seam or stub.\n- Disallowed Substitutions:\n  - scripted replay\n\n## Execution Policy\n- Ticket Model: single_ticket_phased\n- Continue Policy: allow_non_proof_dependents\n- Proof Auto-Repair Attempts: 1","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"wire shell follow-on","description":"## Project Context\nNeed a downstream shell follow-on.\n\n## Ticket Context\nUse the implemented core path in downstream wiring.\n\n## Acceptance Criteria\n- The downstream path can see the implemented core artifact.\n- The follow-on change lands cleanly.\n\n## Local Verification\n- Verify the follow-on path can read the core artifact.\n\n## Dependency Gates\n- 1: implementation_complete","status":"Ready","priority":"P1","size":"S","dependencies":[1],"disciplines":["Architecture"]},
+  {"id":3,"title":"package release build","description":"## Project Context\nPackage only after proof is complete.\n\n## Ticket Context\nStage the final package once the proof-sensitive core ticket is fully complete.\n\n## Acceptance Criteria\n- The package stage includes the app files.\n- The package stage only runs after final proof.\n\n## Local Verification\n- Inspect the staged package.\n\n## Dependency Gates\n- 1: fully_complete","status":"Ready","priority":"P1","size":"S","dependencies":[1],"disciplines":["Architecture"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "$ORCHESTRATOR_TICKET_TITLE" in
+  "implement live core")
+    if [[ "$ORCHESTRATOR_ATTEMPT" == "1" ]]; then
+      printf 'core attempt 1\n' > core.txt
+    else
+      printf 'core attempt 2\n' >> core.txt
+    fi
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "The live core path is implemented.", "status": "passed", "evidence": "core.txt was written."},
+    {"criterion": "Target-runtime proof is captured honestly.", "status": "not_run", "evidence": "Proof harness is still failing."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "not_run", "evidence": "Harness still fails."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "incomplete"
+  },
+  "block_classification": "proof_harness_failure"
+}
+JSON
+    ;;
+  "wire shell follow-on")
+    test -f core.txt
+    printf 'follow-on\n' > follow.txt
+    ;;
+  "package release build")
+    echo "should not run" >&2
+    exit 1
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.tickets["1"].provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
+  [ "$(jq -r '.tickets["2"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
+  [ "$(jq -r '.tickets["3"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "blocked" ]
+}
+
+@test "run comments on proof-blocked tickets when human follow-up is required" {
+  local target_runtime
+  target_runtime="$(current_host_runtime)"
+  export TARGET_RUNTIME_FOR_TEST="$target_runtime"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"prove live background behavior","description":"## Project Context\nNeed proof-sensitive background behavior.\n\n## Ticket Context\nImplement the background behavior and prove it honestly.\n\n## Acceptance Criteria\n- The background path is implemented.\n- Real target-runtime proof is captured honestly.\n\n## Local Verification\n- Run the local verification path and record the result.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the promised behavior on the real ${target_runtime} runtime instead of a replay seam or stub.\n- Disallowed Substitutions:\n  - scripted replay\n\n## Execution Policy\n- Ticket Model: single_ticket_phased\n- Continue Policy: allow_non_proof_dependents\n- Proof Auto-Repair Attempts: 0","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'background attempt\n' > background.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "The background path is implemented.", "status": "passed", "evidence": "background.txt exists."},
+    {"criterion": "Real target-runtime proof is captured honestly.", "status": "failed", "evidence": "Automated proof was inconclusive."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "failed", "evidence": "Automated proof did not produce trustworthy divergence."}
+  ],
+  "remaining_gaps": [
+    "Need human confirmation that the locked behavior diverges from the unlocked behavior on the real runtime.",
+    "Need follow-up investigation into whether the proof harness is reporting stale runtime state."
+  ],
+  "requires_manual_follow_up": true,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "complete"
+  },
+  "block_classification": "proof_inconclusive"
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "blocked" ]
+  [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  comments="$(adapter_ticket_comments_text 1)"
+  [[ "$comments" == *"needs human follow-up for this ticket."* ]]
+  [[ "$comments" == *"Block classification: proof_inconclusive"* ]]
+  [[ "$comments" == *"Need human confirmation that the locked behavior diverges from the unlocked behavior on the real runtime."* ]]
+  [[ "$comments" == *"Need follow-up investigation into whether the proof harness is reporting stale runtime state."* ]]
+}
+
+@test "run does not provisionally integrate when target-runtime proof shows real product failure" {
+  local target_runtime
+  target_runtime="$(current_host_runtime)"
+  export TARGET_RUNTIME_FOR_TEST="$target_runtime"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"implement failing proof path","description":"## Project Context\nNeed a proof-sensitive core path.\n\n## Ticket Context\nImplement the core path and prove it honestly.\n\n## Acceptance Criteria\n- The core path is implemented.\n- Target-runtime proof is captured honestly.\n\n## Local Verification\n- Run the local verification path and record the result.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the promised behavior on the real ${target_runtime} runtime instead of a replay seam or stub.\n- Disallowed Substitutions:\n  - scripted replay\n\n## Execution Policy\n- Ticket Model: single_ticket_phased\n- Continue Policy: allow_non_proof_dependents\n- Proof Auto-Repair Attempts: 1","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'core but wrong\n' > broken.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "The core path is implemented.", "status": "passed", "evidence": "broken.txt exists."},
+    {"criterion": "Target-runtime proof is captured honestly.", "status": "failed", "evidence": "The actual behavior is wrong on the real runtime."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime instead of a replay seam or stub.", "status": "failed", "evidence": "Target-runtime proof showed the wrong behavior."}
+  ],
+  "remaining_gaps": ["The product behavior is still wrong on the target runtime."],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "failed",
+    "cleanup": "incomplete"
+  },
+  "block_classification": "product_behavior_failed"
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "product_behavior_failed" ]
+  [ "$(jq -r '.provisional_integration' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "run reevaluates the rolled-up branch against the shared spec and writes a PR draft" {
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
+# Product Spec
+
+- Deliver the final branch by creating `done.txt`.
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+  reevaluate)
+    grep -q 'Deliver the final branch by creating `done.txt`.' "$ORCHESTRATOR_PROMPT_FILE"
+    test -f done.txt
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "accomplished",
+  "goal_accomplished": true,
+  "summary": "The integrated branch satisfies the shared spec.",
+  "why_not": [],
+  "evidence": ["done.txt exists in the rolled-up integration worktree."],
+  "pr_summary": "The integrated branch appears to meet the stated product goal and includes the requested final artifact."
+}
+JSON
+    cat <<'EOF' > "$ORCHESTRATOR_REEVALUATION_REPORT_FILE"
+# Spec Reevaluation
+
+## Outcome
+
+- Status: accomplished
+- Goal accomplished: true
+- Summary: The integrated branch satisfies the shared spec.
+
+## Evidence
+
+- done.txt exists in the rolled-up integration worktree.
+
+## Remaining Gaps
+
+- None.
+
+## PR Summary
+
+The integrated branch appears to meet the stated product goal and includes the requested final artifact.
+EOF
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "accomplished" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.goal_accomplished')" = "true" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.json" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/spec-reevaluation.md" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/pr-message.md" ]
+  grep -q 'done.txt exists in the rolled-up integration worktree.' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+  grep -q 'The integrated branch appears to meet the stated product goal' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+}
+
+@test "run keeps the final PR draft honest when the backlog is complete but the spec is still unmet" {
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
+# Product Spec
+
+- Deliver the final branch by creating both `shell.txt` and `core.txt`.
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"partial feature","description":"Only build the shell path for now.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'shell\n' > shell.txt
+    ;;
+  reevaluate)
+    test -f shell.txt
+    if [[ -f core.txt ]]; then
+      exit 1
+    fi
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "partially_accomplished",
+  "goal_accomplished": false,
+  "summary": "The branch includes the shell work, but the core capability from the spec is still missing.",
+  "why_not": ["core.txt is still missing, so the main product goal is not complete."],
+  "evidence": ["shell.txt exists on the rolled-up branch.", "core.txt does not exist yet."],
+  "pr_summary": "This branch rolls up meaningful progress, but it still does not meet the full spec because the core artifact is missing."
+}
+JSON
+    cat <<'EOF' > "$ORCHESTRATOR_REEVALUATION_REPORT_FILE"
+# Spec Reevaluation
+
+## Outcome
+
+- Status: partially_accomplished
+- Goal accomplished: false
+- Summary: The branch includes the shell work, but the core capability from the spec is still missing.
+
+## Evidence
+
+- shell.txt exists on the rolled-up branch.
+- core.txt does not exist yet.
+
+## Remaining Gaps
+
+- core.txt is still missing, so the main product goal is not complete.
+
+## PR Summary
+
+This branch rolls up meaningful progress, but it still does not meet the full spec because the core artifact is missing.
+EOF
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "partially_accomplished" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.goal_accomplished')" = "false" ]
+  grep -q 'core.txt is still missing' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+  grep -q 'This branch rolls up meaningful progress, but it still does not meet the full spec' "$ORCHESTRATOR_ROOT/runs/001/pr-message.md"
+}
+
+@test "run falls back to manual review when the recovery assessment artifact is invalid" {
+  mkdir -p "$CONFIG_ROOT/spec"
+  cat > "$CONFIG_ROOT/spec/spec.md" <<'EOF'
+# Product Spec
+
+- Deliver the final branch by creating both `shell.txt` and `core.txt`.
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"partial feature","description":"Only build the shell path for now.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'shell\n' > shell.txt
+    ;;
+  reevaluate)
+    cat <<'JSON' > "$ORCHESTRATOR_REEVALUATION_JSON_FILE"
+{
+  "status": "partially_accomplished",
+  "goal_accomplished": false,
+  "summary": "The shell path landed, but the core artifact is still missing.",
+  "why_not": ["core.txt is still missing."],
+  "evidence": ["shell.txt exists on the rolled-up branch.", "core.txt does not exist yet."],
+  "pr_summary": "The spec is still unmet."
+}
+JSON
+    ;;
+  recover)
+    printf 'not valid json\n' > "$ORCHESTRATOR_RECOVERY_ASSESSMENT_JSON_FILE"
+    ;;
+esac
+SCRIPT
+
+  run env ORCHESTRATOR_TEST_RUN_REEVALUATE_BODY=1 ORCHESTRATOR_TEST_RUN_RECOVER_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.recovery.status')" = "manual_review_required" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/002" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/recovery-assessment.json")" = "manual_review_required" ]
+}
+
+@test "run holds dependent ticket until prerequisite succeeds" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"base","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"dependent","description":"two","status":"Ready","priority":"P1","size":"S","dependencies":[1]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | length')" -eq 2 ]
+}
+
+@test "run integrates complete local work when only target-runtime proof is unavailable" {
+  local target_runtime
+  target_runtime="$(non_host_runtime)"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the g8ldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'implemented without target proof\n' > target-runtime.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "Validate behavior on an unavailable runtime.", "status": "passed", "evidence": "Local implementation was completed."}
+  ],
+  "proof": [
+    {"requirement": "Prove the behavior on the target runtime.", "status": "not_run", "evidence": "Target runtime is not available on this host."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "complete"
+  },
+  "block_classification": "host_mismatch"
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed_pending_proof" ]
+  [ "$(printf '%s' "$output" | jq -r '.pending_proof | join(",")')" = "1" ]
+  [ "$(printf '%s' "$output" | jq -r '.blocked | join(",")')" = "" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_run" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "target_runtime_verification_missing" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "blocked" ]
+  [ "$(jq -r '.proof_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "pending_target_runtime" ]
+  [ "$(jq -r '.pending_proof' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "manual_target_proof" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+}
+
+@test "run treats the current host runtime as the initial available proof runtime for target-runtime tickets" {
+  local target_runtime
+  target_runtime="$(current_host_runtime)"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"prove host runtime behavior","description":"## Ticket Context\nValidate the real host-runtime behavior.\n\n## Acceptance Criteria\n- The proof runs on the g8ldfish host runtime.\n- The proof is captured honestly.\n\n## Local Verification\n- Run the proof flow on the g8ldfish host runtime.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'host-runtime proof ran\n' > host-runtime-proof.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "The proof runs on the g8ldfish host runtime.", "status": "passed", "evidence": "host-runtime-proof.txt created by the worker."},
+    {"criterion": "The proof is captured honestly.", "status": "passed", "evidence": "Completion report records passed host-runtime proof."}
+  ],
+  "proof": [
+    {"requirement": "Prove the behavior on a real host runtime.", "status": "passed", "evidence": "Target-runtime proof completed successfully on the g8ldfish host runtime."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "passed",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.proof_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+}
+
+@test "worker failure does not poison sibling workers" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"good","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"bad","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "$ORCHESTRATOR_TICKET_ID" == "2" ]]; then
+  exit 1
+fi
+printf 'ok\n' >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | length')" -eq 1 ]
+  [ "$(printf '%s' "$output" | jq -r '.failed | length')" -eq 1 ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_run" ]
+}
+
+@test "run fails closed when the completion report says work is incomplete" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"incomplete proof","description":"## Ticket Context\nImplement the feature honestly.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'candidate change\n' >> app.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "incomplete",
+  "acceptance": [
+    {"criterion": "Feature works end to end", "status": "not_run", "evidence": "Did not verify the final path."}
+  ],
+  "proof": [],
+  "remaining_gaps": ["Need a real end-to-end check."],
+  "requires_manual_follow_up": true
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "acceptance_incomplete" ]
+  [ "$(jq -r '.completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "incomplete" ]
+  [ "$(jq -r '.tickets["1"].completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "incomplete" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+}
+
+@test "run allows non-blocking remaining gaps on otherwise complete tickets" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"complete with caveat","description":"## Ticket Context\nImplement the feature honestly.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'candidate change\n' >> app.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Feature works end to end", "status": "passed", "evidence": "Verified in the target flow."}
+  ],
+  "proof": [],
+  "remaining_gaps": ["The legacy helper snapshot is still noisy, but the authoritative artifact is the new report stream."],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "complete" ]
+  [ "$(jq -r '.completion_report.remaining_gaps[0]' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "The legacy helper snapshot is still noisy, but the authoritative artifact is the new report stream." ]
+}
+
+@test "run treats verified complete no-op work as already satisfied" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"already covered by previous ticket","description":"## Ticket Context\nVerify behavior that earlier integrated work already provides.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Existing behavior satisfies this ticket", "status": "passed", "evidence": "Inspected and verified the current integration branch."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "already_satisfied" ]
+  [ "$(jq -r '.already_satisfied' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.commit_sha' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "" ]
+  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  adapter_ticket_comments_text 1 | grep -F "Already satisfied by g8ldfish during run 001"
+}
+
+@test "run summary stays pending-proof while downstream tickets can build on integrated work" {
+  local target_runtime
+  target_runtime="$(non_host_runtime)"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"prove external runtime behavior","description":"## Ticket Context\nValidate behavior on a runtime that is not available on the g8ldfish host.\n\n## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the behavior on a real ${target_runtime} runtime.\n- Disallowed Substitutions:\n  - scripted replay","status":"Ready","priority":"P0","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"package bundle","description":"Package the tool after proof succeeds.","status":"Ready","priority":"P1","size":"S","disciplines":["Architecture"],"dependencies":[1]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "$ORCHESTRATOR_TICKET_ID" in
+  1)
+    printf 'implemented without target proof\n' > target-runtime.txt
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "Validate behavior on an unavailable runtime.", "status": "passed", "evidence": "Local implementation was completed."}
+  ],
+  "proof": [
+    {"requirement": "Prove the behavior on the target runtime.", "status": "not_run", "evidence": "Target runtime is not available on this host."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "complete"
+  },
+  "block_classification": "host_mismatch"
+}
+JSON
+    ;;
+  2)
+    test -f target-runtime.txt
+    printf 'packaged\n' > package.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed_pending_proof" ]
+  [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "1,2" ]
+  [ "$(printf '%s' "$output" | jq -r '.pending_proof | join(",")')" = "1" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(jq -r '.tickets["2"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
+}
+
+@test "run tickets limits execution to selected ids" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"two","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 2
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2" ]
+}
+
+@test "run tickets fails before creating a run when selected dependencies are missing" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"dependency","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"selected","description":"two","status":"Ready","priority":"P1","size":"S","dependencies":[1]}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 2
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Selected tickets have unmet dependencies"* ]]
+  [[ "$output" == *"ticket #2 missing dependencies: 1"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "run creates a fresh run when no run id is supplied" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"two","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 1
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "active" ]
+  [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "false" ]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.processed | join(",")')" = "2" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+  grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
+}
+
+@test "run creates the next fresh run after archived failed runs" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+  mkdir -p "$ORCHESTRATOR_ROOT/failed-runs/001-20260428-120000/run"
+  mkdir -p "$ORCHESTRATOR_ROOT/failed-runs/002-20260428-121000/run"
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "003" ]
+  [ -d "$ORCHESTRATOR_ROOT/runs/003" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "run latest resumes the latest existing run" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"two","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 1
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" latest --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run numeric id resumes the normalized existing run" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"},
+  {"id":2,"title":"two","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json --tickets 1
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" 1 --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+}
+
+@test "run unknown positional fails instead of treating it as a project path" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" banana --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown run id: banana"* ]]
+}
+
+@test "run missing numeric id fails without creating it" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" 12 --quiet --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Run id not found: 012"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/012" ]
+}
+
+@test "run rejects removed project and maxparallel flags" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" --project "$PROJECT_ROOT" --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown option for run: --project"* ]]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --maxparallel 1 --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unknown option for run: --maxparallel"* ]]
+}
+
+@test "run enforces parallel range" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"one","description":"one","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --parallel 0 --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid parallel value: 0. Use a number from 1 to 5."* ]]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --parallel 6 --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid parallel value: 6. Use a number from 1 to 5."* ]]
+}
+
+@test "run starts a fresh run after the previous run is finalized" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first","description":"one","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ok\n' >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "001" ]
+  [ "$(printf '%s' "$output" | jq -r '.backlog_complete')" = "true" ]
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first","description":"one","status":"Done","priority":"P1","size":"S"},
+  {"id":2,"title":"second","description":"two","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+}
+
+@test "run prefers the local BASE_BRANCH over a stale remote-tracking ref" {
+  cat > "$CONFIG_FILE" <<EOF
+ADAPTER=stub
+BASE_BRANCH=worker_dev
+BASE_REMOTE=origin
+VERIFY_CMD="test -f app.txt"
+CODING_AGENT_DEFAULT=stub
+EOF
+  git -C "$PROJECT_ROOT" checkout -b worker_dev > /dev/null
+  printf 'local merged dev
+' > "$PROJECT_ROOT/local-only.txt"
+  git -C "$PROJECT_ROOT" add local-only.txt
+  git -C "$PROJECT_ROOT" commit -m 'local merged dev' > /dev/null
+  git -C "$PROJECT_ROOT" update-ref refs/remotes/origin/worker_dev "$(git -C "$PROJECT_ROOT" rev-parse main)"
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"local base","description":"Build from the merged local base branch.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+test -f local-only.txt
+printf 'ok\n' >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(git -C "$PROJECT_ROOT" show g8ldfish:local-only.txt)" = "local merged dev" ]
+}
+
+@test "run uses G8LDFISH_BRANCH as the integration branch" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"integration branch","description":"Use the configured integration branch.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ok\n' >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.integration_branch')" = "g8ldfish" ]
+  grep -q '^BASE_BRANCH=main$' "$CONFIG_FILE"
+}
+
+@test "run uses selected adapter worker context in prompt" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"adapter prompt","description":"Validate adapter context.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+grep -q 'Selected adapter: `stub`' "$ORCHESTRATOR_PROMPT_FILE"
+grep -q 'Stub adapter context for g8ldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
+printf 'ok\n' > ticket.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run routes coding-agent workers by exact ticket discipline" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  printf '{"managed":false,"json_stream":false,"session_resume":false}\n'
+  exit 0
+fi
+
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+CODING_AGENT_MODEL_DEFAULT=base-model
+CODING_AGENT_FOR_FRONTEND=claude
+CODING_AGENT_MODEL_FOR_FRONTEND=sonnet
+CODING_AGENT_FOR_DOCS=claude
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend","description":"Build UI.","status":"Ready","priority":"P1","size":"S","disciplines":["Frontend"]},
+  {"id":2,"title":"core","description":"Build core.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":3,"title":"ui alias should not match","description":"Build another UI thing.","status":"Ready","priority":"P1","size":"S","disciplines":["UI"]},
+  {"id":4,"title":"docs routed no model","description":"Build docs.","status":"Ready","priority":"P1","size":"S","disciplines":["Docs"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s:%s:%s:%s\n' "$ORCHESTRATOR_TICKET_ID" "$ORCHESTRATOR_CODING_AGENT" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" "${G8LDFISH_TEST_ROUTED_ADAPTER:-stub}" >> "$ORCHESTRATOR_PROJECT_ROOT/routing.log"
+printf 'ok-%s\n' "$ORCHESTRATOR_TICKET_ID" >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  grep -q '^1:claude:sonnet:claude$' "$PROJECT_ROOT/routing.log"
+  grep -q '^2:stub:base-model:stub$' "$PROJECT_ROOT/routing.log"
+  grep -q '^3:stub:base-model:stub$' "$PROJECT_ROOT/routing.log"
+  grep -q '^4:claude::claude$' "$PROJECT_ROOT/routing.log"
+  [ "$(jq -r '.evidence.coding_agent' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "claude" ]
+  [ "$(jq -r '.evidence.coding_agent_model' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "sonnet" ]
+}
+
+@test "run routes independent verifier through selected coding-agent model" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  printf '{"managed":false,"json_stream":false,"session_resume":false}\n'
+  exit 0
+fi
+
+printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/verifier-routing.log"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+ENABLE_INDEPENDENT_VERIFY=1
+CODING_AGENT_FOR_FRONTEND=claude
+CODING_AGENT_MODEL_FOR_FRONTEND=sonnet
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"frontend verifier","description":"Verify with routed agent.","status":"Ready","priority":"P1","size":"L","disciplines":["Frontend"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'implemented\n' > app.txt
+    ;;
+  verify)
+    printf 'verified\n' > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  grep -q '^implement:claude:sonnet$' "$PROJECT_ROOT/verifier-routing.log"
+  grep -q '^verify:claude:sonnet$' "$PROJECT_ROOT/verifier-routing.log"
+}
+
+@test "run fails fast when CODING_AGENT_DEFAULT is a command string" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+CODING_AGENT_DEFAULT='agent-tool --flag'
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"bad coding agent","description":"Should fail before worker launch.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"CODING_AGENT_DEFAULT must be a coding agent adapter name, not a command string."* ]]
+}
+
+@test "run rejects deprecated WORKER_RUNTIME in project config" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_RUNTIME=windows
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"cross os worker","description":"Should fail instead of bridging runtimes.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"WORKER_RUNTIME is no longer supported."* ]]
+}
+
+@test "run rejects deprecated WORKER_VERIFY_CMD in project config" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_VERIFY_CMD="test -f app.txt"
+EOF
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"WORKER_VERIFY_CMD is no longer supported."* ]]
+}
+
+@test "run rejects deprecated PROJECT_NAME in project config" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+PROJECT_NAME="Old Surface"
+EOF
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"PROJECT_NAME is no longer supported. Remove it; g8ldfish already knows the project from the repo path."* ]]
+}
+
+@test "run rejects deprecated GIT_REMOTE in project config" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+GIT_REMOTE=origin
+EOF
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GIT_REMOTE is no longer supported. Rename it to BASE_REMOTE."* ]]
+}
+
+@test "run rejects deprecated PROOF_RUNTIME_CAPABILITIES in project config" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+PROOF_RUNTIME_CAPABILITIES=linux,windows
+EOF
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"PROOF_RUNTIME_CAPABILITIES is no longer supported. Remove it and rely on the g8ldfish host runtime plus runtime grants."* ]]
+}
+
+@test "run records state history, synthesis, and scratchpad context for downstream workers" {
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  printf '{"managed":false,"json_stream":false,"session_resume":false}\n'
+  exit 0
+fi
+
+printf '%s:%s:%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "${ORCHESTRATOR_CODING_AGENT:-}" "${ORCHESTRATOR_CODING_AGENT_MODEL:-}" >> "$ORCHESTRATOR_PROJECT_ROOT/synthesis-routing.log"
+exec env G8LDFISH_TEST_ROUTED_ADAPTER=claude "${ORCHESTRATOR_PROJECT_ROOT:?missing project root}/worker.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/claude/adapter.sh"
+  cat >> "$CONFIG_FILE" <<'EOF'
+CODING_AGENT_FOR_RESEARCH=claude
+CODING_AGENT_MODEL_FOR_RESEARCH=sonnet
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"research","description":"Research the execution model.","status":"Ready","priority":"P1","size":"S","disciplines":["Research"]},
+  {"id":2,"title":"implement","description":"Implement the queued behavior.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    if [[ "$ORCHESTRATOR_TICKET_ID" == "1" ]]; then
+      printf 'Research finding: prefer a run ledger.\n' >> "$ORCHESTRATOR_RESEARCH_CONTEXT_FILE"
+      mkdir -p "$ORCHESTRATOR_TICKET_SCRATCHPAD_DIR"
+      printf 'scratchpad note from research\n' > "$ORCHESTRATOR_TICKET_SCRATCHPAD_DIR/research-note.md"
+      printf 'researched\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+    else
+      grep -q 'Use the run ledger for execution state.' "$ORCHESTRATOR_PROMPT_FILE"
+      grep -q 'scratchpad note from research' "$ORCHESTRATOR_PROMPT_FILE"
+      printf 'implemented\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+    fi
+    ;;
+  synthesize)
+    cat <<'EOF' > "$ORCHESTRATOR_SYNTHESIS_FILE"
+# Implementation Brief
+
+## Settled Decisions
+- Use the run ledger for execution state.
+
+## Queue Rationale
+- Finish research synthesis before implementation tickets consume the findings.
+
+## Explicit Non-Goals
+- Do not add browser or remote orchestration in this phase.
+
+## Verification Expectations
+- Run worker verification first, then integrate only validated changes.
+EOF
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/state.json" ]
+  [ -f "$ORCHESTRATOR_ROOT/runs/001/scratchpad/implementation-brief.md" ]
+  grep -q 'scratchpad note from research' "$ORCHESTRATOR_ROOT/runs/001/tickets/2.attempt-1.prompt.md"
+  grep -q 'Use the run ledger for execution state.' "$ORCHESTRATOR_ROOT/runs/001/tickets/2.attempt-1.prompt.md"
+  grep -q '\[\[orchestrator-progress\]\]' "$ORCHESTRATOR_ROOT/runs/001/tickets/2.attempt-1.prompt.md"
+  grep -q '\[\[orchestrator-progress\]\]' "$ORCHESTRATOR_ROOT/runs/001/tickets/1.synthesis.prompt.md"
+  [ "$(jq -r '.tickets["1"].phase_history | any(.phase == "synthesis")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(jq -r '.tickets["2"].verification.worker.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
+  [ "$(jq -r 'has("phase") and has("attempt") and has("summary") and has("evidence") and has("recommended_next_step")' "$ORCHESTRATOR_ROOT/runs/001/results/2.json")" = "true" ]
+  grep -q '^synthesize:claude:sonnet$' "$PROJECT_ROOT/synthesis-routing.log"
+}
+
+@test "run respawns a fresh worker after worker verification fails before succeeding" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="test -f ready.txt"
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"retry same worker","description":"Retry this narrowly.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/retry-paths.log"
+if [[ "${ORCHESTRATOR_ATTEMPT:-1}" == "1" ]]; then
+  printf 'partial\n' > attempt.txt
+else
+  printf 'fixed\n' > ready.txt
+fi
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.tickets["1"].phase_history | any(.phase == "retrying")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  first_path="$(normalize_logged_path "$(grep '^1|' "$PROJECT_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
+  second_path="$(normalize_logged_path "$(grep '^2|' "$PROJECT_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
+  [ "$first_path" != "$second_path" ]
+}
+
+@test "run uses VERIFY_CMD_TIMEOUT for worker executable verification" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="sleep 2"
+VERIFY_CMD_TIMEOUT=1
+WORKER_TIMEOUT_S=5
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verify cmd timeout","description":"Executable verification should time out separately from development.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'implemented\n' > app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "worker_verify_timed_out" ]
+  [ "$(jq -r '.phase' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "verify" ]
+  [ "$(jq -r '.evidence.verify_stage' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "worker_verify_cmd" ]
+  [ "$(jq -r '.evidence.verify_cmd_timeout_seconds' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "1" ]
+  [ "$(jq -r '.evidence.verify_cmd_timed_out' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  grep -q 'Worker VERIFY_CMD hit its 1s soft timeout.' "$ORCHESTRATOR_ROOT/runs/001/logs/1.attempt-1.log"
+}
+
+@test "run resumes verify-only retries in the same worktree after implementation completes" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=3
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verify resume","description":"Retry verify without discarding code.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/worker-phases.log"
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'implemented\n' > app.txt
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "incomplete",
+  "acceptance": [
+    {"criterion": "Implementation landed.", "status": "passed", "evidence": "app.txt was written."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "not_run",
+    "proof": "not_run",
+    "cleanup": "incomplete"
+  }
+}
+JSON
+    ;;
+  verify)
+    [[ -f app.txt ]]
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Implementation landed.", "status": "passed", "evidence": "Verified the existing app.txt candidate."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.tickets["1"].phase_history | any(.phase == "verify")' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  first_phase="$(grep '^1|implement|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f2)"
+  second_phase="$(grep '^2|verify|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f2)"
+  first_path="$(normalize_logged_path "$(grep '^1|implement|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f3)")"
+  second_path="$(normalize_logged_path "$(grep '^2|verify|' "$PROJECT_ROOT/worker-phases.log" | head -n 1 | cut -d'|' -f3)")"
+  [ "$first_phase" = "implement" ]
+  [ "$second_phase" = "verify" ]
+  [ "$first_path" = "$second_path" ]
+}
+
+@test "run respawns a fresh worker after verify-only failure proves the candidate is wrong" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+MAX_FAILURES=3
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verify failure fresh retry","description":"Fresh retry after failed verify.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/verify-fresh.log"
+case "${ORCHESTRATOR_ATTEMPT}:${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  1:implement)
+    printf 'first candidate\n' > app.txt
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "incomplete",
+  "acceptance": [
+    {"criterion": "Candidate exists.", "status": "passed", "evidence": "app.txt was written."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "not_run",
+    "proof": "not_run",
+    "cleanup": "incomplete"
+  }
+}
+JSON
+    ;;
+  2:verify)
+    [[ -f app.txt ]]
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "incomplete",
+  "acceptance": [
+    {"criterion": "Candidate exists.", "status": "passed", "evidence": "Verified the current candidate."}
+  ],
+  "proof": [],
+  "remaining_gaps": ["Local verification failed."],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "failed",
+    "proof": "not_run",
+    "cleanup": "incomplete"
+  }
+}
+JSON
+    ;;
+  3:implement)
+    printf 'replacement candidate\n' > replacement.txt
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Replacement candidate works.", "status": "passed", "evidence": "replacement.txt was written cleanly."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+    ;;
+  *)
+    echo "unexpected retry path" >&2
+    exit 1
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 3 ]
+  first_path="$(normalize_logged_path "$(sed -n '1p' "$PROJECT_ROOT/verify-fresh.log" | cut -d'|' -f3)")"
+  second_path="$(normalize_logged_path "$(sed -n '2p' "$PROJECT_ROOT/verify-fresh.log" | cut -d'|' -f3)")"
+  third_path="$(normalize_logged_path "$(sed -n '3p' "$PROJECT_ROOT/verify-fresh.log" | cut -d'|' -f3)")"
+  second_phase="$(sed -n '2p' "$PROJECT_ROOT/verify-fresh.log" | cut -d'|' -f2)"
+  third_phase="$(sed -n '3p' "$PROJECT_ROOT/verify-fresh.log" | cut -d'|' -f2)"
+  [ "$first_path" = "$second_path" ]
+  [ "$second_phase" = "verify" ]
+  [ "$third_phase" = "implement" ]
+  [ "$third_path" != "$second_path" ]
+}
+
+@test "run keeps the same worktree when verify-only retries time out" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=2
+MAX_FAILURES=3
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verify timeout resume","description":"Retry verify after a timeout.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/verify-timeout.log"
+case "${ORCHESTRATOR_ATTEMPT}:${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  1:implement)
+    printf 'candidate\n' > app.txt
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "incomplete",
+  "acceptance": [
+    {"criterion": "Candidate exists.", "status": "passed", "evidence": "app.txt was written."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "not_run",
+    "proof": "not_run",
+    "cleanup": "incomplete"
+  }
+    }
+JSON
+    ;;
+  2:verify)
+    # Leave enough headroom for slower shell startup so the intended timeout
+    # happens during verify work, not while launching the worker.
+    sleep 3
+    ;;
+  3:verify)
+    [[ -f app.txt ]]
+    cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Candidate exists.", "status": "passed", "evidence": "Verified the same app.txt candidate after timeout."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+    ;;
+  *)
+    echo "unexpected verify-timeout path" >&2
+    exit 1
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 3 ]
+  first_path="$(normalize_logged_path "$(sed -n '1p' "$PROJECT_ROOT/verify-timeout.log" | cut -d'|' -f3)")"
+  second_path="$(normalize_logged_path "$(sed -n '2p' "$PROJECT_ROOT/verify-timeout.log" | cut -d'|' -f3)")"
+  third_path="$(normalize_logged_path "$(sed -n '3p' "$PROJECT_ROOT/verify-timeout.log" | cut -d'|' -f3)")"
+  second_phase="$(sed -n '2p' "$PROJECT_ROOT/verify-timeout.log" | cut -d'|' -f2)"
+  third_phase="$(sed -n '3p' "$PROJECT_ROOT/verify-timeout.log" | cut -d'|' -f2)"
+  [ "$first_path" = "$second_path" ]
+  [ "$second_path" = "$third_path" ]
+  [ "$second_phase" = "verify" ]
+  [ "$third_phase" = "verify" ]
+}
+
+@test "run respawns a fresh worker after independent verification fails" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+ENABLE_INDEPENDENT_VERIFY=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"fresh verify retry","description":"Respawn after a failed verify pass.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf '%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/fresh-paths.log"
+    printf 'change %s\n' "$ORCHESTRATOR_ATTEMPT" >> app.txt
+    ;;
+  verify)
+    printf 'verify attempt %s\n' "$ORCHESTRATOR_ATTEMPT" > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+    if [[ ! -f "$ORCHESTRATOR_PROJECT_ROOT/verify-once.marker" ]]; then
+      touch "$ORCHESTRATOR_PROJECT_ROOT/verify-once.marker"
+      exit 1
+    fi
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.tickets["1"].verification.independent.status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "passed" ]
+  first_path="$(normalize_logged_path "$(sed -n '1p' "$PROJECT_ROOT/fresh-paths.log" | cut -d'|' -f2)")"
+  second_path="$(normalize_logged_path "$(sed -n '2p' "$PROJECT_ROOT/fresh-paths.log" | cut -d'|' -f2)")"
+  [ "$first_path" != "$second_path" ]
+}
+
+@test "run times out stuck workers and moves exhausted tickets back to backlog" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"stuck worker","description":"This should time out.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+sleep 2
+printf 'late\n' > app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "partial_failure" ]
+  [ "$(adapter_ticket_field 1 status)" = "Backlog" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "agent_timed_out" ]
+  [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "manual_review" ]
+  [ "$(jq -r '.evidence.timeout_harvest_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "log_tail" ]
+}
+
+@test "run increases worker timeout after repeated agent timeouts" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_TIMEOUT_FAIL_BUFFER=1
+WORKER_WRAPUP_TIMEOUT=1
+MAX_FAILURES=3
+VERIFY_CMD="test -f app.txt"
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"timeout retry buffer","description":"Retry should get a larger worker budget after each agent timeout.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_TIMEOUT" >> "$ORCHESTRATOR_PROJECT_ROOT/timeout-retry-buffer.log"
+if [[ "$ORCHESTRATOR_ATTEMPT" -lt 3 ]]; then
+  sleep 5
+  exit 0
+fi
+printf 'ready\n' > app.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "The app artifact exists.", "status": "passed", "evidence": "app.txt was written on the larger timeout attempt."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  },
+  "block_classification": "unknown"
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(cat "$PROJECT_ROOT/timeout-retry-buffer.log")" = $'1|1\n2|2\n3|3' ]
+  [ "$(jq -r '.evidence.worker_base_timeout_seconds' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "1" ]
+  [ "$(jq -r '.evidence.worker_timeout_fail_buffer_seconds' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "1" ]
+  [ "$(jq -r '.evidence.worker_timeout_retry_count' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "2" ]
+  [ "$(jq -r '.evidence.worker_timeout_seconds' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "3" ]
+}
+
+@test "timeout harvest uses worker-authored files and merges lessons" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_ID=001
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  export RUN_ID RUN_DIR
+  mkdir -p "$RUN_DIR/results" "$RUN_DIR/logs" "$RUN_DIR/notes"
+
+  log_file="$RUN_DIR/logs/1.attempt-1.log"
+  lessons_file="$AGENT_TEMP_ROOT/001-1_LESSONS_LEARNED.md"
+  changelog_file="$AGENT_TEMP_ROOT/001-1_CHANGELOG.md"
+  result_file="$RUN_DIR/results/1.json"
+  mkdir -p "$AGENT_TEMP_ROOT"
+  cat > "$log_file" <<'EOF'
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"starting work","next_step":"wait"}
+EOF
+  cat > "$lessons_file" <<'EOF'
+- Worker wrote timeout wrap-up lessons before stalling.
+EOF
+  cat > "$changelog_file" <<'EOF'
+- Worker captured partial progress before timeout.
+EOF
+
+  harvest_json="$(_harvest_timeout_context implement "$log_file" "$lessons_file" "$changelog_file")"
+  [ "$(printf '%s\n' "$harvest_json" | jq -r '.timeout_harvest_source')" = "worker_files" ]
+  [ "$(printf '%s\n' "$harvest_json" | jq -r '.wrap_up_completed')" = "true" ]
+
+  jq -n \
+    --arg id "1" \
+    --arg title "graceful timeout" \
+    --arg changelog_file "$changelog_file" \
+    --arg lessons_file "$lessons_file" \
+    '{id:$id,title:$title,agent_changelog_file:$changelog_file,agent_lessons_file:$lessons_file}' \
+    > "$result_file"
+  _collect_worker_reports "$result_file" true
+
+  grep -q 'Worker wrote timeout wrap-up lessons before stalling.' "$WORKER_ROOT/lessons_learned.md"
+  grep -q 'Worker captured partial progress before timeout.' "$CONFIG_ROOT/changelog.md"
+}
+
+@test "run finalizes timed-out workers that already wrote a complete report" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=1
+MAX_FAILURES=1
+VERIFY_CMD="test -f app.txt"
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"complete before timeout","description":"Worker finishes its contract before the timeout closes the process.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'done\n' > app.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "The app artifact exists.", "status": "passed", "evidence": "app.txt was written before the worker timed out."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+sleep 2
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "success" ]
+  [ "$(jq -r '.completion_verdict' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "complete" ]
+  [ "$(jq -r '.implementation_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "complete" ]
+  [ "$(jq -r '.local_verification_status' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "passed" ]
+  [ "$(jq -r '.evidence.timed_out' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence | has("failure_log_excerpt")' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "false" ]
+}
+
+@test "run synthesizes lessons from progress markers when timeout notes are missing" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"marker timeout","description":"Timeout with markers only.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+trap 'printf "[[orchestrator-progress]] {\"type\":\"wrap_up\",\"phase\":\"%s\",\"status\":\"stopping\",\"summary\":\"marker-only wrap-up\",\"blocker\":\"waiting on timeout\",\"next_step\":\"retry from current worktree\"}\n" "${ORCHESTRATOR_EXECUTION_PHASE:-implement}"; exit 0' TERM
+printf '[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"doing work","next_step":"keep waiting"}\n'
+printf '[[orchestrator-progress]] {"type":"blocker","phase":"implement","status":"running","summary":"blocked on timeout","blocker":"simulated stall","next_step":"emit wrap_up marker"}\n'
+printf '[[orchestrator-progress]] {"type":"wrap_up","phase":"implement","status":"stopping","summary":"marker-only wrap-up","blocker":"waiting on timeout","next_step":"retry from current worktree"}\n'
+sleep 2
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.evidence.timeout_harvest_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "markers" ]
+  [ "$(jq -r '.evidence.wrap_up_completed' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  grep -q 'Last reported summary: marker-only wrap-up' "$WORKER_ROOT/lessons_learned.md"
+  grep -q 'Reported blocker: simulated stall' "$WORKER_ROOT/lessons_learned.md"
+}
+
+@test "run falls back to log-tail timeout lessons when no markers exist" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"log tail timeout","description":"No markers available.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'plain log line before timeout\n'
+sleep 2
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.evidence.timeout_harvest_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "log_tail" ]
+  grep -q 'No structured progress markers were captured before timeout.' "$WORKER_ROOT/lessons_learned.md"
+}
+
+@test "run steers managed coding agents into timeout wrap-up when supported" {
+  setup_mock_coding_agent_cli
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+CODING_AGENT_DEFAULT=managed
+EOF
+  export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"managed coding agent timeout","description":"Use resumable coding-agent wrap-up.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "agent_timed_out" ]
+  [ "$(jq -r '.evidence.steering_supported' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.steering_attempted' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.wrap_up_completed' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.timeout_harvest_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "worker_files" ]
+  grep -q 'Managed coding agent wrap-up wrote lessons successfully.' "$WORKER_ROOT/lessons_learned.md"
+}
+
+@test "run falls back to marker salvage when managed coding-agent wrap-up resume fails" {
+  setup_mock_coding_agent_cli
+  export MOCK_CODING_AGENT_MODE=resume_fail
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+CODING_AGENT_DEFAULT=managed
+EOF
+  export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"managed coding agent fallback","description":"Resume failure should salvage markers.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.evidence.steering_attempted' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.timeout_harvest_source' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "markers" ]
+  grep -q 'Reported blocker: mock timeout' "$WORKER_ROOT/lessons_learned.md"
+}
+
+@test "run surfaces pending g8ldfish capability requests as awaiting approval while keeping the ticket Ready" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"permission gate","description":"Request permission through g8ldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/permission.json"
+{
+  "type": "permission",
+  "subtype": "command_escalation",
+  "summary": "The worker needs command permission before it can continue.",
+  "justification": "A protected command would otherwise require manual narration.",
+  "requested_action": "Approve the command escalation and retry the same worktree.",
+  "risk": "medium"
+}
+JSON
+exit 0
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "awaiting_approval" ]
+  [ "$(printf '%s' "$output" | jq -r '.approval_needed | join(",")')" = "1" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "capability_request_pending" ]
+  [ "$(jq -r '.recommended_next_step' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "await_approval" ]
+  [ "$(jq -r '.tickets["1"].next_action' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "await_approval" ]
+  [ "$(jq -r '.tickets["1"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "awaiting_approval" ]
+  [ "$(jq -r '.tickets["1"].active_request.type' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "permission" ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ -f "$ORCHESTRATOR_ROOT/approval-pending.json" ]
+  [ "$(jq -r '.tickets[0].id' "$ORCHESTRATOR_ROOT/approval-pending.json")" = "1" ]
+}
+
+@test "run leaves CLI approval requests pending without inventing an adapter-operation Awaiting Approval status" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"cli permission gate","description":"Request permission through g8ldfish.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/permission.json"
+{
+  "type": "permission",
+  "subtype": "command_escalation",
+  "summary": "The worker needs command permission before it can continue.",
+  "justification": "A protected command would otherwise require manual narration.",
+  "requested_action": "Approve the command escalation and retry the same worktree.",
+  "risk": "medium"
+}
+JSON
+exit 0
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "awaiting_approval" ]
+  [ "$(adapter_ticket_field 1 status)" = "Ready" ]
+  [ "$(jq '[.tickets[] | select(.status == "Awaiting Approval")] | length' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" -eq 0 ]
+  [ "$(jq -r '.tickets[0].worker_status' "$ORCHESTRATOR_ROOT/approval-pending.json")" = "Awaiting Approval" ]
+}
+
+@test "approval CLI reply helper grants approved answers" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" CONFIG_ROOT="$CONFIG_ROOT" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c 'set -euo pipefail; source "$ORCHESTRATOR_REPO/funcs/helpers.sh"; _approval_cli_reply_decision_json yes 0'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.decision')" = "granted" ]
+  [ "$(printf '%s' "$output" | jq -r '.decision_reason')" = "A human approved the request through the CLI approval prompt." ]
+}
+
+@test "approval CLI reply helper denies rejected answers" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" CONFIG_ROOT="$CONFIG_ROOT" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c 'set -euo pipefail; source "$ORCHESTRATOR_REPO/funcs/helpers.sh"; _approval_cli_reply_decision_json no 0'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.decision')" = "denied" ]
+  [ "$(printf '%s' "$output" | jq -r '.decision_reason')" = "A human denied the request through the CLI approval prompt." ]
+}
+
+@test "approval CLI reply helper keeps unread answers pending" {
+  run env ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" CONFIG_ROOT="$CONFIG_ROOT" PROJECT_ROOT="$PROJECT_ROOT" "$(test_bash)" -c 'set -euo pipefail; source "$ORCHESTRATOR_REPO/funcs/helpers.sh"; _approval_cli_reply_decision_json "" 1'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.decision')" = "pending" ]
+  [ "$(printf '%s' "$output" | jq -r '.decision_reason')" = "The CLI approval prompt could not read a decision and left the request pending." ]
+}
+
+@test "run auto-grants permission requests and retries the preserved worktree in dangerous mode" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"permission retry","description":"Retry after a granted permission request.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]},
+  {"id":2,"title":"unrelated work","description":"This should wait until the granted preserved work is retried.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s|%s|%s\n' "$ORCHESTRATOR_TICKET_ID" "$ORCHESTRATOR_ATTEMPT" "$ORCHESTRATOR_ACTIVE_POLICY_MODE" "$ORCHESTRATOR_WORKTREE" >> "$ORCHESTRATOR_PROJECT_ROOT/permission-retry.log"
+if [[ "$ORCHESTRATOR_TICKET_ID" == "1" && "$ORCHESTRATOR_ATTEMPT" == "1" ]]; then
+  mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+  cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/permission.json"
+{
+  "type": "permission",
+  "subtype": "command_escalation",
+  "summary": "The worker needs a one-time dangerous retry to continue.",
+  "justification": "The next step requires elevated command authority.",
+  "requested_action": "Grant dangerous retry mode for this ticket.",
+  "risk": "medium"
+}
+JSON
+  exit 0
+fi
+
+[[ "$ORCHESTRATOR_ACTIVE_POLICY_MODE" == "dangerous" ]]
+printf 'ready-%s\n' "$ORCHESTRATOR_TICKET_ID" > "ready-${ORCHESTRATOR_TICKET_ID}.txt"
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Permission-gated work completed.", "status": "passed", "evidence": "ready.txt was written after the retry."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --dangerous --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 2 ]
+  [ "$(jq -r '.tickets["1"].requests[0].status' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "granted" ]
+  [ "$(cut -d'|' -f1,2 "$PROJECT_ROOT/permission-retry.log")" = $'1|1\n1|2\n2|1' ]
+  first_mode="$(grep '^1|1|' "$PROJECT_ROOT/permission-retry.log" | head -n 1 | cut -d'|' -f3)"
+  second_mode="$(grep '^1|2|' "$PROJECT_ROOT/permission-retry.log" | head -n 1 | cut -d'|' -f3)"
+  first_path="$(normalize_logged_path "$(grep '^1|1|' "$PROJECT_ROOT/permission-retry.log" | head -n 1 | cut -d'|' -f4)")"
+  second_path="$(normalize_logged_path "$(grep '^1|2|' "$PROJECT_ROOT/permission-retry.log" | head -n 1 | cut -d'|' -f4)")"
+  [ "$first_mode" = "dangerous" ]
+  [ "$second_mode" = "dangerous" ]
+  [ "$first_path" = "$second_path" ]
+}
+
+@test "run integrates completed runtime capability requests as pending proof in dangerous mode" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"runtime request","description":"## Verification Contract\n- Completion Mode: local_only\n- Target Runtime: device\n- Required Proof:\n  - Prove behavior on a target runtime.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'runtime request work\n' > runtime-request.txt
+mkdir -p "$ORCHESTRATOR_REQUESTS_DIR"
+cat <<'JSON' > "$ORCHESTRATOR_REQUESTS_DIR/runtime.json"
+{
+  "type": "runtime",
+  "subtype": "target_runtime_access",
+  "summary": "A target runtime is unavailable on this host.",
+  "justification": "The implementation is complete, but proof requires a missing device runtime.",
+  "requested_action": "Provide access to the missing target runtime.",
+  "risk": "low"
+}
+JSON
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "blocked",
+  "acceptance": [
+    {"criterion": "Runtime request work exists.", "status": "passed", "evidence": "runtime-request.txt was written."}
+  ],
+  "proof": [
+    {"requirement": "Prove behavior on a target runtime.", "status": "not_run", "evidence": "The target runtime is unavailable on this host."}
+  ],
+  "remaining_gaps": ["Target runtime proof is pending."],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "blocked",
+    "cleanup": "complete"
+  },
+  "block_classification": "runtime_required"
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --dangerous --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed_pending_proof" ]
+  [ "$(printf '%s' "$output" | jq -r '.pending_proof | join(",")')" = "1" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(printf '%s' "$output" | jq -r '.spec_reevaluation.status')" = "not_run" ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "target_runtime_verification_missing" ]
+  [ "$(jq -r '.commit_candidate' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.pending_proof' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.tickets["1"].pending_proof' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "true" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+}
+
+@test "run marks target proof pending even in dangerous mode when runtime is unavailable" {
+  local target_runtime
+  target_runtime="$(non_host_runtime)"
+  export TARGET_RUNTIME_FOR_TEST="$target_runtime"
+  write_backlog <<JSON
+{"tickets":[
+  {"id":1,"title":"runtime access","description":"## Verification Contract\n- Completion Mode: target_runtime_required\n- Target Runtime: ${target_runtime}\n- Required Proof:\n  - Prove the promised behavior on the real ${target_runtime} runtime.\n","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$ORCHESTRATOR_ATTEMPT" >> "$ORCHESTRATOR_PROJECT_ROOT/runtime-attempts.log"
+printf 'runtime-ready\n' > runtime-ready.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Runtime-gated work completed.", "status": "passed", "evidence": "The worker ran after target runtime access was granted and wrote runtime-ready.txt."}
+  ],
+  "proof": [
+    {"requirement": "Prove the promised behavior on the real ${TARGET_RUNTIME_FOR_TEST} runtime.", "status": "passed", "evidence": "Mock target runtime access was granted for the retry."}
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "passed",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --dangerous --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed_pending_proof" ]
+  [ "$(jq -r '.tickets["1"].attempt' "$ORCHESTRATOR_ROOT/runs/001/state.json")" -eq 1 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "target_runtime_verification_missing" ]
+  [ "$(jq -r '.pending_proof' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(printf '%s' "$output" | jq -r '.pending_proof | join(",")')" = "1" ]
+  [ "$(printf '%s' "$output" | jq -r '.ready_for_pr')" = "false" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(grep -c '^1$' "$PROJECT_ROOT/runtime-attempts.log" || true)" -eq 1 ]
+}
+
+@test "run provides shell-agnostic worker bootstrap context before launching the worker" {
+  mkdir -p "$PROJECT_ROOT/src"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"bootstrap context","description":"Validate g8ldfish bootstrap context.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+test -d "$ORCHESTRATOR_REQUESTS_DIR"
+test -d "$ORCHESTRATOR_TEMP_ROOT"
+test "$TMPDIR" = "$ORCHESTRATOR_TEMP_ROOT"
+test "$TMP" = "$ORCHESTRATOR_TEMP_ROOT"
+test "$TEMP" = "$ORCHESTRATOR_TEMP_ROOT"
+test "$GRADLE_USER_HOME" = "$ORCHESTRATOR_TEMP_ROOT/gradle-home"
+test "$ANDROID_USER_HOME" = "$ORCHESTRATOR_TEMP_ROOT/android-home"
+test -d "$GRADLE_USER_HOME"
+test -d "$ANDROID_USER_HOME"
+test "$ORCHESTRATOR_RUNTIME_LOCK_DIR" = "$ORCHESTRATOR_ROOT/runtime/locks"
+test "$GIT_CONFIG_KEY_0" = "safe.directory"
+test "$GIT_CONFIG_VALUE_0" != "*"
+printf '%s\n' "$GIT_CONFIG_COUNT" > git-config-count.txt
+env | grep '^GIT_CONFIG_VALUE_' | sort > git-config-values.txt
+printf 'bootstrap-ready\n' > bootstrap-ready.txt
+cat <<'JSON' > "$ORCHESTRATOR_COMPLETION_REPORT_FILE"
+{
+  "verdict": "complete",
+  "acceptance": [
+    {"criterion": "Bootstrap context is available.", "status": "passed", "evidence": "Worker observed temp and request context env vars and wrote bootstrap-ready.txt."}
+  ],
+  "proof": [],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "not_run",
+    "cleanup": "complete"
+  }
+}
+JSON
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  git_config_count_file="$TEST_ROOT/git-config-count.txt"
+  git_config_values_file="$TEST_ROOT/git-config-values.txt"
+  git -C "$PROJECT_ROOT" show g8ldfish:git-config-count.txt > "$git_config_count_file"
+  git -C "$PROJECT_ROOT" show g8ldfish:git-config-values.txt > "$git_config_values_file"
+  [[ "$(cat "$git_config_count_file")" =~ ^[0-9]+$ ]]
+  grep -Fq "GIT_CONFIG_VALUE_0=$PROJECT_ROOT" "$git_config_values_file"
+  grep -Fq "$ORCHESTRATOR_ROOT/runs/001" "$git_config_values_file"
+  grep -Fq "$ORCHESTRATOR_ROOT/worktrees/001/1-bootstrap-context" "$git_config_values_file"
+  ! grep -Eq '^GIT_CONFIG_VALUE_[0-9]+=\*$' "$git_config_values_file"
+}
+
+@test "run does not probe ordinary command workers as managed launchers" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"plain worker","description":"Ordinary command workers should run once.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" "$ORCHESTRATOR_ATTEMPT" >> "$ORCHESTRATOR_PROJECT_ROOT/plain-worker.log"
+printf 'change\n' >> app.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$PROJECT_ROOT/plain-worker.log")" -eq 1 ]
+  [ "$(cat "$PROJECT_ROOT/plain-worker.log")" = "implement|1" ]
+}
+
+@test "run treats approval-aware wrapper launchers as managed workers" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+CODING_AGENT_DEFAULT=wrapper
+EOF
+  export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
+  mkdir -p "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/wrapper"
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/wrapper/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$ORCHESTRATOR_PROJECT_ROOT/wrapper.sh"
+SCRIPT
+  chmod +x "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/wrapper/adapter.sh"
+  cat > "$PROJECT_ROOT/wrapper.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  cat <<'JSON'
+{"managed":true,"json_stream":true,"approval_events":true,"session_resume":true,"execution_mode":"approval-aware"}
+JSON
+  exit 0
+fi
+
+if [[ "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" == "adapter" && -x "${ORCHESTRATOR_PROJECT_ROOT}/worker.sh" ]]; then
+  exec "${ORCHESTRATOR_PROJECT_ROOT}/worker.sh"
+fi
+
+if [[ -n "${ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID:-}" ]]; then
+  cat >/dev/null
+  cat <<'EOF' > "$ORCHESTRATOR_AGENT_LESSONS_FILE"
+- Wrapper launcher completed timeout wrap-up.
+EOF
+  cat <<'EOF' > "$ORCHESTRATOR_AGENT_CHANGELOG_FILE"
+- Wrapper launcher preserved retry context.
+EOF
+  printf '{"event":"thread.resumed","session_id":"%s"}\n' "$ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID"
+  exit 0
+fi
+
+printf '{"event":"thread.started","session_id":"wrapper-session"}\n'
+printf '{"event":"response.output_text.delta","delta":"working"}\n'
+sleep 2
+SCRIPT
+  chmod +x "$PROJECT_ROOT/wrapper.sh"
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"wrapper timeout","description":"Treat wrapper launchers as managed workers.","status":"Ready","priority":"P1","size":"S","disciplines":["Core"]}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "agent_timed_out" ]
+  [ "$(jq -r '.evidence.steering_supported' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.steering_attempted' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.wrap_up_completed' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  grep -q 'Wrapper launcher completed timeout wrap-up.' "$WORKER_ROOT/lessons_learned.md"
+}
+
+@test "run records synthesis timeout evidence" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+WORKER_TIMEOUT_S=1
+SYNTHESIS_TIMEOUT=1
+WORKER_WRAPUP_TIMEOUT=2
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"research","description":"Research for synthesis timeout.","status":"Ready","priority":"P1","size":"S","disciplines":["Research"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'research complete\n' > "ticket-${ORCHESTRATOR_TICKET_ID}.txt"
+    ;;
+  synthesize)
+    trap 'printf "[[orchestrator-progress]] {\"type\":\"wrap_up\",\"phase\":\"synthesize\",\"status\":\"stopping\",\"summary\":\"synthesis wrap-up\",\"blocker\":\"synthesis timeout\",\"next_step\":\"retry synthesis only\"}\n"; exit 0' TERM
+    printf '[[orchestrator-progress]] {"type":"step","phase":"synthesize","status":"running","summary":"building synthesis brief","next_step":"continue"}\n'
+    sleep 2
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.processed | join(",")' <<< "$output")" = "1" ]
+  [ "$(jq -r '.evidence.synthesis_reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "synthesis_timed_out" ]
+  [ "$(jq -r '.evidence.synthesis.timed_out' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.synthesis.timeout_harvest_source != "none"' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+}
+
+@test "run records independent verify timeout evidence" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+ENABLE_INDEPENDENT_VERIFY=1
+VERIFY_CMD=true
+WORKER_TIMEOUT_L=1
+WORKER_WRAPUP_TIMEOUT=2
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"verify timeout","description":"Independent verify should time out.","status":"Ready","priority":"P1","size":"L","disciplines":["Core"]}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'ready\n' >> app.txt
+    ;;
+  verify)
+    trap 'printf "[[orchestrator-progress]] {\"type\":\"wrap_up\",\"phase\":\"verify\",\"status\":\"stopping\",\"summary\":\"verify wrap-up\",\"blocker\":\"verify timeout\",\"next_step\":\"retry independent verify\"}\n"; cat <<EOF > "$ORCHESTRATOR_VERIFY_REPORT_FILE"
+Verify worker captured timeout wrap-up.
+EOF
+exit 0' TERM
+    printf '[[orchestrator-progress]] {"type":"step","phase":"verify","status":"running","summary":"verifying change","next_step":"continue"}\n'
+    sleep 2
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.reason' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "independent_verify_timed_out" ]
+  [ "$(jq -r '.evidence.independent_verify.timed_out' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+  [ "$(jq -r '.evidence.independent_verify.timeout_harvest_source != "none"' "$ORCHESTRATOR_ROOT/runs/001/results/1.json")" = "true" ]
+}
+
+@test "run removes stale worker worktrees that still hold the target branch" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"stale branch","description":"Recover from an old worker worktree.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  mkdir -p "$ORCHESTRATOR_ROOT/worktrees/stale"
+  git -C "$PROJECT_ROOT" worktree add -b worker/1-stale-branch "$ORCHESTRATOR_ROOT/worktrees/stale/1-stale-branch" HEAD > /dev/null
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ok\n' > fresh.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/stale/1-stale-branch" ]
+}
+
+@test "run requeues stale in-progress tickets before scheduling" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":"1","title":"recover me","description":"Run this after recovery.","status":"In Progress","priority":"P1","size":"S","type":"Task","disciplines":[],"accountable":[],"dependencies":[],"comments":[],"created_by":"[agent]","created_at":"2026-04-16T00:00:00Z"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+grep -q 'Stub adapter context for g8ldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
+printf 'ok\n' > recovered.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [[ "$(adapter_ticket_comments_text 1)" == *"Recovered from stale In Progress state before orchestrator run 001."* ]]
+  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into g8ldfish during run 001."* ]]
+}
+
+@test "run marks completed tickets done instead of in review" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":"1","title":"finish feature","description":"Ship the feature completely.","status":"Ready","priority":"P1","size":"S","type":"Task","disciplines":[],"accountable":[],"dependencies":[],"comments":[],"created_by":"[agent]","created_at":"2026-04-16T00:00:00Z"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'done\n' > feature.txt
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ "$(adapter_ticket_field 1 status)" = "Done" ]
+  [ "$(jq '[.tickets[] | select(.status == "In Review")] | length' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")" -eq 0 ]
+}
+
+@test "run fails fast when adapter returns non-canonical ticket fields" {
+  cat > "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE" <<'JSON'
+{"tickets":[
+  {"id":"1","title":"broken","body":"This was written in the wrong schema.","status":"Ready","priority":"P1","size":"S","depends_on":[],"comments":[{"body":"also wrong"}]}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not produce the canonical ticket schema"* ]]
+}
+
+@test "run deletes finalized worktrees and worker branches after completion" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"finish feature","description":"Create the final file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}" in
+  implement)
+    printf 'done\n' > done.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/1-finish-feature" ]
+  [ -n "$(git -C "$PROJECT_ROOT" branch --list 'g8ldfish')" ]
+  [ -z "$(git -C "$PROJECT_ROOT" branch --list 'worker/*')" ]
+  [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+}
+
+@test "run deletes stale finalized integration branches after each completed run" {
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first feature","description":"Create the first file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+case "${ORCHESTRATOR_EXECUTION_PHASE:-implement}:${ORCHESTRATOR_TICKET_ID}" in
+  implement:1)
+    printf 'first\n' > first.txt
+    ;;
+  implement:2)
+    test -f first.txt
+    printf 'second\n' > second.txt
+    ;;
+esac
+SCRIPT
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+
+  write_backlog <<'JSON'
+{"tickets":[
+  {"id":1,"title":"first feature","description":"Create the first file.","status":"Done","priority":"P1","size":"S"},
+  {"id":2,"title":"second feature","description":"Create the second file.","status":"Ready","priority":"P1","size":"S"}
+]}
+JSON
+
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -r '.run_id')" = "002" ]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/001/integration" ]
+  [ ! -d "$ORCHESTRATOR_ROOT/worktrees/002/integration" ]
+
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/001
+  [ "$status" -ne 0 ]
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/002
+  [ "$status" -ne 0 ]
+  run git -C "$PROJECT_ROOT" rev-parse --verify refs/heads/g8ldfish
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$PROJECT_ROOT" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ]
+}

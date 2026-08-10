@@ -1,0 +1,262 @@
+#!/usr/bin/env bats
+
+setup() {
+  export ORCHESTRATOR_REPO="${ORCHESTRATOR_REPO:-$(cd "$BATS_TEST_DIRNAME/../../../../.." && pwd -P)}"
+  source "$ORCHESTRATOR_REPO/tests/helpers/setup.bash"
+  source "$BATS_TEST_DIRNAME/helpers.bash"
+  setup_test_repo
+  setup_mock_atoshell_adapter_operation
+  setup_mock_command_path
+  write_mock_atoshell_cli
+}
+
+teardown() {
+  teardown_test_repo
+}
+
+seed_canonical_atoshell_state() {
+  mkdir -p "$PROJECT_ROOT/.atoshell"
+  jq '{tickets: [.[0]]}' "$BATS_TEST_DIRNAME/canonical-tickets.json" > "$PROJECT_ROOT/.atoshell/queue.json"
+  jq '{tickets: [.[1]]}' "$BATS_TEST_DIRNAME/canonical-tickets.json" > "$PROJECT_ROOT/.atoshell/backlog.json"
+  jq '{tickets: [.[2]]}' "$BATS_TEST_DIRNAME/canonical-tickets.json" > "$PROJECT_ROOT/.atoshell/done.json"
+}
+
+run_adapter_operation() {
+  local command="$1"
+  run env \
+    ORCHESTRATOR_REPO="$ORCHESTRATOR_REPO" \
+    ORCHESTRATOR_DIR="$ORCHESTRATOR_REPO" \
+    PROJECT_ROOT="$PROJECT_ROOT" \
+    TEST_BIN_ROOT="$TEST_BIN_ROOT" \
+    MOCK_ATOSHELL_FAIL_MUTATIONS="${MOCK_ATOSHELL_FAIL_MUTATIONS:-0}" \
+    COMMAND="$command" \
+    "$BASH" -c '
+      export PATH="$TEST_BIN_ROOT:$PATH"
+      source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+      _setup "$PROJECT_ROOT"
+      _ensure_config
+      _load_config
+      eval "$COMMAND"
+    '
+}
+
+clean_output() {
+  printf "%s\n" "$output" | sed '/^jq: parse error:/d; /^\[g8ldfish\]/d'
+}
+
+@test "atoshell adapter: loads canonical tickets from queue, backlog, and done state" {
+  seed_canonical_atoshell_state
+
+  run_adapter_operation '_adapter_operation_load_all_tickets'
+  [ "$status" -eq 0 ]
+  [ "$(clean_output | jq "length")" -eq 3 ]
+  [ "$(clean_output | jq -r '.[] | select(.id == "11") | .description')" = "Expose preview actions through the tray command path." ]
+  [ "$(clean_output | jq -r '.[] | select(.id == "12") | .disciplines[0]')" = "Architecture" ]
+  [ "$(clean_output | jq -r '.[] | select(.id == "12") | .dependencies[0]')" = "11" ]
+  [ "$(clean_output | jq -r '.[] | select(.id == "13") | .comments[0].text')" = "Archived after manual verification." ]
+}
+
+@test "atoshell adapter: gets ticket details through show json semantics" {
+  seed_canonical_atoshell_state
+
+  run_adapter_operation '_adapter_operation_get_ticket "12"'
+  [ "$status" -eq 0 ]
+  [ "$(clean_output | jq -r '.id')" = "12" ]
+  [ "$(clean_output | jq -r '.comments[0].text')" = "Architecture review requested." ]
+  [ "$(clean_output | jq -r '.blocked')" = "false" ]
+  [ "$(clean_output | jq -r '.blocked_by | length')" -eq 0 ]
+  [ "$(clean_output | jq -r '.blocking | length')" -eq 0 ]
+}
+
+@test "atoshell adapter: reports the expected policy and worker context" {
+  local state_root
+  seed_canonical_atoshell_state
+
+  run_adapter_operation '_adapter_operation_policy_json'
+  [ "$status" -eq 0 ]
+  [ "$(clean_output | jq -r '.complete_statuses[0]')" = "Done" ]
+  [ "$(clean_output | jq -r '.integrated_success_status')" = "Done" ]
+  state_root="$(clean_output | jq -r '.env.ATOSHELL_STATE_ROOT' | tr '\\' '/')"
+  [[ "$state_root" == */project/.atoshell ]]
+
+  run_adapter_operation '_adapter_operation_worker_context_json'
+  [ "$status" -eq 0 ]
+  state_root="$(clean_output | jq -r '.env.ATOSHELL_STATE_ROOT' | tr '\\' '/')"
+  [[ "$state_root" == */project/.atoshell ]]
+  [[ "$output" == *"local atoshell CLI"* ]]
+}
+
+@test "atoshell adapter: preserves canonical schema when g8ldfish mutates ticket state" {
+  seed_canonical_atoshell_state
+
+  run_adapter_operation '_adapter_operation_set_ticket_status "12" "Ready"; _adapter_operation_set_ticket_size "12" "XL"; _adapter_operation_post_ticket_comment "12" "Adapter suite note."; _adapter_operation_load_all_tickets'
+  [ "$status" -eq 0 ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].status' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "Ready" ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].size' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "XL" ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].comments[-1].text' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "Adapter suite note." ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0] | has("body")' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "false" ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0] | has("discipline")' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "false" ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0] | has("depends_on")' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "false" ]
+  [ "$(clean_output | jq -r '.[] | select(.id == "12") | .comments[-1].text')" = "Adapter suite note." ]
+}
+
+@test "atoshell adapter: worker actor payload is reflected in mutation authorship" {
+  seed_canonical_atoshell_state
+
+  run_adapter_operation '_adapter_operation_set_ticket_status "12" "Ready" "2"; _adapter_operation_post_ticket_comment "12" "Worker actor note." "2"'
+  [ "$status" -eq 0 ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].updated_by' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "agent-2" ]
+  [ "$(jq -sr '[.[] | .tickets[]? | select((.id | tostring) == "12")][0].comments[-1].author' "$PROJECT_ROOT/.atoshell/queue.json" "$PROJECT_ROOT/.atoshell/backlog.json" "$PROJECT_ROOT/.atoshell/done.json")" = "agent-2" ]
+}
+
+@test "atoshell adapter: guide requires concrete CLI commands for each operation" {
+  local guide="$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
+
+  run grep -F 'atoshell list --json' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell list backlog --json' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell list done --json' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell list --status <status> --json' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell show <id> --json' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell move <id> <status-or-column>' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell edit <id> --size <size>' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'atoshell comment <id> "<body>"' "$guide"
+  [ "$status" -eq 0 ]
+}
+
+@test "atoshell adapter: guide forbids direct JSON state access" {
+  local guide="$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
+
+  run grep -F 'Do not directly read `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not directly edit `.atoshell/queue.json`, `.atoshell/backlog.json`, or `.atoshell/done.json`.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Do not parse those JSON files as a fallback path.' "$guide"
+  [ "$status" -eq 0 ]
+  run grep -F 'Direct canonical file reads are allowed' "$guide"
+  [ "$status" -ne 0 ]
+  run grep -F 'Direct canonical file writes are forbidden' "$guide"
+  [ "$status" -ne 0 ]
+}
+
+@test "atoshell adapter: generated prompt includes command-only guide contract" {
+  run_adapter_operation '
+    request_file="$TEST_ROOT/request.json"
+    output_file="$TEST_ROOT/output.json"
+    prompt_file="$TEST_ROOT/prompt.md"
+    _adapter_operation_write_operation_request_file "list_tickets" "{}" "$output_file" "$request_file"
+    _adapter_operation_write_operation_prompt_file "$request_file" "$output_file" "$prompt_file"
+    cat "$prompt_file"
+  '
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"## Adapter Guide"* ]]
+  [[ "$output" == *"Do not directly read \`.atoshell/queue.json\`, \`.atoshell/backlog.json\`, or \`.atoshell/done.json\`."* ]]
+  [[ "$output" == *"atoshell list --json"* ]]
+  [[ "$output" == *"atoshell move <id> <status-or-column>"* ]]
+  [[ "$output" != *"Direct canonical file reads are allowed"* ]]
+}
+
+@test "atoshell adapter: guide maps concrete actor to --as and omits generic sentinel" {
+  run grep -F 'If `payload.actor` is a positive number or `agent-N`, pass it to Atoshell with `--as`.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
+  [ "$status" -eq 0 ]
+
+  run grep -F 'If `payload.actor` is missing, empty, or `[agent]`, omit `--as` and let Atoshell record its default non-interactive `[agent]` actor.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
+  [ "$status" -eq 0 ]
+
+  run grep -F 'Never pass `--as "[agent]"`.' "$ORCHESTRATOR_REPO/adapters/ticket_managers/atoshell/AGENTS.md"
+  [ "$status" -eq 0 ]
+}
+
+@test "atoshell adapter: comment mutation uses configured Mexico timestamp shape" {
+  seed_canonical_atoshell_state
+  cat > "$PROJECT_ROOT/.atoshell/config.env" <<'EOF'
+ATOSHELL_TIMEZONE="MEXICO"
+EOF
+
+  run_adapter_operation '_adapter_operation_post_ticket_comment "12" "Mexico timestamp note."'
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.tickets[0].comments[-1].text' "$PROJECT_ROOT/.atoshell/backlog.json")" = "Mexico timestamp note." ]
+  [[ "$(jq -r '.tickets[0].comments[-1].created_at' "$PROJECT_ROOT/.atoshell/backlog.json")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}-06:00$ ]]
+  [[ "$(jq -r '.tickets[0].updated_at' "$PROJECT_ROOT/.atoshell/backlog.json")" =~ -06:00$ ]]
+}
+
+@test "atoshell adapter: failed mutation reports adapter failure without editing state" {
+  seed_canonical_atoshell_state
+  local before
+  before="$(cat "$PROJECT_ROOT/.atoshell/backlog.json")"
+
+  export MOCK_ATOSHELL_FAIL_MUTATIONS=1
+  run_adapter_operation '_adapter_operation_post_ticket_comment "12" "Should not be written."'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Adapter operation 'post_ticket_comment' failed for adapter 'atoshell'; the adapter could not complete the mutation."* ]]
+  [ "$(cat "$PROJECT_ROOT/.atoshell/backlog.json")" = "$before" ]
+  unset MOCK_ATOSHELL_FAIL_MUTATIONS
+}
+
+@test "atoshell adapter: requeues stale in-progress tickets without breaking canonical fields" {
+  mkdir -p "$PROJECT_ROOT/.atoshell"
+  cat > "$PROJECT_ROOT/.atoshell/queue.json" <<'JSON'
+{"tickets":[
+  {
+    "id": 21,
+    "title": "Recover proof run",
+    "description": "Retry the stalled proof flow.",
+    "status": "In Progress",
+    "priority": "P1",
+    "size": "S",
+    "type": "Task",
+    "disciplines": ["Core"],
+    "accountable": [],
+    "dependencies": [],
+    "comments": [],
+    "created_by": "[agent]",
+    "created_at": "2026-04-20T00:00:00Z"
+  }
+]}
+JSON
+  printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/backlog.json"
+  printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/done.json"
+
+  run_adapter_operation 'RUN_ID=777; _adapter_operation_recover_stale_in_progress_tickets'
+  [ "$status" -eq 0 ]
+  [ "$(clean_output | tail -n 1)" -eq 1 ]
+  [ "$(jq -r '.tickets[0].status' "$PROJECT_ROOT/.atoshell/queue.json")" = "Ready" ]
+  [ "$(jq -r '.tickets[0] | has("body")' "$PROJECT_ROOT/.atoshell/queue.json")" = "false" ]
+  [ "$(jq -r '.tickets[0].comments[-1].text' "$PROJECT_ROOT/.atoshell/queue.json")" = "Recovered from stale In Progress state before orchestrator run 777." ]
+  run grep -F 'list --status In Progress --json' "$PROJECT_ROOT/atoshell-calls.log"
+  [ "$status" -eq 0 ]
+  run grep -F 'move 21 Ready' "$PROJECT_ROOT/atoshell-calls.log"
+  [ "$status" -eq 0 ]
+  run grep -F 'comment 21 Recovered from stale In Progress state before orchestrator run 777.' "$PROJECT_ROOT/atoshell-calls.log"
+  [ "$status" -eq 0 ]
+}
+
+@test "atoshell adapter: rejects malformed legacy ticket fields" {
+  mkdir -p "$PROJECT_ROOT/.atoshell"
+  cat > "$PROJECT_ROOT/.atoshell/queue.json" <<'JSON'
+{"tickets":[
+  {
+    "id": "99",
+    "title": "Broken legacy state",
+    "body": "This should fail fast.",
+    "status": "Ready",
+    "priority": "P1",
+    "size": "S",
+    "depends_on": [],
+    "comments": [{"body": "legacy comment"}]
+  }
+]}
+JSON
+  printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/backlog.json"
+  printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/done.json"
+
+  run_adapter_operation '_adapter_operation_load_all_tickets'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not produce the canonical ticket schema"* ]]
+}

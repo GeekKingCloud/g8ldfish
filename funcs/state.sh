@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+# state.sh — run-state ledger helpers for g8ldfish orchestration
+
+# ── Run Paths ─────────────────────────────────────────────────────────────────
+_run_state_file() {
+  printf '%s/state.json' "$RUN_DIR"
+}
+
+_run_scratchpad_dir() {
+  printf '%s/scratchpad' "$RUN_DIR"
+}
+
+_run_synthesis_file() {
+  printf '%s/implementation-brief.md' "$(_run_scratchpad_dir)"
+}
+
+_ticket_scratchpad_dir() {
+  local ticket_id="$1"
+  printf '%s/ticket-%s' "$(_run_scratchpad_dir)" "$ticket_id"
+}
+
+# ── Ledger Initialization ─────────────────────────────────────────────────────
+# The state file is the durable coordinator ledger. Helpers in this module write
+# through jq temp files so shell callers do not hand-edit nested JSON.
+_state_is_enabled() {
+  [[ -n "${RUN_DIR:-}" ]]
+}
+
+_state_init() {
+  _state_is_enabled || return 0
+
+  mkdir -p "$RUN_DIR"
+  mkdir -p "$(_run_scratchpad_dir)"
+
+  if [[ -f "$(_run_state_file)" ]]; then
+    return 0
+  fi
+
+  jq -n \
+    --arg run_id "$RUN_ID" \
+    --arg run_dir "$RUN_DIR" \
+    --arg integration_branch "${INTEGRATION_BRANCH:-}" \
+    --arg integration_dir "${INTEGRATION_DIR:-}" \
+    --arg scratchpad_dir "$(_run_scratchpad_dir)" \
+    --arg quality_profile "${QUALITY_PROFILE:-balanced}" \
+    --arg independent_verify_enabled "${ENABLE_INDEPENDENT_VERIFY:-0}" \
+    '{
+      run_id: $run_id,
+      run_dir: $run_dir,
+      integration_branch: (if $integration_branch == "" then null else $integration_branch end),
+      integration_dir: (if $integration_dir == "" then null else $integration_dir end),
+      scratchpad_dir: $scratchpad_dir,
+      config: {
+        synthesis_step: true,
+        quality_profile: $quality_profile,
+        enable_independent_verify: ($independent_verify_enabled == "1"),
+        scratchpad: true
+      },
+      run_verification: {},
+      tickets: {}
+    }' > "$(_run_state_file)"
+}
+
+_state_with_run_metadata() {
+  [[ -f "$(_run_state_file)" ]] || _state_init
+  jq \
+    --arg integration_branch "${INTEGRATION_BRANCH:-}" \
+    --arg integration_dir "${INTEGRATION_DIR:-}" \
+    '.integration_branch = (if $integration_branch == "" then .integration_branch else $integration_branch end)
+     | .integration_dir = (if $integration_dir == "" then .integration_dir else $integration_dir end)' \
+    "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+# ── Ticket Field Access ───────────────────────────────────────────────────────
+_state_get_ticket_attempt() {
+  local ticket_id="$1"
+  if [[ ! -f "$(_run_state_file)" ]]; then
+    printf '0\n'
+    return 0
+  fi
+  jq -r --arg id "$ticket_id" '.tickets[$id].attempt // 0' "$(_run_state_file)"
+}
+
+_state_get_ticket_field() {
+  local ticket_id="$1" field="$2"
+  [[ -f "$(_run_state_file)" ]] || return 0
+  jq -r --arg id "$ticket_id" --arg field "$field" '.tickets[$id][$field] // empty' "$(_run_state_file)"
+}
+
+# ── Timing Helpers ────────────────────────────────────────────────────────────
+_format_duration_seconds() {
+  local total_seconds="$1"
+  local days hours minutes seconds
+
+  [[ "$total_seconds" =~ ^[0-9]+$ ]] || return 1
+  days=$((total_seconds / 86400))
+  hours=$(((total_seconds % 86400) / 3600))
+  minutes=$(((total_seconds % 3600) / 60))
+  seconds=$((total_seconds % 60))
+
+  if (( days > 0 )); then
+    printf '%sd %sh %sm %ss\n' "$days" "$hours" "$minutes" "$seconds"
+  elif (( hours > 0 )); then
+    printf '%sh %sm %ss\n' "$hours" "$minutes" "$seconds"
+  elif (( minutes > 0 )); then
+    printf '%sm %ss\n' "$minutes" "$seconds"
+  else
+    printf '%ss\n' "$seconds"
+  fi
+}
+
+_state_ticket_elapsed_seconds() {
+  local ticket_id="$1"
+  [[ -f "$(_run_state_file)" ]] || return 0
+  jq -r --arg id "$ticket_id" '
+    def parse_ts:
+      if test("Z$") then
+        try fromdateiso8601 catch null
+      else
+        try (
+          capture("^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<sign>[+-])(?<hours>[0-9]{2}):(?<minutes>[0-9]{2})$")
+          | ((if .sign == "+" then 1 else -1 end) * ((.hours | tonumber) * 3600 + (.minutes | tonumber) * 60)) as $offset
+          | (.date + "Z" | fromdateiso8601) - $offset
+        ) catch null
+      end;
+    ((.tickets[$id].phase_history // [])
+      | map(.timestamp // "" | select(. != "") | parse_ts)
+      | map(select(. != null))) as $timestamps
+    | if ($timestamps | length) < 1 then
+        empty
+      else
+        (($timestamps[-1] - $timestamps[0]) | floor | if . < 0 then 0 else . end)
+      end
+  ' "$(_run_state_file)"
+}
+
+_state_ticket_elapsed_text() {
+  local ticket_id="$1" seconds
+  seconds="$(_state_ticket_elapsed_seconds "$ticket_id")"
+  [[ "$seconds" =~ ^[0-9]+$ ]] || return 1
+  _format_duration_seconds "$seconds"
+}
+
+# ── Ticket Lifecycle Writes ───────────────────────────────────────────────────
+_state_register_ticket() {
+  local ticket_file="$1" phase="$2" next_action="$3" attempt="${4:-0}"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --argjson ticket "$(jq -c '.' "$ticket_file")" \
+    --arg phase "$phase" \
+    --arg next_action "$next_action" \
+    --arg timestamp "$(_timestamp)" \
+    --argjson attempt "$attempt" \
+    '
+      ($ticket.id | tostring) as $ticket_id
+      | .tickets[$ticket_id] = (
+        (.tickets[$ticket_id] // {
+          id: $ticket_id,
+          title: $ticket.title,
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .title = $ticket.title
+        | .phase = $phase
+        | .attempt = (if $attempt > 0 then $attempt else (.attempt // 0) end)
+        | .next_action = $next_action
+        | .updated_at = $timestamp
+        | .phase_history += [{
+            phase: $phase,
+            next_action: $next_action,
+            timestamp: $timestamp
+          }]
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_record_ticket_attempt() {
+  local ticket_id="$1" attempt="$2" phase="$3" next_action="$4"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg phase "$phase" \
+    --arg next_action "$next_action" \
+    --arg timestamp "$(_timestamp)" \
+    --argjson attempt "$attempt" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: $id,
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .phase = $phase
+        | .attempt = $attempt
+        | .next_action = $next_action
+        | .updated_at = $timestamp
+        | .phase_history += [{
+            phase: $phase,
+            next_action: $next_action,
+            timestamp: $timestamp
+          }]
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+# ── Worker And Verification Results ───────────────────────────────────────────
+_state_record_worker() {
+  local ticket_id="$1" phase="$2" next_action="$3" result_file="$4"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg phase "$phase" \
+    --arg next_action "$next_action" \
+    --arg timestamp "$(_timestamp)" \
+    --argjson result "$(jq -c '.' "$result_file")" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: ($result.title // $id),
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .title = ($result.title // .title)
+        | .phase = $phase
+        | .attempt = ($result.attempt // .attempt // 0)
+        | .next_action = $next_action
+        | .worker = {
+            agent_id: ($result.agent_id // empty),
+            branch: ($result.branch // empty),
+            worktree: ($result.worktree // empty)
+          }
+        | .updated_at = $timestamp
+        | .phase_history += [{
+            phase: $phase,
+            next_action: $next_action,
+            timestamp: $timestamp
+          }]
+        | .history += [{
+            attempt: ($result.attempt // .attempt // 0),
+            phase: ($result.phase // $phase),
+            status: ($result.status // "unknown"),
+            reason: ($result.reason // ""),
+            summary: ($result.summary // ""),
+            recommended_next_step: ($result.recommended_next_step // $next_action),
+            branch: ($result.branch // ""),
+            worktree: ($result.worktree // ""),
+            timestamp: $timestamp
+          }]
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_record_verification() {
+  local ticket_id="$1" verification_kind="$2" verification_status="$3" evidence_file="${4:-}" next_action="${5:-}"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg verification_kind "$verification_kind" \
+    --arg verification_status "$verification_status" \
+    --arg evidence_file "$evidence_file" \
+    --arg next_action "$next_action" \
+    --arg timestamp "$(_timestamp)" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: $id,
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .verification[$verification_kind] = {
+            status: $verification_status,
+            evidence_file: (if $evidence_file == "" then null else $evidence_file end),
+            updated_at: $timestamp
+          }
+        | .next_action = (if $next_action == "" then .next_action else $next_action end)
+        | .updated_at = $timestamp
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_sync_result_metadata() {
+  local ticket_id="$1" result_file="$2"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg timestamp "$(_timestamp)" \
+    --argjson result "$(jq -c '.' "$result_file")" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: ($result.title // $id),
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .title = ($result.title // .title)
+        | .completion_verdict = ($result.completion_verdict // null)
+        | .unmet_acceptance = ($result.unmet_acceptance // [])
+        | .unmet_proof = ($result.unmet_proof // [])
+        | .proof_status = ($result.proof_status // null)
+        | .implementation_status = ($result.implementation_status // null)
+        | .local_verification_status = ($result.local_verification_status // null)
+        | .cleanup_status = ($result.cleanup_status // null)
+        | .block_classification = ($result.block_classification // null)
+        | .provisional_integration = ($result.provisional_integration // false)
+        | .pending_proof = ($result.pending_proof // false)
+        | .completion_report_file = ($result.completion_report_file // null)
+        | .verification_contract = ($result.verification_contract // null)
+        | .quality_profile = ($result.quality_profile // null)
+        | .quality_review = ($result.quality_review // null)
+        | .updated_at = $timestamp
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+# ── Run Outcome Writes ────────────────────────────────────────────────────────
+_state_record_run_spec_reevaluation() {
+  local reevaluation_json="$1"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg timestamp "$(_timestamp)" \
+    --argjson reevaluation "$reevaluation_json" \
+    '
+      .run_verification.spec_reevaluation = ($reevaluation + {updated_at: $timestamp})
+      | .updated_at = $timestamp
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_record_run_outcome() {
+  local goal_status="$1" ready_for_pr="$2" recovery_json="$3"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg goal_status "$goal_status" \
+    --argjson ready_for_pr "$(if [[ "$ready_for_pr" == 'true' ]]; then printf 'true'; else printf 'false'; fi)" \
+    --argjson recovery "$recovery_json" \
+    --arg timestamp "$(_timestamp)" \
+    '
+      .goal_status = $goal_status
+      | .ready_for_pr = $ready_for_pr
+      | .recovery = $recovery
+      | .updated_at = $timestamp
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+_state_mark_ticket_phase() {
+  local ticket_id="$1" phase="$2" next_action="$3"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg phase "$phase" \
+    --arg next_action "$next_action" \
+    --arg timestamp "$(_timestamp)" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: $id,
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .phase = $phase
+        | .next_action = $next_action
+        | .updated_at = $timestamp
+        | .phase_history += [{
+            phase: $phase,
+            next_action: $next_action,
+            timestamp: $timestamp
+          }]
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}
+
+# ── Recovery Writes ───────────────────────────────────────────────────────────
+_state_record_recovery() {
+  local ticket_id="$1" recovery_status="$2" reason="$3" summary="$4" commit_sha="${5:-}" integrated_commit_sha="${6:-}"
+  [[ -f "$(_run_state_file)" ]] || _state_init
+
+  jq \
+    --arg id "$ticket_id" \
+    --arg recovery_status "$recovery_status" \
+    --arg reason "$reason" \
+    --arg summary "$summary" \
+    --arg commit_sha "$commit_sha" \
+    --arg integrated_commit_sha "$integrated_commit_sha" \
+    --arg timestamp "$(_timestamp)" \
+    '
+      .tickets[$id] = (
+        (.tickets[$id] // {
+          id: $id,
+          title: $id,
+          verification: {},
+          history: [],
+          phase_history: []
+        })
+        | .updated_at = $timestamp
+        | .history += [{
+            phase: "recover",
+            status: $recovery_status,
+            reason: $reason,
+            summary: $summary,
+            commit_sha: (if $commit_sha == "" then null else $commit_sha end),
+            integrated_commit_sha: (if $integrated_commit_sha == "" then null else $integrated_commit_sha end),
+            timestamp: $timestamp
+          }]
+      )
+    ' "$(_run_state_file)" > "$(_run_state_file).tmp"
+  mv "$(_run_state_file).tmp" "$(_run_state_file)"
+}

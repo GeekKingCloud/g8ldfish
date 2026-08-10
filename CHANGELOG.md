@@ -1,0 +1,87 @@
+# Changelog
+
+## [Unreleased]
+
+- Added `g8` as an installed CLI alias alongside `g8ldfish` and `gf`.
+- Added fish and cyberpunk subcommand aliases for the main g8ldfish command surface.
+- Changed `g8ldfish spec` from flat import-only `.g8ldfish/spec.md` updates to coding-agent aggregation into `.g8ldfish/spec/spec.md`, with migration from the legacy flat file.
+- Added repeated `--from` support for `g8ldfish scan` and `g8ldfish spec`; both commands now accept files or folders and pass existing canonical output back into the aggregation task for rerunnable merges.
+- Added `project-context/references.json` and `spec/references.json` so scan/spec can preserve summarized paths, URLs, images, diagrams, schemas, and other non-mergeable source material without inlining binary content into worker prompts.
+- Added `WORKER_TIMEOUT_FAIL_BUFFER` so in-run retries after `agent_timed_out` increase the worker soft timeout without changing ticket size.
+- Added `QUALITY_PROFILE=balanced` plus `run/retry --quality fast|balanced|strict` so post-worker quality review can be skipped, risk-balanced, or required for every non-Research success before integration.
+- Documented the operator happy path around `g8ldfish run`, with setup/context commands separated from recovery and maintenance commands.
+- Changed the generated `BASE_BRANCH` default to `dev`.
+- Changed `.g8ldfish/config.env` and adapter override loading to parse inert key/value assignments instead of executing config files as shell scripts.
+- Changed malformed values for documented config keys to fail fast instead of silently falling back to defaults.
+- Changed adapter-operation and worker prompts to redact project adapter override values while still showing documented override keys.
+- Changed `g8ldfish update` to stop executing remote installer scripts automatically when the install is not a git checkout.
+- Changed `install.sh` to reject stray flags/arguments and use the same sparse git install shape as adjacent tools.
+- Changed the default CLI install checkout from `~/.g8ldfish` to `~/g8ldfish`.
+- Hardened stale worker recovery so already-integrated success results can repair state, while pre-integration worker success must recover through completion-report integration before a ticket is marked done.
+- Added structured visibility for unexpected stale-attempt recovery errors.
+- `g8ldfish clean` preserves non-temp failed-run evidence even when disposable `run/tmp` is locked and must be retained outside the archive.
+- Replaced `g8ldfish context` with `g8ldfish scan` for coding-agent project context generation/source distillation and `g8ldfish spec --from` for future-state spec aggregation.
+- Moved worker-to-worker lessons and Research-ticket summaries under `.g8ldfish/internal/worker/`, while keeping project context, spec, and the run changelog visible at `.g8ldfish/`.
+- Documented and enforced Bash 4.3+ as the shell baseline so stock macOS `/bin/bash` fails fast with modern Bash install guidance instead of failing mid-command.
+
+## [1.0.0] - 2026-04-29
+
+### Overview
+
+g8ldfish v1.0.0 is the first release baseline for the standalone execution orchestrator. g8ldfish executes already-defined tickets through adapter boundaries, launches short-lived coding-agent workers, records durable run state, and keeps planning or ticket generation outside core.
+
+### Command Surface
+
+- `g8ldfish init` creates project-local `.g8ldfish/` runtime state with a generated, documented config template.
+- `g8ldfish scan` creates execution-facing project context from the repo or supplied source material; `g8ldfish spec --from` imports the shared future-state spec pointer.
+- `g8ldfish run` orchestrates ready tickets, manages run/worktree state, streams progress markers, and writes JSON summaries.
+- `g8ldfish retry` prepares failed, blocked, stale, approval-pending, or timeout-affected work for another run.
+- `g8ldfish clean` prepares broken or abandoned run state for a fresh explicit run without launching workers.
+- `g8ldfish check` reports run status, issues, evidence paths, and recommended next steps.
+- `g8ldfish cancel` stops live g8ldfish worker/adapter process trees recorded for the current project without mutating tickets or archiving runs.
+- `g8ldfish install`, `g8ldfish update`, `g8ldfish uninstall`, and `g8ldfish version` manage the local tool install.
+
+### Runtime Model
+
+- g8ldfish runs workers on the same machine and OS as the target project.
+- `.g8ldfish/config.env` stores project runtime config; defaults come from `funcs/config_vars.sh` and render through the same designed template used by `.g8ldfish.example/config.env`.
+- `.g8ldfish/internal/orchestrator/runs/<id>/state.json` is the per-run coordinator ledger.
+- `.g8ldfish/internal/orchestrator/runs/<id>/scratchpad/` is durable cross-worker memory.
+- `.g8ldfish/internal/worker/temp/` stores worker changelog, lessons, event streams, and timeout metadata before g8ldfish merges or archives them; run-scoped disposable proof caches live under `.g8ldfish/internal/orchestrator/runs/<id>/tmp/`.
+- Registered process state lets retry, reset, cancel, and check reason about live or stale work.
+
+### Adapter Model
+
+- Ticket manager adapters live under `adapters/ticket_managers/<adapter>/`.
+- Coding agent adapters live under `adapters/coding_agents/<adapter>/`.
+- g8ldfish core treats `ADAPTER`, `CODING_AGENT_DEFAULT`, and discipline-specific coding-agent routes as opaque folder names and resolves them through adapter selection helpers.
+- Ticket data crossing into core must use g8ldfish's canonical ticket and comment schema.
+- Atoshell is supported as a command-backed ticket manager adapter without a required g8ldfish-specific config template.
+- Codex, Claude, Cursor, and a documented `custom` template are available coding-agent adapter folders.
+
+### Prompt Backbone
+
+- Durable prompt roles now live under `prompts/worker/`, `prompts/tasks/`, `prompts/check/`, `prompts/adapter/`, and `prompts/shared/`.
+- `prompts/shared/PROGRESS_MARKERS.md` remains the shared progress-marker contract.
+- Shell prompt builders append runtime context only: ticket data, project context, spec, research context, adapter notes, state files, scratchpad memory, and report destinations.
+- Worker, synthesis, verification, final reevaluation, recovery, and adapter-operation prompts document purpose, success criteria, and failure signals.
+
+### Example And Test Fixtures
+
+- `.g8ldfish.example/` includes a full static example run instead of placeholder-only runtime folders.
+- `tests/fixtures/sample_project/` provides a tiny offline project used by the example run.
+- `tests/fixtures/g8ldfish_example/` mirrors the example ticket data for parity checks.
+- Adapter-specific tests and fixtures stay under `tests/unit/adapters/<kind>/<adapter>/`.
+- `tests/README.md` documents core suites, adapter suites, fixture rules, prompt verification, and OS-specific test notes.
+
+### Documentation And License
+
+- `AGENTS.md` documents g8ldfish's product model, hard boundaries, worker environment, adapter contract, canonical schema, and cross-platform test guidance.
+- OS-specific testing guidance is organized under Windows, macOS, and Linux subsections.
+- g8ldfish ships with the GeekKingCloud proprietary software notice.
+
+### Compatibility Notes
+
+- `g8ldfish`, `goldfish`, `gf`, and `g8` are the supported CLI names.
+- Legacy project-path flags on `run` are not part of the v1 contract; run g8ldfish from the target project root or pass project paths only to commands that document them.
+- g8ldfish does not create queues, decompose tickets, bridge across operating systems, or hardcode external planning-tool runtime state into core.

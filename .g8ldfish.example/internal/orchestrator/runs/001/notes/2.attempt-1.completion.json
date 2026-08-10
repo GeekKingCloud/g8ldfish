@@ -1,0 +1,26 @@
+{
+  "verdict": "complete",
+  "acceptance": [
+    {
+      "criterion": "Sample project exposes an offline smoke verification command.",
+      "status": "passed",
+      "evidence": "package.json and src/check.js provide a deterministic node src/check.js path."
+    }
+  ],
+  "proof": [
+    {
+      "requirement": "Run deterministic sample verification.",
+      "status": "passed",
+      "evidence": "node src/check.js printed sample-project-ok."
+    }
+  ],
+  "remaining_gaps": [],
+  "requires_manual_follow_up": false,
+  "phases": {
+    "implementation": "complete",
+    "local_verification": "passed",
+    "proof": "passed",
+    "cleanup": "complete"
+  },
+  "block_classification": "unknown"
+}

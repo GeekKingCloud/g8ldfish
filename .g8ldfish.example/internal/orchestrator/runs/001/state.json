@@ -1,0 +1,95 @@
+{
+  "run_id": "001",
+  "run_dir": ".g8ldfish/internal/orchestrator/runs/001",
+  "integration_branch": "g8ldfish",
+  "integration_dir": ".g8ldfish/internal/orchestrator/worktrees/001/integration",
+  "scratchpad_dir": ".g8ldfish/internal/orchestrator/runs/001/scratchpad",
+  "config": {
+    "synthesis_step": true,
+    "quality_profile": "balanced",
+    "enable_independent_verify": true,
+    "scratchpad": true
+  },
+  "run_verification": {
+    "spec_reevaluation": {
+      "status": "accomplished",
+      "goal_accomplished": true,
+      "summary": "The sample project exposes a notes contract and a deterministic verification command."
+    }
+  },
+  "tickets": {
+    "1": {
+      "id": "1",
+      "title": "Add notes list contract",
+      "phase": "completed",
+      "attempt": 1,
+      "next_action": "integrated",
+      "verification": {
+        "worker": {
+          "status": "passed",
+          "evidence_file": ".g8ldfish/internal/orchestrator/runs/001/logs/1.attempt-1.log",
+          "updated_at": "2026-04-29T10:08:00Z"
+        }
+      },
+      "history": [
+        {
+          "attempt": 1,
+          "phase": "implement",
+          "status": "success",
+          "reason": "",
+          "summary": "Added the sample notes contract.",
+          "recommended_next_step": "integrate",
+          "branch": "worker/1-add-notes-list-contract",
+          "worktree": ".g8ldfish/internal/orchestrator/worktrees/001/1-add-notes-list-contract",
+          "timestamp": "2026-04-29T10:08:00Z"
+        }
+      ],
+      "phase_history": [
+        {
+          "phase": "completed",
+          "next_action": "integrated",
+          "timestamp": "2026-04-29T10:08:00Z"
+        }
+      ]
+    },
+    "2": {
+      "id": "2",
+      "title": "Add verification smoke test",
+      "phase": "completed",
+      "attempt": 1,
+      "next_action": "integrated",
+      "verification": {
+        "worker": {
+          "status": "passed",
+          "evidence_file": ".g8ldfish/internal/orchestrator/runs/001/logs/2.attempt-1.log",
+          "updated_at": "2026-04-29T10:14:00Z"
+        },
+        "independent": {
+          "status": "passed",
+          "evidence_file": ".g8ldfish/internal/orchestrator/runs/001/notes/verify-2.md",
+          "updated_at": "2026-04-29T10:15:00Z"
+        }
+      },
+      "history": [
+        {
+          "attempt": 1,
+          "phase": "implement",
+          "status": "success",
+          "reason": "",
+          "summary": "Added a deterministic sample verification command.",
+          "recommended_next_step": "integrate",
+          "branch": "worker/2-add-verification-smoke-test",
+          "worktree": ".g8ldfish/internal/orchestrator/worktrees/001/2-add-verification-smoke-test",
+          "timestamp": "2026-04-29T10:14:00Z"
+        }
+      ],
+      "phase_history": [
+        {
+          "phase": "completed",
+          "next_action": "integrated",
+          "timestamp": "2026-04-29T10:14:00Z"
+        }
+      ]
+    }
+  }
+}

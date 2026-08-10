@@ -1,0 +1,6 @@
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"Inspecting sample project"}
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"Adding notes contract","files":["src/notes.js"]}
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"Running verification","evidence":["node src/check.js"]}
+sample-project-ok
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"complete","summary":"Notes contract complete"}
+

@@ -1,0 +1,20 @@
+[
+  {
+    "label": "Sample project repo map",
+    "kind": "document",
+    "summary": "Maps the sample source files, verification command, and static g8ldfish run artifacts used by the example.",
+    "source_path": ".g8ldfish/project-context/references/repo-map.md",
+    "copied_path": ".g8ldfish/project-context/references/repo-map.md",
+    "tags": ["architecture", "verification"],
+    "disciplines": ["Core"]
+  },
+  {
+    "label": "Offline verification boundary",
+    "kind": "document",
+    "summary": "Explains why the fixture avoids dependencies, services, browsers, and adapter-owned runtime state.",
+    "source_path": ".g8ldfish/project-context/references/verification-boundary.md",
+    "copied_path": ".g8ldfish/project-context/references/verification-boundary.md",
+    "tags": ["verification"],
+    "disciplines": ["Core"]
+  }
+]

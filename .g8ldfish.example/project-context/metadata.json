@@ -1,0 +1,29 @@
+{
+  "classification": "existing prototype",
+  "evidence": [
+    "package.json defines an offline test script",
+    "src/notes.js exports the current notes contract",
+    "src/check.js verifies the seeded notes contract",
+    ".g8ldfish/internal/orchestrator/runs/001 records a completed two-ticket run"
+  ],
+  "key_files": [
+    "package.json",
+    "src/notes.js",
+    "src/check.js",
+    ".g8ldfish/internal/orchestrator/runs/001/state.json"
+  ],
+  "missing_foundations": [
+    "No persistence layer",
+    "No UI or API surface",
+    "No deployment or CI workflow"
+  ],
+  "constraints": [
+    "Keep the fixture dependency-free",
+    "Keep verification offline and deterministic",
+    "Do not add adapter-owned ticket-system state to the sample project"
+  ],
+  "verification_commands": [
+    "npm test",
+    "node src/check.js"
+  ]
+}

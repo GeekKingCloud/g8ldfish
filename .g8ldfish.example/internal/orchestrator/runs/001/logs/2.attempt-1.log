@@ -1,0 +1,5 @@
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"Inspecting verification path"}
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"Adding smoke command","files":["package.json","src/check.js"]}
+sample-project-ok
+[[orchestrator-progress]] {"type":"step","phase":"implement","status":"complete","summary":"Smoke verification complete"}
+
