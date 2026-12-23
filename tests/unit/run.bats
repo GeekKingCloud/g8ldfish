@@ -424,6 +424,56 @@ JSON
   [ "$status" -eq 5 ]
 }
 
+@test "medium verification review reads a worker-only range and fails closed on an invalid assignment" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  local base candidate worker branch decision
+  RUN_ID=001
+  VERIFICATION_LEVEL=medium
+  base="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  mapfile -t assignment < <(_prepare_worker_worktree "$RUN_ID" 1 Notes "$base")
+  branch="${assignment[0]}"
+  worker="${assignment[1]}"
+  printf 'notes\n' >> "$worker/README.md"
+  git -C "$worker" add README.md
+  git -C "$worker" commit -qam notes
+  candidate="$(git -C "$worker" rev-parse HEAD)"
+  printf '{"id":"1","title":"Notes","size":"S"}' > "$TEST_ROOT/ticket"
+  jq -n --arg base "$base" --arg sha "$candidate" --arg path "$worker" --arg branch "$branch" \
+    '{assigned_base_sha:$base,candidate_sha:$sha,worktree:$path,branch:$branch}' > "$TEST_ROOT/result"
+  decision="$(_post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/result")"
+  jq -e '.review_required == false and .verify_required == false and .reasons == []' <<< "$decision"
+  printf 'exit 0\n' > "$worker/café.sh"
+  git -C "$worker" add -- café.sh
+  git -C "$worker" commit -qm script
+  jq --arg head "$(git -C "$worker" rev-parse HEAD)" '.candidate_sha = $head' "$TEST_ROOT/result" > "$TEST_ROOT/script-result"
+  _post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/script-result" | jq -e '.reasons == ["changed_surface_risk"]'
+  git -C "$worker" checkout -qb wrong
+  _post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/script-result" | jq -e '.reasons | index("changed_surface_range_unavailable") != null'
+}
+
+@test "medium verification review keeps an early risk signal in a large ticket" {
+  set -o pipefail
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  local base
+  VERIFICATION_LEVEL=medium
+  base="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  jq -n --arg sha "$base" '{assigned_base_sha:$sha,candidate_sha:$sha}' > "$TEST_ROOT/result"
+  jq -n '{id:"1",title:"Update UI",description:("x" * 262144)}' > "$TEST_ROOT/ticket"
+  _post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/result" | jq -e '.reasons == ["ui_surface"]'
+}
+
+@test "medium verification review distinguishes build from UI and preserves normalized risk labels" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  local base
+  VERIFICATION_LEVEL=medium
+  base="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+  jq -n --arg sha "$base" '{assigned_base_sha:$sha,candidate_sha:$sha}' > "$TEST_ROOT/result"
+  printf '[{"id":1,"title":"Build notes","labels":["risk:high"]}]' | _normalize_ticket_json | jq '.[0]' > "$TEST_ROOT/ticket"
+  _post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/result" | jq -e '.reasons == ["risk_label"]'
+  printf '{"id":"1","title":"Update UI."}' > "$TEST_ROOT/ticket"
+  _post_worker_gate_decision_json "$TEST_ROOT/ticket" "$TEST_ROOT/result" | jq -e '.reasons == ["ui_surface"]'
+}
+
 @test "verification level policy supports low medium and heavy levels" {
   local base_sha candidate_sha
   source "$ORCHESTRATOR_REPO/funcs/helpers.sh"

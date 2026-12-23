@@ -87,6 +87,7 @@ _normalize_ticket_json() {
             type: (.type // "Task"),
             priority: (.priority // "P2"),
             size: (.size // "M"),
+            labels: arr(.labels),
             disciplines: (
               if .disciplines != null then arr(.disciplines)
               elif .discipline != null then [(.discipline | tostring)]

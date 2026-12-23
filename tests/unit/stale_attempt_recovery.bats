@@ -674,10 +674,12 @@ JSON
   cat >> "$CONFIG_FILE" <<'EOF'
 VERIFICATION_LEVEL=heavy
 EOF
+  _load_config
   export ORCHESTRATOR_TEST_RUN_QUALITY_REVIEW_BODY=1
   export ORCHESTRATOR_TEST_RUN_INDEPENDENT_VERIFY_BODY=1
   write_recovery_ticket "In Progress"
   write_recovery_state
+  jq -e '.execution.verification_level == "heavy"' "$RUN_DIR/run.json"
   write_stale_process_record
   write_complete_report
   base_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
