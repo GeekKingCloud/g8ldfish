@@ -111,11 +111,6 @@ _adapter_operation_clear_ticket_failures() {
 }
 
 # ── Operation Request And Prompt Files ────────────────────────────────────────
-_adapter_operation_token() {
-  local operation="$1"
-  printf '%s-%s-%s\n' "$(_adapter_operation_adapter_name)" "$operation" "$(( $(date +%s) ))-$$"
-}
-
 _adapter_operation_path_entries_json() {
   local entry converted
   local old_ifs="$IFS"
@@ -355,9 +350,9 @@ _adapter_operation_run_operation_raw() {
   op_root="$(_adapter_operation_root)"
   mkdir -p "$op_root"
 
-  token="$(_adapter_operation_token "$operation")"
+  request_file="$(mktemp "$op_root/$(_adapter_operation_adapter_name)-$operation-request.XXXXXXXX")" || _error 'Could not allocate adapter request.'
+  token="${request_file##*/}"
   agent_id="adapter-$token"
-  request_file="$op_root/${token}-request.json"
   output_file="$op_root/${token}-output.json"
   prompt_file="$op_root/${token}-prompt.md"
   log_file="$op_root/${token}.log"

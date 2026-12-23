@@ -82,6 +82,7 @@ SCRIPT
     PATH="$BIN_DIR:$PATH" \
     ORCHESTRATOR_PROMPT_FILE="$PROMPT_FILE" \
     ORCHESTRATOR_EXECUTION_PHASE=reevaluate \
+    ORCHESTRATOR_CODING_AGENT_MODEL=review-model \
     ORCHESTRATOR_REEVALUATION_JSON_FILE="$TEST_ROOT/reevaluation.json" \
     ORCHESTRATOR_TEMP_ROOT="$TEST_ROOT/codex-temp" \
     CODEX_HOME="$TEST_ROOT/source-codex-home" \
@@ -92,6 +93,7 @@ SCRIPT
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
   grep -Fxq -- '--sandbox' "$TEST_ROOT/args.log"
+  grep -A1 -Fx -- '--model' "$TEST_ROOT/args.log" | grep -Fxq 'review-model'
   grep -Fxq -- 'read-only' "$TEST_ROOT/args.log"
   grep -Fxq -- '--ephemeral' "$TEST_ROOT/args.log"
   grep -Fxq -- '--ignore-user-config' "$TEST_ROOT/args.log"
@@ -280,6 +282,8 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash -c 'printf "wrap-up prompt" | bash "$1"' _ "$ADAPTER"
   [ "$status" -eq 0 ]
+  [[ "$(cat "$TEST_ROOT/args.log")" != *--color* ]]
+  [[ "$(cat "$TEST_ROOT/args.log")" == *$'--sandbox\nworkspace-write\nresume'* ]]
   grep -Fxq -- 'resume' "$TEST_ROOT/args.log"
   grep -Fxq '123e4567-e89b-12d3-a456-426614174000' "$TEST_ROOT/args.log"
   ! grep -Fxq -- '--model' "$TEST_ROOT/args.log"

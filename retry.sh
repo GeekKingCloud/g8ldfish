@@ -110,6 +110,7 @@ fi
 next_run_id="$(_next_fresh_run_id)"
 _retry_validate_fresh_target "$next_run_id"
 _retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit_before_prep')"
+_require_final_review_adapter
 G8LDFISH_RETRY_HANDOFF_PENDING='true'
 G8LDFISH_RETRY_TARGET_RUN_ID="$next_run_id"
 export G8LDFISH_RETRY_HANDOFF_PENDING G8LDFISH_RETRY_TARGET_RUN_ID

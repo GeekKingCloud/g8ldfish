@@ -1726,7 +1726,7 @@ _worker_batch_activity_stop() {
 
 # ── Main Orchestration Loop ───────────────────────────────────────────────────
 _run_orchestration() {
-  local tickets_csv="$1" max_parallel="$2"
+  local tickets_csv="$1" max_parallel="$2" scoped="$3"
   local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status
   local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor unscheduled_proof_blocked_ids
   local capability_preflight_json capability_preflight_status
@@ -1776,7 +1776,12 @@ _run_orchestration() {
     [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
     return 1
   fi
-  pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
+  if [[ "$scoped" == true && -z "$tickets_csv" ]]; then
+    # A recorded empty cohort must not inherit newly Ready work.
+    pending_json='[]'
+  else
+    pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
+  fi
   pending_json="$(_pending_prioritize_scheduled_proof_repairs "$pending_json" "$scheduled_proof_repair_ids")"
   unscheduled_proof_blocked_ids='[]'
   if [[ -f "$(_run_state_file)" ]]; then

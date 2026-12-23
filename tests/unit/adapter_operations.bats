@@ -77,6 +77,24 @@ SCRIPT
   [ "$(printf "%s\n" "$output" | jq '.tickets | length')" -eq 0 ]
 }
 
+@test "same-second requests cannot inherit a previous adapter response" {
+  cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ ! -e "$ORCHESTRATOR_PROJECT_ROOT/first-call" ]]; then
+  touch "$ORCHESTRATOR_PROJECT_ROOT/first-call"
+  printf '{"ok":true,"tickets":[]}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+fi
+SCRIPT
+  run_adapter_operation_helper '
+    date() { if [[ "$1" == +%s ]]; then printf 100; else command date "$@"; fi; }
+    _adapter_operation_run_operation_raw list_tickets >/dev/null
+    _adapter_operation_run_operation_raw list_tickets
+  '
+  [ -e "$PROJECT_ROOT/first-call" ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"did not write"* ]]
+}
+
 @test "_adapter_operation_run_operation_raw prefers an adapter-owned operation runner when present" {
   cat > "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh" <<'SCRIPT'
 #!/usr/bin/env bash

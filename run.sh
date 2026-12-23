@@ -179,7 +179,7 @@ while [[ $# -gt 0 ]]; do
       parallel_override_provided='true'
       shift 2 ;;
     --tickets)
-      [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
+      [[ $# -ge 2 && "$2" =~ [^,[:space:]] ]] || _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
       tickets_override_provided='true'
       shift 2 ;;
@@ -321,6 +321,7 @@ elif [[ "$internal_retry_launch" == 'true' ]]; then
   ' >/dev/null 2>&1 || _error 'Retry launch is missing valid recorded execution settings.'
 fi
 if [[ -n "$execution_contract_json" ]]; then
+  tickets_override_provided='true'
   tickets_csv="$(printf '%s\n' "$execution_contract_json" | jq -r '.ticket_ids | join(",")')"
   max_parallel="$(printf '%s\n' "$execution_contract_json" | jq -r '.max_parallel')"
   VERIFICATION_LEVEL="$(printf '%s\n' "$execution_contract_json" | jq -r '.verification_level')"
@@ -399,6 +400,7 @@ elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestr
   _error "Run id not found: $run_requested"
 fi
 
+_require_final_review_adapter
 _run_context_preflight
 
 _run_promote_current_backlog_tickets() {
@@ -539,7 +541,7 @@ if [[ -n "$tickets_csv" ]]; then
 else
   _run_logf 'Starting orchestration (parallel=%s, verification=%s).' "$max_parallel" "$VERIFICATION_LEVEL"
 fi
-_run_orchestration "$tickets_csv" "$max_parallel"
+_run_orchestration "$tickets_csv" "$max_parallel" "$tickets_override_provided"
 if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then
   SUMMARY_JSON="$(jq -c \
     --argjson stale_recovery "$stale_recovered_attempts_json" \

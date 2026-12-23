@@ -142,9 +142,9 @@ _run_integration_verify() {
   if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
     timeout_seconds="$(_verify_cmd_timeout_seconds)"
     (
-      cd "$integration_dir"
+      cd "$integration_dir" || exit 1
       _timeout_wrap "$timeout_seconds" "${BASH:-bash}" -c "$VERIFY_CMD"
-    )
+    ) >> "$RUN_DIR/logs/integration.log" 2>&1
     return $?
   fi
 }

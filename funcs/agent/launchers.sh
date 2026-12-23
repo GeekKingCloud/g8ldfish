@@ -671,6 +671,11 @@ _launcher_capabilities_json() {
   printf '%s\n' "$output" | jq -c '.'
 }
 
+_require_final_review_adapter() {
+  _final_review_adapter_capabilities_json >/dev/null ||
+    _error 'Final review requires a coding-agent adapter that attests enforced read-only containment. Set ORCHESTRATOR_CODING_AGENT_DEFAULT to a capable adapter.'
+}
+
 _final_review_adapter_capabilities_json() (
   local output shell_path
 

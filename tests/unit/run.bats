@@ -164,6 +164,27 @@ SCRIPT
   [ "$output" = "" ]
 }
 
+@test "fresh run blocks conflicting context on closed stdin without replacing either copy" {
+  printf 'Local edits\n' > "$CONFIG_ROOT/project_context.md"
+  cp "$CONFIG_ROOT/project-context/analysis.md" "$TEST_ROOT/analysis"
+  run bash "$ORCHESTRATOR_REPO/run.sh" </dev/null
+  [ "$(cat "$CONFIG_ROOT/project_context.md")" = 'Local edits' ]
+  cmp "$CONFIG_ROOT/project-context/analysis.md" "$TEST_ROOT/analysis"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--scan SOURCE"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "fresh run blocks a placeholder spec on closed stdin without choosing ticket-only scope" {
+  local example="$ORCHESTRATOR_REPO/.g8ldfish.example/spec/spec.md"
+  cp "$example" "$CONFIG_ROOT/spec/spec.md"
+  run bash "$ORCHESTRATOR_REPO/run.sh" </dev/null
+  cmp "$example" "$CONFIG_ROOT/spec/spec.md"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--spec SOURCE"* ]]
+  [ ! -d "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
 @test "run blocks placeholder context and spec before loading tickets" {
   cp "$ORCHESTRATOR_REPO/.g8ldfish.example/project_context.md" "$CONFIG_ROOT/project_context.md"
   cp "$ORCHESTRATOR_REPO/.g8ldfish.example/project-context/analysis.md" "$CONFIG_ROOT/project-context/analysis.md"
@@ -2703,12 +2724,32 @@ SCRIPT
   [ "$status" -eq 0 ]
 }
 
-@test "run refuses final review when the orchestrator adapter cannot attest read-only containment" {
+@test "run refuses final review without containment before backlog promotion or worker launch" {
+  cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '{"read_only_containment":false}\n'
+SCRIPT
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"Notes","description":"Rename helper.","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
+  run bash "$ORCHESTRATOR_REPO/run.sh" --backlog --quiet --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"read-only containment"* ]]
+  [ "$(adapter_ticket_field 1 status)" = Backlog ]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "run refuses final review if containment disappears after preflight" {
   local marker="$TEST_ROOT/reviewer-ran.txt"
   cat > "$ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT/stub/adapter.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${ORCHESTRATOR_LAUNCHER_SELF_TEST:-0}" == "1" ]]; then
+  if [[ ! -e "$TEST_ROOT/attested" ]]; then
+    touch "$TEST_ROOT/attested"
+    printf '{"read_only_containment":true,"read_only_containment_kind":"test_fixture"}\n'
+    exit 0
+  fi
   printf '{"managed":false,"json_stream":false,"session_resume":false,"read_only_containment":false,"read_only_containment_kind":"none"}\n'
   exit 0
 fi
@@ -3570,6 +3611,30 @@ SCRIPT
   [ "$(jq -r '.tickets["2"].phase' "$ORCHESTRATOR_ROOT/runs/001/state.json")" = "completed" ]
 }
 
+@test "run rejects empty ticket selectors before creating a run" {
+  run bash "$ORCHESTRATOR_REPO/run.sh" --tickets ', ,' --quiet --json
+  [ "$status" -ne 0 ]
+  [[ "$output" == *--tickets* ]]
+  [ ! -e "$ORCHESTRATOR_ROOT/runs/001" ]
+}
+
+@test "resume latest keeps an empty cohort empty when work becomes ready" {
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"later","description":"wait","status":"Backlog","priority":"P1","size":"S"}]}
+JSON
+  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  [ "$status" -eq 0 ]
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"later","description":"wait","status":"Ready","priority":"P1","size":"S"}]}
+JSON
+  run bash "$ORCHESTRATOR_REPO/resume.sh" latest --quiet --json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '.status == "no_ready_tickets" and .processed == []'
+  [ "$(adapter_ticket_field 1 status)" = Ready ]
+  [ -z "$(adapter_ticket_comments_text 1)" ]
+  jq -e '.ticket_ids == []' "$ORCHESTRATOR_ROOT/runs/001/ticket-cohort.json"
+}
+
 @test "run tickets limits execution to selected ids" {
   write_backlog <<'JSON'
 {"tickets":[
@@ -4156,6 +4221,37 @@ SCRIPT
   first_path="$(normalize_logged_path "$(grep '^1|' "$TEST_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
   second_path="$(normalize_logged_path "$(grep '^2|' "$TEST_ROOT/retry-paths.log" | head -n 1 | cut -d'|' -f2)")"
   [ "$first_path" != "$second_path" ]
+}
+
+@test "run uses VERIFY_CMD without leaking integration diagnostics into JSON" {
+  cat >> "$CONFIG_FILE" <<'EOF'
+VERIFY_CMD="echo noisy; echo diagnostic >&2; test -f app.txt"
+MAX_FAILURES=1
+EOF
+  write_backlog <<'JSON'
+{"tickets":[{"id":1,"title":"Rename helper","description":"Rename one helper.","status":"Ready","priority":"P2","size":"S"}]}
+JSON
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+printf 'ok\n' > app.txt
+SCRIPT
+  run bash "$ORCHESTRATOR_REPO/run.sh" --verify low --quiet --json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -es 'length == 1 and .[0].status == "completed"'
+  grep -Fxq noisy "$ORCHESTRATOR_ROOT/runs/001/logs/integration.log"
+  grep -Fxq diagnostic "$ORCHESTRATOR_ROOT/runs/001/logs/integration.log"
+}
+
+@test "run uses VERIFY_CMD failure status without polluting JSON output" {
+  source "$ORCHESTRATOR_REPO/funcs/helpers.sh"
+  RUN_DIR="$ORCHESTRATOR_ROOT/runs/001"
+  mkdir -p "$RUN_DIR/logs"
+  ORCHESTRATOR_JSON=true
+  VERIFY_CMD='echo failure; exit 17'
+  run _run_integration_verify "$PROJECT_ROOT"
+  [ "$status" -eq 17 ]
+  [ -z "$output" ]
+  grep -Fxq failure "$RUN_DIR/logs/integration.log"
 }
 
 @test "run uses VERIFY_CMD_TIMEOUT for worker executable verification" {
@@ -4891,6 +4987,7 @@ WORKER_TIMEOUT_S=1
 WORKER_WRAPUP_TIMEOUT=2
 MAX_FAILURES=1
 CODING_AGENT_DEFAULT=managed
+ORCHESTRATOR_CODING_AGENT_DEFAULT=stub
 EOF
   export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
   write_backlog <<'JSON'
@@ -4917,6 +5014,7 @@ WORKER_TIMEOUT_S=1
 WORKER_WRAPUP_TIMEOUT=2
 MAX_FAILURES=1
 CODING_AGENT_DEFAULT=managed
+ORCHESTRATOR_CODING_AGENT_DEFAULT=stub
 EOF
   export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
   write_backlog <<'JSON'
@@ -5379,6 +5477,7 @@ WORKER_TIMEOUT_S=1
 WORKER_WRAPUP_TIMEOUT=2
 MAX_FAILURES=1
 CODING_AGENT_DEFAULT=wrapper
+ORCHESTRATOR_CODING_AGENT_DEFAULT=stub
 EOF
   export ORCHESTRATOR_LAUNCHER_SELF_TEST_ENABLED=1
   export G8LDFISH_TEST_WRAPPER_PATH="$TEST_ROOT/wrapper.sh"
