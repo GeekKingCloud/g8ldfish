@@ -8,7 +8,8 @@ if (!packJsonPath) {
   process.exit(2);
 }
 
-const [pack] = JSON.parse(fs.readFileSync(packJsonPath, "utf8"));
+const packs = JSON.parse(fs.readFileSync(packJsonPath, "utf8"));
+const pack = Array.isArray(packs) ? packs[0] : packs.g8ldfish;
 const paths = new Set(pack.files.map((file) => file.path));
 const required = [
   "package.json",

@@ -15,6 +15,24 @@ _node_bash_path() {
   fi
 }
 
+@test "package: bundled coding adapters load in the checkout and unpacked distribution" {
+  local archive root runner
+  archive="$(npm pack "$ORCHESTRATOR_REPO" --silent --pack-destination "$BATS_TEST_TMPDIR")"
+  tar -xzf "$BATS_TEST_TMPDIR/$archive" -C "$BATS_TEST_TMPDIR"
+  for root in "$ORCHESTRATOR_REPO" "$BATS_TEST_TMPDIR/package"; do
+    run bash -eu -c '
+      source "$1/funcs/helpers.sh"
+      CONFIG_ROOT="$2"
+      for runner in "$1"/adapters/coding_agents/*/adapter.sh; do
+        name="${runner%/*}"
+        _load_selected_coding_agent "${name##*/}"
+        ORCHESTRATOR_LAUNCHER_SELF_TEST=1 "$SELECTED_CODING_AGENT_RUNNER_FILE" | jq -e "type == \"object\""
+      done
+    ' _ "$root" "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+  done
+}
+
 @test "package: metadata exposes public bin entries" {
   expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
 
