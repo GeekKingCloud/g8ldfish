@@ -1,0 +1,23 @@
+run.sh — Orchestrate ready tickets with short-lived workers
+
+Usage:
+  g8ldfish run [options]
+
+Aliases: swim, execute
+
+Options:
+  --rerun [RUN_ID|latest]   Restore the complete source cohort (default: latest)
+  --scan <source>           Refresh current-state context; repeat for multiple sources
+  --spec <source>           Refresh future-state context; repeat for multiple sources
+  --backlog                 Promote every current Backlog ticket to Ready before cohort selection
+  --parallel <n>            Maximum concurrent workers (1-5)
+  --tickets <ids>           Comma-separated ticket ids to run
+  --verify <level>          Verification level: low, medium, or heavy
+  --dangerous               Auto-accept worker actions by forcing dangerous worker policy mode for this run
+Options (Output):
+  --json|-j                 Emit machine-readable output
+  --quiet|-q                Suppress human-readable output
+  --help|-h                 Show run usage help and exit
+Execute the long-lived command from a private script snapshot. Bash can read
+top-level source incrementally, so replacing the installed run.sh during a
+multi-hour run can otherwise corrupt final parsing even after startup.

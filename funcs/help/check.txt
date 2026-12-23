@@ -1,0 +1,14 @@
+check.sh — Deterministic run diagnosis, issues, and recommended next steps
+
+Usage:
+  g8ldfish check [latest|RUN_ID] [options]
+
+Aliases: peek, ping
+
+Options:
+  --ticket <id>  Diagnose one ticket within the selected run
+  --fix          Run an eligible bounded recovery after writing the check report
+Options (Output):
+  --json|-j      Emit machine-readable output
+  --quiet|-q     Suppress human-readable output
+  --help|-h      Show check usage help and exit

@@ -20,6 +20,8 @@ const required = [
   "bin/goldfish",
   "bin/gf",
   "bin/g8",
+  "funcs/help/g8ldfish.txt",
+  "funcs/help/run.txt",
   "funcs/helpers.sh",
   "prompts/shared/PROGRESS_MARKERS.md",
   "adapters/coding_agents/codex/adapter.sh",

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # config.sh — config, runtime path, and project bootstrap helpers for g8ldfish
 
-# ── g8ldfish Runtime Paths ────────────────────────────────────────────────────────
 _g8ldfish_root() {
   printf '%s/.g8ldfish' "$PROJECT_ROOT"
 }
@@ -34,9 +33,6 @@ _config_file() {
   printf '%s/config.env' "$(_g8ldfish_root)"
 }
 
-# ── Ticket-Manager Adapter Selection ──────────────────────────────────────────
-# ADAPTER maps directly to a packaged adapter folder name. Project overrides
-# live under .g8ldfish/internal.
 _adapter_root() {
   printf '%s\n' "${ORCHESTRATOR_ADAPTER_ROOT:-$ORCHESTRATOR_DIR/adapters/ticket_managers}"
 }
@@ -119,7 +115,6 @@ _load_selected_adapter() {
   export SELECTED_ADAPTER_RUNTIME_CONFIG_FILE
 }
 
-# ── Coding-Agent Adapter Selection ────────────────────────────────────────────
 _coding_agent_adapter_root() {
   printf '%s\n' "${ORCHESTRATOR_CODING_AGENT_ADAPTER_ROOT:-$ORCHESTRATOR_DIR/adapters/coding_agents}"
 }
@@ -381,7 +376,6 @@ _load_orchestrator_coding_agent() {
   export ORCHESTRATOR_CODING_AGENT_SELECTION_JSON
 }
 
-# ── Shared Context And Artifact Paths ─────────────────────────────────────────
 _set_config_value() {
   local key="$1" value="$2"
   local file replacement tmp
@@ -556,7 +550,6 @@ _export_git_safe_directories() {
   fi
 }
 
-# ── Bootstrap Defaults ────────────────────────────────────────────────────────
 _example_root() {
   printf '%s/.g8ldfish.example' "$ORCHESTRATOR_DIR"
 }
@@ -686,7 +679,6 @@ _merge_reference_index_from_output() {
   mv "$temp_file" "$index_file"
 }
 
-# ── Inert Config Parsing ──────────────────────────────────────────────────────
 # Config files are KEY=value data, not shell scripts. Parsing happens here so
 # project config cannot run commands or depend on shell evaluation side effects.
 _config_defaults() {
@@ -898,7 +890,6 @@ _config_available_folder_names() {
     | awk 'BEGIN { sep = "" } { printf "%s%s", sep, $0; sep = ", " } END { printf "\n" }'
 }
 
-# ── Generated Config Template ─────────────────────────────────────────────────
 _config_template() {
   local ticket_adapters coding_agents example_frontend_agent example_research_agent
 
@@ -1006,7 +997,6 @@ REEVALUATION_TIMEOUT_ATTEMPT_3=$(_config_default_value REEVALUATION_TIMEOUT_ATTE
 EOF
 }
 
-# ── Timestamp Formatting ──────────────────────────────────────────────────────
 _timestamp_format_date_tz() {
   local timezone="$1" stamp
   stamp="$(TZ="$timezone" date +"%Y-%m-%dT%H:%M:%S%z")" || return
@@ -1111,7 +1101,6 @@ _timestamp() {
   _timestamp_format_date_tz "$timezone"
 }
 
-# ── Config Sync And Validation ────────────────────────────────────────────────
 _sync_config_vars() {
   local file="$1" tmp dynamic_file line trimmed key rhs value known_keys default_rhs default_value
 

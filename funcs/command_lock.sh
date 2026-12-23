@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # command_lock.sh — project-level command exclusivity for g8ldfish
 
-# ── Lock Files ────────────────────────────────────────────────────────────────
 _command_lock_root() {
   printf '%s/runtime/command-lock' "$ORCHESTRATOR_ROOT"
 }
 
-# ── Lock Holder Inspection ────────────────────────────────────────────────────
 _pid_is_live() {
   local pid="$1"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
@@ -145,7 +143,6 @@ _describe_command_lock_holder() {
   fi
 }
 
-# ── Registered Process Cleanup ────────────────────────────────────────────────
 # Command locks and registered worker processes interact: stale process records
 # are cleaned before g8ldfish decides whether another command is genuinely active.
 _live_registered_project_processes_json() {
@@ -284,7 +281,6 @@ _assert_no_live_registered_project_processes() {
   _error "Another g8ldfish process is already active for this project (pid ${first_pid:-unknown}, run ${first_run:-unknown}, agent ${first_agent:-unknown}). Wait for it to finish before starting another g8ldfish command."
 }
 
-# ── Lock Acquisition And Release ──────────────────────────────────────────────
 _release_project_command_lock() {
   local lock_root="${ORCHESTRATOR_PROJECT_COMMAND_LOCK_ROOT:-}" lock_file pid process_identity
   [[ -n "$lock_root" ]] || return 0

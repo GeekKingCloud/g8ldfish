@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
 # run.sh — Orchestrate ready tickets with short-lived workers
-#
-# Usage:
-#   g8ldfish run [options]
-#
-# Aliases: swim, execute
-#
-# Options:
-#   --rerun [RUN_ID|latest]   Restore the complete source cohort (default: latest)
-#   --scan <source>           Refresh current-state context; repeat for multiple sources
-#   --spec <source>           Refresh future-state context; repeat for multiple sources
-#   --backlog                 Promote every current Backlog ticket to Ready before cohort selection
-#   --parallel <n>            Maximum concurrent workers (1-5)
-#   --tickets <ids>           Comma-separated ticket ids to run
-#   --verify <level>          Verification level: low, medium, or heavy
-#   --dangerous               Auto-accept worker actions by forcing dangerous worker policy mode for this run
-# Options (Output):
-#   --json|-j                 Emit machine-readable output
-#   --quiet|-q                Suppress human-readable output
-#   --help|-h                 Show run usage help and exit
 
 # Execute the long-lived command from a private script snapshot. Bash can read
 # top-level source incrementally, so replacing the installed run.sh during a
@@ -61,7 +42,6 @@ fi
 # Parse the snapshotted command body before executing it.
 {
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 if [[ -n "${G8LDFISH_RUN_SNAPSHOT_FILE:-}" ]]; then
   _active_snapshot="${BASH_SOURCE[0]}"
@@ -85,7 +65,6 @@ ORCHESTRATOR_DIR="${G8LDFISH_RUN_SOURCE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested=''
 rerun_requested=''
 tickets_csv=''
@@ -206,7 +185,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help run
       exit 0 ;;
     --*)
       _error "Unknown option for run: $1" ;;
@@ -244,7 +223,6 @@ if [[ -n "$rerun_requested" && ( "$internal_retry_launch" == 'true' || "$interna
   _error '--rerun cannot be combined with internal retry or resume execution.'
 fi
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
 if [[ -n "$rerun_requested" ]]; then
@@ -474,7 +452,6 @@ if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.st
   _run_logf 'Recovered %s stale completed worker attempt(s) before starting run.' "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
 fi
 
-# ── Run orchestration ─────────────────────────────────────────────────────────
 _log 'Loading tickets from the selected adapter...'
 if ! initial_tickets_json="$(_adapter_operation_load_all_tickets)"; then
   [[ -n "${initial_tickets_json:-}" ]] && printf '%s\n' "$initial_tickets_json"

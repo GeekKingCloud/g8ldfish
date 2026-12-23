@@ -9,11 +9,9 @@
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-# ── Dependencies ──────────────────────────────────────────────────────────────
 # shellcheck source=funcs/prompts.sh
 source "$ORCHESTRATOR_DIR/funcs/prompts.sh"
 
-# ── Adapter Runtime Paths ─────────────────────────────────────────────────────
 _adapter_operation_adapter_name() {
   _require_selected_adapter_name
 }
@@ -61,7 +59,6 @@ _adapter_operation_update_all_tickets_cache_field() {
   fi
 }
 
-# ── Failure Counters ──────────────────────────────────────────────────────────
 # Failure counts are g8ldfish-owned retry metadata, not adapter-native ticket state.
 _adapter_operation_failure_counts_file() {
   printf '%s/failure-counts.json' "$ORCHESTRATOR_ROOT"
@@ -110,7 +107,6 @@ _adapter_operation_clear_ticket_failures() {
   printf '%s\n' "$payload" > "$file"
 }
 
-# ── Operation Request And Prompt Files ────────────────────────────────────────
 _adapter_operation_path_entries_json() {
   local entry converted
   local old_ifs="$IFS"
@@ -187,8 +183,6 @@ _adapter_operation_write_operation_prompt_file() {
   } >> "$prompt_file"
 }
 
-# The selected coding-agent adapter receives ORCHESTRATOR_PROMPT_FILE plus the
-# request/output paths and must write the adapter operation JSON response.
 _adapter_operation_run_agent_operation() {
   local operation="$1" request_file="$2" output_file="$3" prompt_file="$4" log_file="$5" agent_id="$6" timeout_seconds="$7"
   local rc
@@ -326,7 +320,6 @@ _adapter_operation_run_adapter_runner() {
   return "$rc"
 }
 
-# ── Operation Execution ───────────────────────────────────────────────────────
 _adapter_operation_is_mutation() {
   case "$1" in
     set_ticket_status|set_ticket_size|post_ticket_comment)
@@ -338,8 +331,6 @@ _adapter_operation_is_mutation() {
   esac
 }
 
-# Common operation launcher. It always writes durable request, prompt, output,
-# and log files before executing so failed adapter operations are inspectable.
 _adapter_operation_run_operation_raw() {
   local operation="$1"
   local payload_json="${2-}"
@@ -405,9 +396,6 @@ _adapter_operation_run_operation_raw() {
   return "$rc"
 }
 
-# ── Response Validation ───────────────────────────────────────────────────────
-# Agents are flexible at execution time, but the object they write must match
-# g8ldfish's operation-specific schema before shell acts on it.
 _adapter_operation_require_success_response() {
   local response="$1" operation="$2"
   local error_message
@@ -439,7 +427,6 @@ _adapter_operation_require_mutation_success_response() {
   fi
 }
 
-# ── Mutation Actor Attribution ────────────────────────────────────────────────
 # Adapter guides receive an actor only when g8ldfish can map a worker to a numbered
 # agent identity. Generic "[agent]" must not become adapter-native authorship.
 _adapter_operation_normalize_mutation_actor() {
@@ -486,7 +473,6 @@ _adapter_operation_mutation_actor_from_result_file() {
   _adapter_operation_mutation_actor_from_worker_agent_id "$agent_id"
 }
 
-# ── Canonical Ticket Contract ─────────────────────────────────────────────────
 _adapter_operation_list_tickets_schema_error() {
   local detail="${1:-}"
   if [[ -n "$detail" ]]; then
@@ -548,7 +534,6 @@ _adapter_operation_env_prefix_for_adapter() {
     | sed 's/^_\|_$//g'
 }
 
-# ── Adapter Policy And Worker Context ─────────────────────────────────────────
 # Policy/context are cached per run because they should be stable adapter facts,
 # not data that changes between individual ticket operations.
 _adapter_operation_policy_json() {
@@ -658,7 +643,6 @@ _adapter_operation_status_is_complete() {
     | jq -e --arg status "$status" 'index($status) != null' > /dev/null 2>&1
 }
 
-# ── Ticket Reads ──────────────────────────────────────────────────────────────
 _adapter_operation_list_tickets() {
   local payload_json="${1:-}"
   local response tickets_json
@@ -758,7 +742,6 @@ _adapter_operation_write_ticket_file() {
   mv "$tmp_file" "$ticket_file"
 }
 
-# ── Ticket Mutations ──────────────────────────────────────────────────────────
 _adapter_operation_set_ticket_status() {
   local ticket_id="$1" new_status="$2" actor="${3:-}"
   local payload response
@@ -793,7 +776,6 @@ _adapter_operation_post_ticket_comment() {
   _run_verbose_logf 'Posted ticket #%s progress comment.' "$ticket_id"
 }
 
-# ── Worker Prompt Context ─────────────────────────────────────────────────────
 _worker_adapter_runtime_notes() {
   printf '%s\n' "$(_adapter_operation_worker_context_json)" | jq -r '.worker_notes // ""'
 }

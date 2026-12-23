@@ -58,7 +58,7 @@ SCRIPT
   [[ "$output" == *"  init       | spawn      | boot       — Set up .g8ldfish/ runtime state for a project"* ]]
   [[ "$output" == *"  run        | swim       | execute    — Orchestrate ready tickets with short-lived workers"* ]]
   [[ "$output" == *"  resume     | awaken     | unpause    — Resume an existing run without retry prep"* ]]
-  [[ "$output" == *"  retry      | loop       | stim       — Prepare and rerun a failed run or selected tickets"* ]]
+  [[ "$output" == *"  retry      | loop       | stim       — Retry unfinished tickets from a recorded run"* ]]
   [[ "$output" == *"  clean      | scavenge   | sweep      — Close out eligible run state or retain retry sources"* ]]
   [[ "$output" == *"  check      | peek       | ping       — Report run status, issues, and next steps"* ]]
   [[ "$output" == *"  cancel     | forget     | terminate  — Stop live g8ldfish work recorded for this project"* ]]

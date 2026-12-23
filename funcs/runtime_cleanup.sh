@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # runtime_cleanup.sh — scoped g8ldfish runtime process cleanup helpers
 
-# ── Runtime Scope Roots ───────────────────────────────────────────────────────
 _runtime_lock_root() {
   printf '%s/runtime/locks' "$ORCHESTRATOR_ROOT"
 }
 
-# ── Host And Path Matching ────────────────────────────────────────────────────
 # Cancellation and startup cleanup must be project-scoped. These helpers match
 # only command lines that mention this project's g8ldfish runtime, runs, or worktrees.
 _orchestration_host_os_family() {
@@ -88,7 +86,6 @@ _runtime_cleanup_scope_reason() {
   return 1
 }
 
-# ── Process Classification ────────────────────────────────────────────────────
 _runtime_cleanup_process_family() {
   local command_line="$1" lower
   lower="$(printf '%s\n' "$command_line" | tr '[:upper:]' '[:lower:]')"
@@ -110,7 +107,6 @@ _runtime_cleanup_process_family() {
   return 1
 }
 
-# ── Run Association ───────────────────────────────────────────────────────────
 _runtime_cleanup_infer_run_id() {
   local command_line="$1" root variant windows_variant mixed_variant rest run_id
   for root in "$(_orchestrator_runs_root)" "$(_orchestrator_worktrees_root)"; do

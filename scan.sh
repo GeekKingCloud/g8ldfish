@@ -1,21 +1,12 @@
 #!/usr/bin/env bash
 # scan.sh — Internal current-state context aggregation pipeline
-#
-# Internal options:
-#   --g8ldfish-internal-source <path-or-hint>  Add context source material
-# Options (Output):
-#   --json|-j      Emit machine-readable output
-#   --quiet|-q     Suppress human-readable output
-#   --help|-h      Show scan usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
 context_source_inputs=()
 internal_run_preflight='false'
@@ -38,7 +29,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help scan
       exit 0 ;;
     --context|--spec|--scan)
       _error "Unknown option for scan: $1" ;;
@@ -51,7 +42,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
 _ensure_config
 if [[ "$internal_run_preflight" != 'true' ]]; then
@@ -253,7 +243,6 @@ _scan_write_output_metadata() {
   }' > "$output_file"
 }
 
-# ── Generate project context ──────────────────────────────────────────────────
 _scan_next_report_dir() {
   local root next_id
   root="$ORCHESTRATOR_ROOT/scan_reports"
@@ -517,7 +506,6 @@ else
   _run_project_scan
 fi
 
-# ── Review scan sufficiency ────────────────────────────────────────────────
 _scan_sufficiency_default_json() {
   local summary="$1"
   jq -nc --arg summary "$summary" '{
@@ -620,7 +608,6 @@ if [[ -n "$project_context_source" ]]; then
   _run_scan_sufficiency_review
 fi
 
-# ── Emit result ───────────────────────────────────────────────────────────────
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   jq -n \
     --arg project_root "$PROJECT_ROOT" \

@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # capabilities.sh — orchestration runtime capability helpers for g8ldfish
 
-# Capability request, approval-pending, and follow-up comment helpers.
-
-# ── Capability Artifact Paths ─────────────────────────────────────────────────
 _run_request_artifacts_dir() {
   printf '%s/requests\n' "$RUN_DIR"
 }
@@ -22,7 +19,6 @@ _capability_decision_artifact_file() {
   printf '%s/%s.json\n' "$(_run_decisions_dir)" "$request_id"
 }
 
-# ── Request Classification ────────────────────────────────────────────────────
 _capability_request_next_action() {
   local request_type="$1"
   case "$request_type" in
@@ -43,7 +39,6 @@ _capability_request_block_classification() {
   esac
 }
 
-# ── Approval Decisions ────────────────────────────────────────────────────────
 _approval_decision_mode() {
   local ticket_id="${1:-}"
   local mode=""
@@ -61,7 +56,6 @@ _approval_decision_mode() {
   printf 'cli\n'
 }
 
-# ── Request Normalization ─────────────────────────────────────────────────────
 # Worker-submitted capability requests are treated as untrusted input until they
 # pass this schema and enum normalization.
 _capability_request_json() {
@@ -283,7 +277,6 @@ _capability_request_decision_json() {
     }'
 }
 
-# ── Persistence And Result Projection ─────────────────────────────────────────
 _persist_capability_request_json() {
   local request_json="$1"
   local artifact_file=""
@@ -510,7 +503,6 @@ _apply_result_capability_decision() {
   esac
 }
 
-# ── Approval Pending List ─────────────────────────────────────────────────────
 _pending_remove_id() {
   local pending_json="$1" ticket_id="$2"
   printf '%s\n' "$pending_json" | jq --arg id "$ticket_id" 'map(select(. != $id))'
@@ -614,7 +606,6 @@ _approval_pending_remove() {
   printf '%s\n' "$existing" | jq --arg id "$ticket_id" '.tickets = ((.tickets // []) | map(select((.id // "") != $id)))' > "$file"
 }
 
-# ── Follow-Up Comments ────────────────────────────────────────────────────────
 _result_needs_approval_follow_up() {
   local result_file="$1"
   local reason next_step request_status decision request_type

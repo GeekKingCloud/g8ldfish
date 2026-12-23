@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # context_preflight.sh — verify scan/spec context before worker orchestration
 
-# ── Context State ────────────────────────────────────────────────────────────
 _context_file_matches_example() {
   local file="$1" example_file="$2"
   [[ -s "$file" && -f "$example_file" ]] && cmp -s "$file" "$example_file"
@@ -45,7 +44,6 @@ _context_spec_status() {
   printf 'ready\n'
 }
 
-# ── Canonical Defaults ───────────────────────────────────────────────────────
 _context_write_greenfield_project_context() {
   local context_file analysis_file metadata_file temp_context temp_analysis temp_metadata
   context_file="$(_shared_project_context_file)"
@@ -149,7 +147,6 @@ EOF
   mv "$temp_spec" "$spec_file"
 }
 
-# ── Interactive Collection ───────────────────────────────────────────────────
 _context_preflight_collect_sources() {
   local label="$1" stage="$2" first_prompt="$3" hint resolved_path
   local -a sources=()
@@ -178,7 +175,6 @@ _context_preflight_run_command() {
   "${BASH:-bash}" "$ORCHESTRATOR_DIR/${command_name}.sh" --g8ldfish-internal-run-preflight --quiet "$@" "$PROJECT_ROOT"
 }
 
-# ── Run Preflight ────────────────────────────────────────────────────────────
 _run_context_preflight() {
   local context_status spec_status source
   local -a context_sources=("${run_scan_inputs[@]}") spec_sources=("${run_spec_inputs[@]}") args=()

@@ -3,7 +3,6 @@
 #
 # Sourced automatically by helpers.sh — do not source directly.
 
-# ── Banners ───────────────────────────────────────────────────────────────────
 print_banner() {
   [[ "${ORCHESTRATOR_QUIET:-false}" == "true" ]] && return 0
   local title="$1"
@@ -20,7 +19,6 @@ print_section() {
   _out "$(printf '%*s' "${#title}" '' | tr ' ' '-')"
 }
 
-# ── Key-value summaries ───────────────────────────────────────────────────────
 print_field() {
   local label="$1"
   local value="${2:-}"

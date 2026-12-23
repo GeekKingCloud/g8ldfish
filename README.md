@@ -41,7 +41,7 @@ Run `g8ldfish` with no arguments for an interactive menu:
   1) init       — Set up .g8ldfish/ runtime state for a project
   2) run        — Orchestrate ready tickets with short-lived workers
   3) resume     — Resume an existing run without retry prep
-  4) retry      — Prepare and rerun a failed run or selected tickets
+  4) retry      — Retry unfinished tickets from a recorded run
   5) clean      — Close out eligible run state or retain retry sources
   6) check      — Report run status, issues, and next steps
   7) cancel     — Stop live g8ldfish work recorded for this project

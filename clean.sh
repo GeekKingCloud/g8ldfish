@@ -1,28 +1,12 @@
 #!/usr/bin/env bash
 # clean.sh — Close out eligible run state while optionally retaining recovery sources
-#
-# Usage:
-#   g8ldfish clean [options]
-#
-# Aliases: scavenge, sweep
-#
-# Options:
-#   --keep RUN...  Explicitly preserve active runs (repeatable; comma/space separated)
-#   --completed    Include finalized runs in clean eligibility
-#   --dangerous    Allow destructive cleanup in non-interactive mode
-# Options (Output):
-#   --json|-j      Emit machine-readable output
-#   --quiet|-q     Suppress human-readable output
-#   --help|-h      Show clean usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 keep_selectors_json='[]'
 include_completed='false'
 dangerous_mode='false'
@@ -60,7 +44,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help clean
       exit 0 ;;
     -*)
       _error "Unknown option for clean: $1" ;;
@@ -69,7 +53,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
 _load_config
@@ -129,7 +112,6 @@ _rerun_recover_incomplete_transactions destructive_clean "$protected_run_ids_jso
 stale_process_records_json="$(_cleanup_stale_registered_project_processes_json "$protected_run_ids_json")"
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 
-# ── Clean runtime and archived history ────────────────────────────────────────
 _run_logf 'Preparing clean across %s run(s).' "$(printf '%s\n' "$run_ids_json" | jq 'length')"
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count" "$protected_run_ids_json"
 

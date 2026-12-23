@@ -1,0 +1,15 @@
+clean.sh — Close out eligible run state while optionally retaining recovery sources
+
+Usage:
+  g8ldfish clean [options]
+
+Aliases: scavenge, sweep
+
+Options:
+  --keep RUN...  Explicitly preserve active runs (repeatable; comma/space separated)
+  --completed    Include finalized runs in clean eligibility
+  --dangerous    Allow destructive cleanup in non-interactive mode
+Options (Output):
+  --json|-j      Emit machine-readable output
+  --quiet|-q     Suppress human-readable output
+  --help|-h      Show clean usage help and exit

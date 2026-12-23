@@ -6,7 +6,6 @@ if [[ -n "${_G8LDFISH_SOURCE_RESOLVER_SH_LOADED:-}" ]]; then
 fi
 _G8LDFISH_SOURCE_RESOLVER_SH_LOADED=1
 
-# ── Source Hint Artifacts ─────────────────────────────────────────────────────
 _source_hint_task_dir() {
   _agent_task_next_dir 'source_resolve'
 }
@@ -26,7 +25,6 @@ _source_hint_candidate_paths_json() {
   ) | jq -Rcs 'split("\n") | map(select(length > 0))'
 }
 
-# ── Path Resolution ───────────────────────────────────────────────────────────
 _source_hint_absolute_path() {
   local path="${1:?}" dir
   if [[ -d "$path" ]]; then

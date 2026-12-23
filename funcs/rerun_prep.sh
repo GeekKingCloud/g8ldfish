@@ -5,7 +5,6 @@
 # unfinished work, while rerun restores ticket state and therefore requires
 # the source run's authoritative immutable cohort snapshot.
 
-# ── Source And Selection Validation ──────────────────────────────────────────
 _rerun_run_selector() {
   local selector="${1:-}"
 
@@ -193,7 +192,6 @@ _rerun_newer_overlapping_run_ids_json() {
   printf '%s\n' "$ids_json" | jq -c 'sort'
 }
 
-# ── Restoration Planning ─────────────────────────────────────────────────────
 _rerun_plan_json() {
   local source_run_id="$1" target_run_id="$2" cohort_json="$3" current_tickets_json="$4" selected_ids_json="$5"
   local source_ids_json missing_ids_json failure_counts_before approval_pending_before approval_file ready_status
@@ -369,7 +367,6 @@ _rerun_install_target_cohort() {
   mv "$tmp_file" "$cohort_file"
 }
 
-# ── Transactional Status Restoration ─────────────────────────────────────────
 _rerun_plan_run_ids_json() {
   printf '%s\n' "$1" | jq -c '[.source_run_id, .target_run_id] | map(select(. != null and . != "") | tostring) | unique'
 }
@@ -509,7 +506,6 @@ _rerun_restore_local_state_before() {
   _rerun_write_json_file "$approval_file" "$(printf '%s\n' "$plan_json" | jq -c '.approval_pending_before')" || return 1
 }
 
-# ── Interrupted Transaction Recovery ─────────────────────────────────────────
 _rerun_require_plan_status() {
   local plan_file="$1" status
   [[ -f "$plan_file" && ! -L "$plan_file" ]] \
@@ -983,7 +979,6 @@ _rerun_apply_plan() {
     || _error "Could not durably record rerun handoff: $plan_file"
 }
 
-# ── Public Rerun Preparation ────────────────────────────────────────────────
 _run_rerun_static_preflight() {
   local selector="$1" tickets_csv="${2:-}" source_run_id cohort_json target_run_id selected_ids_json source_ids_json newer_overlap_json
 

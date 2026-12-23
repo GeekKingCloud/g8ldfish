@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # retry_prep.sh — retry scope selection and launch prep helpers for g8ldfish runs
 
-# ── Retry Scope Parsing ───────────────────────────────────────────────────────
 _retry_run_selector() {
   local selector="${1:-latest}"
   if [[ "$selector" == "latest" ]]; then
@@ -10,7 +9,6 @@ _retry_run_selector() {
   printf '%s\n' "$selector"
 }
 
-# ── Retry Lineage ──────────────────────────────────────────────────────────────
 # A retry may create a new run id, but its code baseline still comes from the
 # selected run. Resolve its recorded run-scoped branch before cleanup so missing
 # or conflicting lineage fails before queue state is mutated.
@@ -352,7 +350,6 @@ _retry_install_context_artifacts() {
   done < <(printf '%s\n' "$ticket_ids_json" | _jq_text '.[]')
 }
 
-# ── Retry Preparation Entrypoint ──────────────────────────────────────────────
 # Retry delegates mutation/archive work to clean helpers so destructive behavior
 # stays in one lifecycle module.
 _run_retry_prep() {

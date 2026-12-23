@@ -6,7 +6,6 @@
 # the integrated spec reevaluation and recovery recommendation when the backlog
 # has been fully processed.
 
-# ── Run ID Allocation ─────────────────────────────────────────────────────────
 _latest_run_id() {
   local path=""
   local run_id=""
@@ -69,7 +68,6 @@ _next_fresh_run_id() {
   fi
 }
 
-# ── Summary Artifact Paths ────────────────────────────────────────────────────
 _run_summary_file_for_id() {
   local run_id="$1"
   printf '%s/%s/summary.json' "$(_orchestrator_runs_root)" "$run_id"
@@ -277,7 +275,6 @@ _write_run_ticket_cohort() {
   mv "$tmp_file" "$cohort_file"
 }
 
-# ── Existing Run Metadata ─────────────────────────────────────────────────────
 _tickets_backlog_complete() {
   local tickets_json="$1"
   local complete_statuses_json
@@ -327,7 +324,6 @@ _load_existing_run_metadata() {
   fi
 }
 
-# ── Summary ID Lists ──────────────────────────────────────────────────────────
 _summary_ids_for_phase() {
   local phase="$1"
 
@@ -408,7 +404,6 @@ _summary_pending_proof_ids() {
   fi
 }
 
-# ── Final Goal Gate ───────────────────────────────────────────────────────────
 # The run becomes PR-ready only after backlog completion and a successful
 # integrated-branch reevaluation.
 _default_run_spec_reevaluation_json() {
@@ -619,7 +614,6 @@ _run_final_goal_gate_if_needed() {
   fi
 }
 
-# ── Issue Detail Rendering ────────────────────────────────────────────────────
 _summary_blocked_ids_excluding_approval_json() {
   local blocked_json="$1" approval_needed_json="$2"
   jq -nc --argjson blocked "$blocked_json" --argjson approval_needed "$approval_needed_json" '
@@ -781,7 +775,6 @@ _summary_issue_details_json() {
   printf '%s\n' "$issues_json"
 }
 
-# ── Run Summary Writer ────────────────────────────────────────────────────────
 _write_run_summary() {
   local summary_status="$1" backlog_complete="$2" rolled_up_branch="$3" processed_json="$4" failed_json="$5" blocked_json="$6"
   local approval_needed_json issues_json pending_proof_json reviewed_commit_sha rerun_json='null'
@@ -862,7 +855,6 @@ _write_run_summary() {
   printf '%s\n' "$SUMMARY_JSON" | _atomic_replace_canonical_file "$RUN_DIR/summary.json" 'run summary'
 }
 
-# ── Run Creation And Metadata ─────────────────────────────────────────────────
 _create_run() {
   local requested="${1:-}"
   if [[ -n "$requested" && "$requested" != "latest" ]]; then
@@ -1129,7 +1121,6 @@ _write_run_metadata() {
   _state_with_run_metadata
 }
 
-# ── Ready Ticket Selection ────────────────────────────────────────────────────
 _ready_ticket_ids() {
   local tickets_json="$1" tickets_csv="${2:-}"
   local approval_pending_json approval_bypass_json
@@ -1200,7 +1191,6 @@ _is_research_ticket() {
   '
 }
 
-# ── Result State Projection ───────────────────────────────────────────────────
 _result_update() {
   local result_file="$1"
   shift

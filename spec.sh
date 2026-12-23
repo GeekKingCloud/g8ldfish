@@ -1,21 +1,12 @@
 #!/usr/bin/env bash
 # spec.sh — Internal future-state context aggregation pipeline
-#
-# Internal options:
-#   --g8ldfish-internal-source <path-or-hint>  Add future-state source material
-# Options (Output):
-#   --json|-j      Emit machine-readable output
-#   --quiet|-q     Suppress human-readable output
-#   --help|-h      Show spec usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 project_arg=''
 spec_source_inputs=()
 internal_run_preflight='false'
@@ -38,7 +29,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help spec
       exit 0 ;;
     --*)
       _error "Unknown option for spec: $1" ;;
@@ -49,7 +40,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup "$project_arg"
 _ensure_config
 if [[ "$internal_run_preflight" != 'true' ]]; then
@@ -315,7 +305,6 @@ fi
 
 _run_spec_aggregation
 
-# ── Emit result ───────────────────────────────────────────────────────────────
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   jq -n \
     --arg project_root "$PROJECT_ROOT" \

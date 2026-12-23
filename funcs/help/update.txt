@@ -1,0 +1,10 @@
+update.sh — Update a local g8ldfish install
+
+Usage:
+  g8ldfish update [options]
+
+Aliases: patch
+
+Options:
+  --walk     Search parent directories for a project .g8ldfish/ folder
+  --help|-h  Show update usage help and exit

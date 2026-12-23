@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # capabilities.sh — worker capability helpers for g8ldfish agents
 
-# Worker runtime, bootstrap, and capability request helpers.
-
-# ── Worker Identity And Ticket Type ───────────────────────────────────────────
 _worker_agent_id() {
   local ticket_id="$1" attempt="${2:-1}" suffix="${3:-}"
   if [[ -n "$suffix" ]]; then
@@ -28,7 +25,6 @@ _ticket_is_research() {
   ' "$1"
 }
 
-# ── Runtime Capability Grants ─────────────────────────────────────────────────
 # Capability files are g8ldfish-owned policy data. Workers request capabilities;
 # shell validates and records grants before they affect execution.
 _current_host_runtime() {
@@ -178,7 +174,6 @@ _available_proof_runtimes_text() {
   fi
 }
 
-# ── Request Artifact Paths ────────────────────────────────────────────────────
 _run_requests_root() {
   printf '%s/requests\n' "$RUN_DIR"
 }
@@ -191,7 +186,6 @@ _policy_grants_file() {
   fi
 }
 
-# ── Effective Execution Policy ────────────────────────────────────────────────
 _ticket_effective_execution_mode() {
   local ticket_id="$1"
   local grants_file=""
@@ -243,7 +237,6 @@ _orchestrator_active_policy_mode() {
   esac
 }
 
-# ── Worker Request Contract ───────────────────────────────────────────────────
 _bootstrap_worker_context_json() {
   local worktree="$1" ticket_id="$2" attempt="${3:-1}"
   local temp_root="" request_dir=""

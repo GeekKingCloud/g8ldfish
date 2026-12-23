@@ -4,7 +4,6 @@
 # The `_clean_*` prefix is intentional: clean owns the common prep domain that
 # run and retry delegate to before launching or resuming work.
 
-# ── Interactive Confirmation ──────────────────────────────────────────────────
 _clean_prompt_allowed() {
   [[ -t 0 && -t 1 ]]
 }
@@ -148,7 +147,6 @@ _clean_assert_no_unregistered_kept_processes() {
     || _error "Protected run(s) $run_list have unregistered or unscoped live g8ldfish runtime processes. Cancel or resume them before cleaning."
 }
 
-# ── Retry Candidate Selection ─────────────────────────────────────────────────
 _clean_ids_from_failure_counts_json() {
   printf '%s\n' "$(_adapter_operation_failure_counts)" | jq -c 'keys | map(tostring)'
 }
@@ -1141,7 +1139,6 @@ _clean_log_cleanup_summary() {
     "$deleted_branches_count"
 }
 
-# ── Startup And Process Cleanup ───────────────────────────────────────────────
 _clean_safe_startup_cleanup() {
   local stale_process_records_count="${1:-0}" stale_command_locks_count="${2:-0}" protected_run_ids_arg="${3:-[]}"
   local runtime_cleanup_count
@@ -1161,7 +1158,6 @@ _clean_safe_startup_cleanup() {
     "$runtime_cleanup_count"
 }
 
-# ── Scratch And Git State Cleanup ─────────────────────────────────────────────
 _clean_remove_run_tmp_json() {
   local run_id="$1" tmp_dir
 
@@ -1368,7 +1364,6 @@ _clean_quiesce_run_processes_json() {
   printf '%s\n' "$stopped_json"
 }
 
-# ── Archive Safety ────────────────────────────────────────────────────────────
 _clean_remove_archive_source() {
   local source_path="$1" err_file="$2" attempt max_attempts=6
 
@@ -1669,7 +1664,6 @@ _clean_archive_path_json() {
     '{ok:false, artifact:$artifact, source:$source, dest:$dest, staged_dest:$staged_dest, action:"move_failed_copy_failed", move_error:$move_error, runtime_cleanup_count:$cleanup_count, error:("Could not move or stage archive path. " + $copy_error)}'
 }
 
-# ── Run Archive Assembly ──────────────────────────────────────────────────────
 _clean_stage_run_evidence_json() {
   local run_ids_json="$1" archive_base archive_json='[]' run_id archive_dir run_dir staged_dir artifact_json artifacts_json run_ok finalization_state integration_branch integration_owned integration_owned_sha copy_error
 
@@ -1914,7 +1908,6 @@ _clean_ticket_plan_json() {
   jq -nc --argjson ticket_ids "$ticket_ids_json" --argjson scale_ids "$scale_ids_json" '{ticket_ids:$ticket_ids,scale_ids:$scale_ids}'
 }
 
-# ── Prep Orchestration ────────────────────────────────────────────────────────
 _clean_apply_ticket_plan_json() {
   local run_ids_json="$1" ticket_ids_json="$2" label="$3" scale_enabled="$4" scale_ids_json="$5"
   local ticket_json='[]' ticket_id prepared_ticket_json ticket_prep_error

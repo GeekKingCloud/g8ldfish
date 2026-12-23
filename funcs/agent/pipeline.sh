@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # pipeline.sh — worker execution pipeline helpers for g8ldfish agents
 
-# Result summarization, report collection, verification, and synthesis flow helpers.
-
-# ── Result Classification Text ────────────────────────────────────────────────
 _result_summary_for_reason() {
   local reason="$1" phase="${2:-implement}"
   case "$reason" in
@@ -61,7 +58,6 @@ _recommended_next_step_for_reason() {
   esac
 }
 
-# ── Worker Report Collection ──────────────────────────────────────────────────
 _append_worker_report() {
   local shared_file="$1" report_file="$2" ticket_id="$3" ticket_title="$4"
   [[ -s "$report_file" ]] || return 0
@@ -112,7 +108,6 @@ _collect_worker_reports() {
   mv "$result_file.tmp" "$result_file"
 }
 
-# ── Deterministic Verification Commands ───────────────────────────────────────
 # VERIFY_CMD remains shell-owned: workers can report proof, but g8ldfish decides
 # whether local/integration verification passed.
 _verify_cmd_timeout_seconds() {
@@ -149,7 +144,6 @@ _run_integration_verify() {
   fi
 }
 
-# ── Quality Review ────────────────────────────────────────────────────────────
 _quality_review_add_reason_json() {
   local reasons_json="$1" reason="$2"
   jq -nc --argjson reasons "$reasons_json" --arg reason "$reason" '$reasons + [$reason] | unique'
@@ -393,7 +387,6 @@ _run_quality_review() {
   return "$review_rc"
 }
 
-# ── Independent Verification ──────────────────────────────────────────────────
 _should_run_independent_verify() {
   local ticket_file="$1" result_file="$2" decision_json="${3:-}"
   [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
@@ -608,7 +601,6 @@ _run_independent_verify() {
   rm -f "$verifier_timeout_meta_input_file"
 }
 
-# ── Synthesis Step ────────────────────────────────────────────────────────────
 _run_synthesis_step() {
   local ticket_file="$1" worktree="$2"
   local ticket_id ticket_title prompt_file log_file synthesis_file synthesis_agent_id synthesis_rc integration_sha synthesis_branch synthesis_worktree

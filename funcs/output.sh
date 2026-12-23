@@ -3,7 +3,6 @@
 #
 # Sourced automatically by helpers.sh — do not source directly.
 
-# ── Output mode ───────────────────────────────────────────────────────────────
 _configure_output_mode() {
   ORCHESTRATOR_QUIET="${ORCHESTRATOR_QUIET:-false}"
   ORCHESTRATOR_JSON="${ORCHESTRATOR_JSON:-false}"
@@ -137,7 +136,6 @@ _run_verbose_logf() {
   _run_log "$message"
 }
 
-# ── Activity Indicator ───────────────────────────────────────────────────────
 # Coding-agent turns can be quiet while the model ingests context. The activity
 # indicator gives interactive users a heartbeat without touching JSON stdout.
 _ACTIVITY_PID=""
@@ -232,7 +230,6 @@ _activity_restore_traps() {
   _ACTIVITY_TRAPS_INSTALLED=0
 }
 
-# ── Errors ────────────────────────────────────────────────────────────────────
 _json_error() {
   jq -n --arg error "$1" '{ok: false, error: $error}'
 }

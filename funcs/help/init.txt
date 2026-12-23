@@ -1,0 +1,6 @@
+init.sh — Set up .g8ldfish runtime state for a project
+
+Usage:
+  g8ldfish init [options]
+
+Aliases: spawn, boot

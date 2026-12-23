@@ -4,7 +4,6 @@
 # Keep this file declarative: no command substitution, host-specific launchers,
 # or hidden override behavior belongs in tracked config defaults.
 
-# ── Project Defaults ──────────────────────────────────────────────────────────
 ADAPTER=
 CODING_AGENT_DEFAULT=
 CODING_AGENT_MODEL_DEFAULT=
