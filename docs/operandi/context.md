@@ -291,7 +291,7 @@ Tickets exchanged with g8ldfish must use the canonical ticket schema:
 - `spec/spec.md` is the shared future-state product/spec file consumed by workers alongside project context.
 - `spec/references.json` summarizes future-state design, architecture, schema, link, and proof references preserved from spec aggregation; local references are copied under `spec/references/`.
 - `changelog.md` is the visible g8ldfish-run project change history compiled from completed worker tickets.
-- `.g8ldfish/internal/worker/lessons_learned.md` is reusable worker-to-worker memory injected into later worker prompts.
+- `.g8ldfish/internal/worker/lessons_learned.md` is coordinator history, not worker input. Workers get only their own scratch notes and authorized dependency notes, plus worker-facing tracker notes. Keep tracker guides and config in adapter operations.
 - `.g8ldfish/internal/worker/research/summary.md` is the shared execution-facing research summary written by Research tickets.
 - `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env` stores project-local ticket manager adapter overrides.
 - `.g8ldfish/internal/adapters/coding_agents/<adapter>.env` stores project-local coding agent adapter overrides.

@@ -557,7 +557,7 @@ Inside `.g8ldfish/internal/worker/`:
 
 | File                  | Purpose                                                                                                   |
 |-----------------------|-----------------------------------------------------------------------------------------------------------|
-| `lessons_learned.md`  | Reusable worker-to-worker notes injected into later worker prompts                                        |
+| `lessons_learned.md`  | Coordinator history, not injected into worker prompts                                                    |
 | `research/summary.md` | Shared execution-facing research summary written by Research tickets                                      |
 | `temp/`               | Per-worker temporary changelog, lesson, and timeout-wrap-up files before g8ldfish archives or merges them |
 

@@ -116,9 +116,6 @@ _write_worker_prompt() {
   local spec_file="$(_shared_spec_file)"
   local research_file="$(_shared_research_file)"
   local synthesis_file
-  local adapter_guide_file="${SELECTED_ADAPTER_GUIDE_FILE:-}"
-  local adapter_config_template="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
-  local adapter_runtime_config="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
   local adapter_runtime_notes=""
   local ticket_id
   local is_research_ticket ticket_scratchpad_dir ticket_temp_root ticket_gradle_user_home ticket_android_user_home runtime_lock_dir
@@ -236,21 +233,10 @@ _write_worker_prompt() {
     _scratchpad_prompt_context "$ticket_file"
     printf '\n\n## Ticket Adapter\n\n'
     printf 'Selected adapter: `%s`\n\n' "${SELECTED_ADAPTER:-$ADAPTER}"
-    if [[ -f "$adapter_guide_file" ]]; then
-      printf '### Adapter Guide\n\n'
-      cat "$adapter_guide_file"
-    fi
-    if [[ -f "$adapter_config_template" ]]; then
-      printf '\n\n### Adapter Config Template\n\n'
-      cat "$adapter_config_template"
-    fi
-    if [[ -f "$adapter_runtime_config" ]]; then
-      printf '\n\n### Project Adapter Override Keys\n\n'
-      _config_redacted_file "$adapter_runtime_config"
-    fi
+    printf 'The coordinator owns tracker reads and writes. Do not run tracker commands or edit tracker state.\n'
     adapter_runtime_notes="$(_worker_adapter_runtime_notes)"
     if [[ -n "${adapter_runtime_notes//[[:space:]]/}" ]]; then
-      printf '\n\n### Runtime Adapter Notes\n\n'
+      printf '\n### Runtime Adapter Notes\n\n'
       printf '%s\n' "$adapter_runtime_notes"
     fi
     printf '\n\n'

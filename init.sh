@@ -38,4 +38,4 @@ print_banner 'g8ldfish init'
 print_field 'Project root' "$PROJECT_ROOT" 12
 print_field 'Config root' "$CONFIG_ROOT" 12
 printf '\n'
-_out '  Next: edit .g8ldfish/project_context.md and .g8ldfish/spec/spec.md.'
+_out '  Next: configure .g8ldfish/config.env. To start work, supply your sources: g8ldfish run --scan CURRENT_SOURCE --spec TARGET_SOURCE.'
