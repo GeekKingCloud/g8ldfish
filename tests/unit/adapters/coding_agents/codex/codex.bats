@@ -129,7 +129,7 @@ SCRIPT
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 
-@test "codex coding-agent adapter gives adapter operations bypass policy" {
+@test "codex coding-agent adapter does not elevate adapter operations" {
 cat > "$BIN_DIR/codex" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -146,8 +146,9 @@ SCRIPT
     CODEX_STDIN_LOG="$TEST_ROOT/stdin.log" \
     bash "$ADAPTER"
   [ "$status" -eq 0 ]
-  grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$TEST_ROOT/args.log"
-  grep -Fxq -- '--ignore-rules' "$TEST_ROOT/args.log"
+  [[ "$(cat "$TEST_ROOT/args.log")" != *--dangerously-bypass-approvals-and-sandbox* ]]
+  [[ "$(cat "$TEST_ROOT/args.log")" != *--ignore-rules* ]]
+  grep -Fxq -- workspace-write "$TEST_ROOT/args.log"
   [ "$(cat "$TEST_ROOT/stdin.log")" = "$(cat "$PROMPT_FILE")" ]
 }
 

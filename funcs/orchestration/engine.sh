@@ -1727,7 +1727,7 @@ _worker_batch_activity_stop() {
 # ── Main Orchestration Loop ───────────────────────────────────────────────────
 _run_orchestration() {
   local tickets_csv="$1" max_parallel="$2"
-  local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
+  local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status
   local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor unscheduled_proof_blocked_ids
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
@@ -1738,9 +1738,6 @@ _run_orchestration() {
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
-  # Refresh adapter state and build the pending queue before touching
-  # integration worktrees. Stale ticket repair is adapter-owned, but the queue
-  # shape from this point forward is g8ldfish's canonical ticket schema.
   if ! in_progress_status="$(_adapter_operation_in_progress_status)"; then
     [[ -z "$in_progress_status" ]] || printf '%s\n' "$in_progress_status"
     return 1
@@ -1765,12 +1762,6 @@ _run_orchestration() {
   if [[ "$adapter_sync_recovered_count" -gt 0 ]]; then
     _run_logf 'Recovered %s completed ticket-manager status synchronization(s).' "$adapter_sync_recovered_count"
   fi
-  _run_logf 'Checking adapter for stale %s tickets...' "$in_progress_status"
-  if ! recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"; then
-    [[ -z "$recovered_count" ]] || printf '%s\n' "$recovered_count"
-    return 1
-  fi
-  _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
   _restore_recoverable_proof_blocked_tickets
   scheduled_proof_repair_ids="$(_state_scheduled_ticket_proof_auto_repair_ids)"
   if [[ "$(printf '%s\n' "$scheduled_proof_repair_ids" | jq 'length')" -gt 0 ]]; then

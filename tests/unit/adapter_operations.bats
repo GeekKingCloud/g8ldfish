@@ -31,6 +31,20 @@ use_coding_agent_operation_fallback() {
   rm -f "$ORCHESTRATOR_ADAPTER_ROOT/stub/operations.sh"
 }
 
+@test "tracker operations without operations.sh need --dangerous, even if the policy was inherited" {
+  use_coding_agent_operation_fallback
+  write_worker <<'SCRIPT'
+#!/usr/bin/env bash
+touch "$ORCHESTRATOR_PROJECT_ROOT/agent.called"
+printf '{"ok":true,"tickets":[]}' > "$ORCHESTRATOR_ADAPTER_OUTPUT_FILE"
+SCRIPT
+  export ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
+  run_adapter_operation_helper '_adapter_operation_run_operation_raw list_tickets'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *operations.sh* ]]
+  [ ! -e "$PROJECT_ROOT/agent.called" ]
+}
+
 @test "_adapter_operation_run_operation_raw accepts valid adapter output even when managed coding agent exits nonzero" {
   use_coding_agent_operation_fallback
   write_worker <<'SCRIPT'
@@ -55,6 +69,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_run_operation_raw list_tickets "{}"
     '
   [ "$status" -eq 0 ]
@@ -130,6 +145,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_run_operation_raw list_tickets "{}"
     '
   [ "$status" -eq 0 ]
@@ -379,6 +395,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       RUN_ID=001
       RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
       mkdir -p "$RUN_DIR"
@@ -461,6 +478,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_run_operation_raw list_tickets "{}"
     '
   [ "$status" -eq 0 ]
@@ -541,6 +559,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_list_tickets "{}"
     '
   [ "$status" -eq 1 ]
@@ -571,6 +590,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_list_tickets "{}"
     '
   [ "$status" -eq 1 ]
@@ -607,6 +627,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_in_progress_status
     '
   [ "$status" -eq 1 ]
@@ -637,6 +658,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_run_operation_raw list_tickets "{}"
     '
   [ "$status" -eq 0 ]
@@ -669,6 +691,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_run_operation_raw list_tickets "{}"
     '
   [ "$status" -eq 0 ]
@@ -719,6 +742,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       RUN_ID=001
       RUN_DIR="$ORCHESTRATOR_ROOT/runs/$RUN_ID"
       export RUN_ID RUN_DIR
@@ -877,6 +901,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_post_ticket_comment "12" "note" "2"
     '
   [ "$status" -eq 0 ]
@@ -906,6 +931,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_post_ticket_comment "12" "note" "[agent]"
     '
   [ "$status" -eq 0 ]
@@ -934,6 +960,7 @@ SCRIPT
       _setup "$PROJECT_ROOT"
       _ensure_config
       _load_config
+      export ORCHESTRATOR_ACTIVE_POLICY_MODE=dangerous
       _adapter_operation_post_ticket_comment "12" "note"
     '
   [ "$status" -ne 0 ]

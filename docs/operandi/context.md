@@ -239,7 +239,7 @@ Use `blocked` when the implementation is done but target-runtime proof is still 
 
 ## Adapter skill contract
 
-g8ldfish core talks to ticket systems through adapter operations, not hardcoded hooks. g8ldfish writes a request JSON for every ticket-manager operation, then either runs an optional adapter-owned `operations.sh` from the selected ticket-manager adapter folder or asks the selected coding-agent adapter to perform the operation through the selected ticket-manager adapter guide. Core validates the same response contract in both paths.
+g8ldfish core talks to ticket systems through adapter operations, not hardcoded hooks. g8ldfish writes a request JSON for every ticket-manager operation, then either runs an optional adapter-owned `operations.sh` from the selected ticket-manager adapter folder or, only under an explicitly authorized dangerous worker policy, asks the selected coding-agent adapter to perform the operation through the selected ticket-manager adapter guide. Core validates the same response contract in both paths.
 
 When a coding agent starts or resumes a long-lived g8ldfish run, launch it as a real background/non-interactive process with stdout/stderr captured to log files, then observe `.g8ldfish/internal/orchestrator/runtime/processes/` and run logs. Do not keep a production run attached to the agent's foreground terminal just to monitor it. If an adapter command needs non-interactive stdin, fix that in g8ldfish's adapter guide or operation prompt; do not add project-local config or hidden env overrides.
 

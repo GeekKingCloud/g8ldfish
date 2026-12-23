@@ -154,7 +154,7 @@ fi
 exit 1
 SCRIPT
 
-  run env ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --json
+  run env ORCHESTRATOR_TEST_RUN_ADAPTER_BODY=1 bash "$ORCHESTRATOR_REPO/run.sh" --dangerous --json
   [ "$status" -eq 1 ]
   [[ "$output" == *"No partial ticket cache was saved"* ]]
   [ ! -e "$ORCHESTRATOR_ROOT/runs/001/tickets/1.json" ]
@@ -5525,24 +5525,18 @@ SCRIPT
   git -C "$PROJECT_ROOT" show-ref --verify --quiet refs/heads/worker/1-stale-branch
 }
 
-@test "run requeues stale in-progress tickets before scheduling" {
+@test "run leaves unrelated stale-looking claims alone even with an explicit selection" {
   write_backlog <<'JSON'
 {"tickets":[
-  {"id":"1","title":"recover me","description":"Run this after recovery.","status":"In Progress","priority":"P1","size":"S","type":"Task","disciplines":[],"accountable":[],"dependencies":[],"comments":[],"created_by":"[agent]","created_at":"2026-04-16T00:00:00Z"}
+  {"id":"1","title":"busy","description":"Owned elsewhere.","status":"In Progress","priority":"P1","size":"S","created_at":"2026-04-16T00:00:00Z"},
+  {"id":"2","title":"waiting","description":"Not yet ready.","status":"Backlog","priority":"P1","size":"S"}
 ]}
 JSON
-  write_worker <<'SCRIPT'
-#!/usr/bin/env bash
-grep -q 'Stub adapter context for g8ldfish core tests.' "$ORCHESTRATOR_PROMPT_FILE"
-printf 'ok\n' > recovered.txt
-SCRIPT
-
-  run bash "$ORCHESTRATOR_REPO/run.sh" --quiet --json
+  run bash "$ORCHESTRATOR_REPO/run.sh" --tickets 2 --quiet --json
   [ "$status" -eq 0 ]
-  [ "$(printf '%s' "$output" | jq -r '.status')" = "completed" ]
-  [ "$(adapter_ticket_field 1 status)" = "Done" ]
-  [[ "$(adapter_ticket_comments_text 1)" == *"Recovered from stale In Progress state before orchestrator run 001."* ]]
-  [[ "$(adapter_ticket_comments_text 1)" == *"Integrated into g8ldfish_001 during run 001."* ]]
+  [ "$(printf '%s' "$output" | jq -r '.status')" = "no_ready_tickets" ]
+  [ "$(adapter_ticket_field 1 status)" = "In Progress" ]
+  [ -z "$(adapter_ticket_comments_text 1)" ]
 }
 
 @test "run marks completed tickets done instead of in review" {

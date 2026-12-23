@@ -3,7 +3,7 @@
 #
 # This module is g8ldfish core's boundary to ticket-manager adapters. Core builds a
 # canonical request JSON, prefers an adapter-owned deterministic operation runner
-# when one exists, otherwise asks the selected coding-agent adapter to execute the
+# when one exists, otherwise needs explicit full-access approval to execute the
 # selected ticket-manager guide. In both paths, core validates g8ldfish's canonical
 # response shape before acting on adapter data.
 
@@ -373,6 +373,8 @@ _adapter_operation_run_operation_raw() {
     else
       rc=$?
     fi
+  elif [[ "${ORCHESTRATOR_ACTIVE_POLICY_MODE:-}" != dangerous ]]; then
+    _error "Adapter '$(_adapter_operation_adapter_name)' has no operations.sh; running '$operation' through a coding agent needs --dangerous."
   elif _adapter_operation_run_agent_operation "$operation" "$request_file" "$output_file" "$prompt_file" "$log_file" "$agent_id" "$timeout_seconds"; then
     rc=0
   else
@@ -759,25 +761,6 @@ _adapter_operation_write_ticket_file() {
   fi
 
   mv "$tmp_file" "$ticket_file"
-}
-
-# ── Stale Ticket Recovery ─────────────────────────────────────────────────────
-_adapter_operation_recover_stale_in_progress_tickets() {
-  local tickets_json recovered_count run_id actor in_progress_status ready_status
-  in_progress_status="$(_adapter_operation_in_progress_status)" || return $?
-  ready_status="$(_adapter_operation_ready_status)" || return $?
-  tickets_json="$(_adapter_operation_list_tickets "$(jq -nc --arg status "$in_progress_status" '{status:$status}')")" || return $?
-  run_id="${RUN_ID:-unknown}"
-  actor="$(_adapter_operation_normalize_mutation_actor "${ORCHESTRATOR_AGENT_ID:-}")"
-  recovered_count=0
-  while IFS= read -r ticket_id; do
-    [[ -n "$ticket_id" ]] || continue
-    _run_logf 'Recovering stale %s ticket #%s before scheduling.' "$in_progress_status" "$ticket_id"
-    _adapter_operation_set_ticket_status "$ticket_id" "$ready_status" "$actor"
-    _adapter_operation_post_ticket_comment "$ticket_id" "Recovered from stale $in_progress_status state before orchestrator run $run_id." "$actor"
-    recovered_count=$((recovered_count + 1))
-  done < <(printf '%s\n' "$tickets_json" | jq -r --arg status "$in_progress_status" '.[]? | select((.status // "") == $status) | .id | tostring' | tr -d '\r')
-  printf '%s\n' "$recovered_count"
 }
 
 # ── Ticket Mutations ──────────────────────────────────────────────────────────

@@ -24,8 +24,7 @@ g8ldfish_coding_agent_capabilities_json() {
 
 g8ldfish_coding_agent_is_dangerous() {
   [[ "${ORCHESTRATOR_EXECUTION_PHASE:-}" != "reevaluate" ]] || return 1
-  [[ "${ORCHESTRATOR_ACTIVE_POLICY_MODE:-}" == "dangerous" \
-    || "${ORCHESTRATOR_EXECUTION_PHASE:-}" == "adapter" ]]
+  [[ "${ORCHESTRATOR_ACTIVE_POLICY_MODE:-}" == "dangerous" ]]
 }
 
 g8ldfish_coding_agent_is_resume() {

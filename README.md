@@ -214,7 +214,7 @@ A completed run removes its disposable `runs/<id>/tmp/` tree and remaining g8ldf
 
 When `--tickets` selects a ticket whose dependencies are neither complete nor included in the selected set, g8ldfish fails before creating run state and lists the blocked selected ticket plus the missing dependency ids.
 
-Before scheduling the next batch, `g8ldfish run` asks the selected adapter to recover stale `In Progress` tickets when that adapter supports such recovery. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
+`In Progress` is not evidence of abandonment. Scheduling leaves other claims alone. If a worker disappears without recoverable evidence, confirm ownership and release the ticket in the tracker before resuming; there is no atomic claim check in the adapter contract. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
 
 **Use cases:**
 
@@ -573,7 +573,7 @@ Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/t
 
 ## Adapter Skill Contract
 
-g8ldfish executes ticket manager work through adapter operations. For each operation, g8ldfish writes a request JSON and then either runs an optional adapter-owned `operations.sh` from `adapters/ticket_managers/<adapter>/` or asks the selected coding-agent adapter to perform the operation from `adapters/ticket_managers/<adapter>/AGENTS.md`. Adapter-specific commands and state details stay inside the selected adapter folder; g8ldfish core validates the same response contract in both paths.
+g8ldfish executes ticket manager work through adapter operations. For each operation, g8ldfish writes a request JSON and then either runs an optional adapter-owned `operations.sh` from `adapters/ticket_managers/<adapter>/` or, only with explicit `--dangerous` worker authorization, asks the selected coding-agent adapter to perform the operation from `adapters/ticket_managers/<adapter>/AGENTS.md`. Without `--dangerous`, adapters that have no `operations.sh` (Jira, ClickUp, GitHub Projects) are refused rather than given an unsandboxed agent. `VERIFY_CMD` runs in host Bash, so trust the project before running it. Adapter-specific commands and state details stay inside the selected adapter folder; g8ldfish core validates the same response contract in both paths.
 
 For every adapter operation, g8ldfish writes a request JSON object with:
 

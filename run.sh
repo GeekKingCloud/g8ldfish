@@ -278,6 +278,11 @@ _command_lock_enable_context_handoff
 if [[ "$internal_retry_launch" == 'true' ]]; then
   _clean_arm_retry_handoff_exit_guard
 fi
+if [[ "$dangerous_mode" == 'true' ]]; then
+  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
+  export ORCHESTRATOR_ACTIVE_POLICY_MODE
+fi
+
 _rerun_recover_incomplete_transactions
 if [[ "$internal_retry_launch" != 'true' ]]; then
   _clean_recover_incomplete_ticket_prep
@@ -465,11 +470,6 @@ else
 fi
 if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')" -gt 0 ]]; then
   _run_logf 'Recovered %s stale completed worker attempt(s) before starting run.' "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
-fi
-
-if [[ -z "$execution_contract_json" && "$dangerous_mode" == 'true' ]]; then
-  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
-  export ORCHESTRATOR_ACTIVE_POLICY_MODE
 fi
 
 # ── Run orchestration ─────────────────────────────────────────────────────────

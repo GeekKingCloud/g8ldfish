@@ -131,6 +131,7 @@ _resolve_project_root() {
 
 # ── Setup ─────────────────────────────────────────────────────────────────────
 _setup() {
+  unset ORCHESTRATOR_ACTIVE_POLICY_MODE
   _configure_output_mode
   PROJECT_ROOT="$(_resolve_project_root "${1:-}")"
   export PROJECT_ROOT

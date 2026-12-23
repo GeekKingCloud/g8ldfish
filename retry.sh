@@ -73,6 +73,11 @@ _ensure_config
 _acquire_project_command_lock retry true
 _load_config
 _require_git_repo
+if [[ "$dangerous_mode" == 'true' ]]; then
+  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
+  export ORCHESTRATOR_ACTIVE_POLICY_MODE
+fi
+
 _rerun_recover_incomplete_transactions
 _clean_recover_incomplete_ticket_prep
 
@@ -84,11 +89,6 @@ fi
 
 RUN_REQUESTED="$run_requested"
 export RUN_REQUESTED
-
-if [[ "$dangerous_mode" == 'true' ]]; then
-  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
-  export ORCHESTRATOR_ACTIVE_POLICY_MODE
-fi
 
 # ── Resolve lineage, delegate prep, then launch ───────────────────────────────
 retry_source_run_id="$(_retry_run_selector "$RUN_REQUESTED")"

@@ -129,11 +129,6 @@ _rerun_recover_incomplete_transactions destructive_clean "$protected_run_ids_jso
 stale_process_records_json="$(_cleanup_stale_registered_project_processes_json "$protected_run_ids_json")"
 stale_process_records_count="$(printf '%s\n' "$stale_process_records_json" | jq 'length')"
 
-if [[ "$dangerous_mode" == 'true' ]]; then
-  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
-  export ORCHESTRATOR_ACTIVE_POLICY_MODE
-fi
-
 # ── Clean runtime and archived history ────────────────────────────────────────
 _run_logf 'Preparing clean across %s run(s).' "$(printf '%s\n' "$run_ids_json" | jq 'length')"
 _clean_safe_startup_cleanup "$stale_process_records_count" "$stale_command_locks_count" "$protected_run_ids_json"
