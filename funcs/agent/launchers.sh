@@ -6,9 +6,6 @@
 # elsewhere; launchers only execute the selected adapter command and preserve
 # enough runtime evidence for retry and recovery.
 
-# Timeout handling, managed-launcher plumbing, and agent execution helpers.
-
-# ── Timeout Wrapper ───────────────────────────────────────────────────────────
 # g8ldfish cannot rely on every agent launcher to implement time budgets. This
 # wrapper enforces the outer wall clock and then gives process trees a short
 # graceful stop before hard termination.
@@ -49,7 +46,6 @@ _timeout_wrap() {
   return 124
 }
 
-# ── Timeout Evidence Files ────────────────────────────────────────────────────
 _wrapup_timeout_seconds() {
   printf '%s\n' "${WORKER_WRAPUP_TIMEOUT:-120}"
 }
@@ -94,7 +90,6 @@ _agent_session_file() {
   printf '%s/%s_SESSION_ID.txt' "$(_agent_temp_root)" "$agent_id"
 }
 
-# ── Log Excerpts ──────────────────────────────────────────────────────────────
 _json_arg_text_limit() {
   printf '4000\n'
 }
@@ -187,7 +182,6 @@ _any_nonempty_file() {
   return 1
 }
 
-# ── Process Registry ──────────────────────────────────────────────────────────
 # Registered processes are what cancel/clean/retry can stop later. Keep entries
 # scoped to g8ldfish runtime paths so project cancellation does not leak outward.
 _process_registry_root() {
@@ -330,7 +324,6 @@ _cleanup_completed_worker_process_records() {
   done < <(find "$registry_root" -maxdepth 1 -type f -name '*.json' | sort)
 }
 
-# ── Process Tree Signalling ───────────────────────────────────────────────────
 _launcher_host_os_family() {
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*) printf 'windows\n' ;;
@@ -453,7 +446,6 @@ _signal_pid_tree() {
   esac
 }
 
-# ── Background Command Helpers ────────────────────────────────────────────────
 _launch_background_command() {
   local command_str="$1" output_file="$2"
   local shell_path="${BASH:-bash}"
@@ -481,9 +473,6 @@ _wait_for_background_command() {
   return 0
 }
 
-# ── Progress Marker Streaming ─────────────────────────────────────────────────
-# Workers write structured markers to stdout; g8ldfish streams the summaries to the
-# operator while preserving full logs for debugging.
 _extract_progress_markers_json() {
   local log_file="$1"
   if [[ ! -f "$log_file" ]]; then
@@ -569,7 +558,6 @@ _stop_progress_log_stream() {
   [[ -n "$stop_file" ]] && rm -f "$stop_file"
 }
 
-# ── Coding-Agent Event Rendering ──────────────────────────────────────────────
 _extract_session_id_from_json_line() {
   local line="$1"
   local session_id=""
@@ -628,7 +616,6 @@ _render_coding_agent_event_line() {
   fi
 }
 
-# ── Adapter Capability Discovery ──────────────────────────────────────────────
 _resolved_coding_agent_command() {
   local runner_file="${1:-${SELECTED_CODING_AGENT_RUNNER_FILE:-}}"
 
@@ -671,6 +658,11 @@ _launcher_capabilities_json() {
   printf '%s\n' "$output" | jq -c '.'
 }
 
+_require_final_review_adapter() {
+  _final_review_adapter_capabilities_json >/dev/null ||
+    _error 'Final review requires a coding-agent adapter that attests enforced read-only containment. Set ORCHESTRATOR_CODING_AGENT_DEFAULT to a capable adapter.'
+}
+
 _final_review_adapter_capabilities_json() (
   local output shell_path
 
@@ -686,7 +678,6 @@ _final_review_adapter_capabilities_json() (
   '
 )
 
-# ── Managed Coding-Agent Commands ─────────────────────────────────────────────
 _build_managed_coding_agent_command() {
   local cmd="$1"
   local capabilities_json=""
@@ -722,7 +713,6 @@ _build_managed_coding_agent_resume_command() {
   printf 'ORCHESTRATOR_CODING_AGENT_RESUME_SESSION_ID=%q %s\n' "$session_id" "$cmd"
 }
 
-# ── Timeout Wrap-Up Prompting ─────────────────────────────────────────────────
 # Managed agents can be resumed after timeout to write the required completion
 # report and salvage retry context. Generic launchers fall back to log harvest.
 _wrapup_prompt_for_phase() {
@@ -814,7 +804,6 @@ _harvest_timeout_context() {
     }'
 }
 
-# ── Worker Timeout Sizing ─────────────────────────────────────────────────────
 _worker_timeout_fail_buffer_seconds() {
   if _timeout_is_positive_integer "${WORKER_TIMEOUT_FAIL_BUFFER:-}"; then
     printf '%s\n' "$WORKER_TIMEOUT_FAIL_BUFFER"
@@ -867,7 +856,6 @@ _ticket_worker_timeout_seconds() {
   printf '%s\n' "$((base_timeout + (buffer * retry_count)))"
 }
 
-# ── Agent Command Execution ───────────────────────────────────────────────────
 _run_managed_coding_agent_stream() {
   local command_str="$1" events_file="$2" log_file="$3" session_file="$4" timeout_seconds="$5" label="$6"
   local stream_dir stream_file parser_pid command_pid command_mode command_record_file deadline rc session_id
@@ -1110,7 +1098,6 @@ _run_ai_agent_command_cleaning_integration_worktree() {
   return "$rc"
 }
 
-# ── Phase Launchers ───────────────────────────────────────────────────────────
 _run_worker_agent() {
   local worktree="$1" ticket_file="$2" prompt_file="$3" log_file="$4" agent_id="$5" agent_changelog_file="$6" agent_lessons_file="$7" completion_report_file="$8"
   local attempt="${9:-1}" retry_mode="${10:-fresh}" execution_phase="${11:-implement}"

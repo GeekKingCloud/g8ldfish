@@ -41,7 +41,7 @@ Run `g8ldfish` with no arguments for an interactive menu:
   1) init       — Set up .g8ldfish/ runtime state for a project
   2) run        — Orchestrate ready tickets with short-lived workers
   3) resume     — Resume an existing run without retry prep
-  4) retry      — Prepare and rerun a failed run or selected tickets
+  4) retry      — Retry unfinished tickets from a recorded run
   5) clean      — Close out eligible run state or retain retry sources
   6) check      — Report run status, issues, and next steps
   7) cancel     — Stop live g8ldfish work recorded for this project
@@ -176,7 +176,7 @@ Before loading tickets, `run` checks that current-state project context and the 
 
 Set `CODING_AGENT_DEFAULT` in `.g8ldfish/config.env` to the coding-agent adapter g8ldfish should launch by default. To route a discipline to a different adapter or model, add exact normalized discipline keys such as `CODING_AGENT_FOR_FRONTEND=<adapter-folder>`, `CODING_AGENT_MODEL_FOR_FRONTEND=<model-name>`, `CODING_AGENT_FOR_RESEARCH=<adapter-folder>`, or `CODING_AGENT_MODEL_FOR_RESEARCH=<model-name>`; `Frontend` matches the frontend key, but `UI` does not. Set `CODING_AGENT_MODEL_DEFAULT` only when fresh default-adapter sessions should receive an explicit model flag; resumed sessions keep their original model. Set `ORCHESTRATOR_CODING_AGENT_DEFAULT` and `ORCHESTRATOR_CODING_AGENT_MODEL_DEFAULT` only when run-level g8ldfish tasks such as scan/spec aggregation, worker handoff briefs, batch assessment, reevaluation, or recovery should use a different adapter or model from ticket workers. `check` reports are deterministic and do not launch this adapter. Set `TIMEZONE` to control g8ldfish-created runtime timestamps; `UTC` is the default, `MEXICO` is supported as a fixed `-06:00` alias, and IANA names such as `America/Mexico_City` are accepted when the host can resolve them.
 
-Final reevaluation has its own retry budget because it is the last PR trust gate. `REEVALUATION_MAX_ATTEMPTS=3`, `REEVALUATION_TIMEOUT_ATTEMPT_1=300`, `REEVALUATION_TIMEOUT_ATTEMPT_2=420`, and `REEVALUATION_TIMEOUT_ATTEMPT_3=600` are the defaults. The selected coding-agent adapter must attest enforced read-only containment for this phase; Goldfish stops before review when the adapter cannot do so. g8ldfish retries final-review infrastructure failures such as timeout, missing JSON, or invalid JSON; it does not retry valid product verdicts such as `partially_accomplished` or `not_accomplished`.
+Final reevaluation has its own retry budget because it is the last PR trust gate. `REEVALUATION_MAX_ATTEMPTS=3`, `REEVALUATION_TIMEOUT_ATTEMPT_1=300`, `REEVALUATION_TIMEOUT_ATTEMPT_2=420`, and `REEVALUATION_TIMEOUT_ATTEMPT_3=600` are the defaults. The selected coding-agent adapter must attest enforced read-only containment for this phase; Goldfish checks this before starting work or preparing a retry, then again at review. Of the bundled adapters, only Codex attests containment. To use other workers, set `ORCHESTRATOR_CODING_AGENT_DEFAULT=codex` and configure the orchestrator model separately. g8ldfish retries final-review infrastructure failures such as timeout, missing JSON, or invalid JSON; it does not retry valid product verdicts such as `partially_accomplished` or `not_accomplished`.
 
 The built-in Codex final-review containment requires a Codex CLI whose `codex exec` supports `--sandbox read-only`, `--ephemeral`, `--ignore-user-config`, and `--ignore-rules`. Goldfish runs that command with a fresh auth-only temporary `CODEX_HOME`, so ambient user config, user MCP servers, hooks, installed plugins, and project trust state are not loaded; the standalone review clone therefore remains untrusted and its project `.codex` config, hooks, and rules are ignored. Authentication must work from `CODEX_API_KEY` or a regular non-linked `CODEX_HOME/auth.json`; provider settings or authentication that depend on other user-home files are incompatible with this containment mode. The adapter attests the effective argv and isolated-home policy before launch and fails closed when those requirements are unavailable or drift.
 
@@ -214,7 +214,7 @@ A completed run removes its disposable `runs/<id>/tmp/` tree and remaining g8ldf
 
 When `--tickets` selects a ticket whose dependencies are neither complete nor included in the selected set, g8ldfish fails before creating run state and lists the blocked selected ticket plus the missing dependency ids.
 
-Before scheduling the next batch, `g8ldfish run` asks the selected adapter to recover stale `In Progress` tickets when that adapter supports such recovery. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
+`In Progress` is not evidence of abandonment. Scheduling leaves other claims alone. If a worker disappears without recoverable evidence, confirm ownership and release the ticket in the tracker before resuming; there is no atomic claim check in the adapter contract. If a stale registered worker already wrote an already-integrated success result, g8ldfish repairs run state and moves the ticket to the adapter's integrated success status. If the worker only reached pre-integration success, g8ldfish does not promote it to done from the result shape alone; recovery must re-enter the completion-report path, integrate the worker commit, and pass integration verification first.
 
 **Use cases:**
 
@@ -557,7 +557,7 @@ Inside `.g8ldfish/internal/worker/`:
 
 | File                  | Purpose                                                                                                   |
 |-----------------------|-----------------------------------------------------------------------------------------------------------|
-| `lessons_learned.md`  | Reusable worker-to-worker notes injected into later worker prompts                                        |
+| `lessons_learned.md`  | Coordinator history, not injected into worker prompts                                                    |
 | `research/summary.md` | Shared execution-facing research summary written by Research tickets                                      |
 | `temp/`               | Per-worker temporary changelog, lesson, and timeout-wrap-up files before g8ldfish archives or merges them |
 
@@ -573,7 +573,7 @@ Ticket-manager-specific project overrides live in `.g8ldfish/internal/adapters/t
 
 ## Adapter Skill Contract
 
-g8ldfish executes ticket manager work through adapter operations. For each operation, g8ldfish writes a request JSON and then either runs an optional adapter-owned `operations.sh` from `adapters/ticket_managers/<adapter>/` or asks the selected coding-agent adapter to perform the operation from `adapters/ticket_managers/<adapter>/AGENTS.md`. Adapter-specific commands and state details stay inside the selected adapter folder; g8ldfish core validates the same response contract in both paths.
+g8ldfish executes ticket manager work through adapter operations. For each operation, g8ldfish writes a request JSON and then either runs an optional adapter-owned `operations.sh` from `adapters/ticket_managers/<adapter>/` or, only with explicit `--dangerous` worker authorization, asks the selected coding-agent adapter to perform the operation from `adapters/ticket_managers/<adapter>/AGENTS.md`. Without `--dangerous`, adapters that have no `operations.sh` (Jira, ClickUp, GitHub Projects) are refused rather than given an unsandboxed agent. `VERIFY_CMD` runs in host Bash, so trust the project before running it. Adapter-specific commands and state details stay inside the selected adapter folder; g8ldfish core validates the same response contract in both paths.
 
 For every adapter operation, g8ldfish writes a request JSON object with:
 

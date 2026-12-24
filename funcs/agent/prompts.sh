@@ -10,8 +10,6 @@
 # shellcheck source=funcs/prompts.sh
 source "$ORCHESTRATOR_DIR/funcs/prompts.sh"
 
-# Worker, verifier, synthesis, reevaluation, and recovery prompt builders.
-
 _prompt_append_project_context_metadata() {
   local metadata_file="$(_shared_project_context_metadata_file)"
   printf '\n\n## Project Context Metadata\n\n'
@@ -49,7 +47,6 @@ _prompt_append_spec_references() {
   _prompt_append_reference_index 'Product Spec References' "$(_shared_spec_references_index_file)"
 }
 
-# ── Scratchpad Rendering ──────────────────────────────────────────────────────
 # Scratchpad content is useful context, but workers may see only their own
 # notes and notes from declared dependencies. Binary or non-UTF-8 artifacts
 # stay as on-disk references so prompt construction cannot fail on proof files.
@@ -105,9 +102,6 @@ _scratchpad_prompt_context() {
   ' "$ticket_file")
 }
 
-# ── Worker Prompt ─────────────────────────────────────────────────────────────
-# Main implementation/verification worker prompt. Keep the generic worker role
-# in prompts/worker/WORKER.md and append concrete run state here.
 _write_worker_prompt() {
   local ticket_file="$1" prompt_file="$2" agent_changelog_file="$3" agent_lessons_file="$4" completion_report_file="$5"
   local attempt="${6:-1}" retry_mode="${7:-fresh}" previous_result_file="${8:-}" execution_phase="${9:-implement}"
@@ -116,9 +110,6 @@ _write_worker_prompt() {
   local spec_file="$(_shared_spec_file)"
   local research_file="$(_shared_research_file)"
   local synthesis_file
-  local adapter_guide_file="${SELECTED_ADAPTER_GUIDE_FILE:-}"
-  local adapter_config_template="${SELECTED_ADAPTER_CONFIG_TEMPLATE:-}"
-  local adapter_runtime_config="${SELECTED_ADAPTER_RUNTIME_CONFIG_FILE:-}"
   local adapter_runtime_notes=""
   local ticket_id
   local is_research_ticket ticket_scratchpad_dir ticket_temp_root ticket_gradle_user_home ticket_android_user_home runtime_lock_dir
@@ -236,21 +227,10 @@ _write_worker_prompt() {
     _scratchpad_prompt_context "$ticket_file"
     printf '\n\n## Ticket Adapter\n\n'
     printf 'Selected adapter: `%s`\n\n' "${SELECTED_ADAPTER:-$ADAPTER}"
-    if [[ -f "$adapter_guide_file" ]]; then
-      printf '### Adapter Guide\n\n'
-      cat "$adapter_guide_file"
-    fi
-    if [[ -f "$adapter_config_template" ]]; then
-      printf '\n\n### Adapter Config Template\n\n'
-      cat "$adapter_config_template"
-    fi
-    if [[ -f "$adapter_runtime_config" ]]; then
-      printf '\n\n### Project Adapter Override Keys\n\n'
-      _config_redacted_file "$adapter_runtime_config"
-    fi
+    printf 'The coordinator owns tracker reads and writes. Do not run tracker commands or edit tracker state.\n'
     adapter_runtime_notes="$(_worker_adapter_runtime_notes)"
     if [[ -n "${adapter_runtime_notes//[[:space:]]/}" ]]; then
-      printf '\n\n### Runtime Adapter Notes\n\n'
+      printf '\n### Runtime Adapter Notes\n\n'
       printf '%s\n' "$adapter_runtime_notes"
     fi
     printf '\n\n'
@@ -287,9 +267,6 @@ _write_worker_prompt() {
     '__EXECUTION_PHASE__' "$execution_phase"
 }
 
-# ── Synthesis Prompt ──────────────────────────────────────────────────────────
-# Research synthesis prompt. It converts completed research context into an
-# implementation brief for later tickets without editing tracked source files.
 _write_synthesis_prompt() {
   local ticket_file="$1" prompt_file="$2" synthesis_file="$3"
 
@@ -321,9 +298,6 @@ _write_synthesis_prompt() {
   _prompt_append_progress_markers "$prompt_file" 'synthesize'
 }
 
-# ── Verification Prompt ───────────────────────────────────────────────────────
-# Independent verifier prompt. It should prove or falsify the completed ticket
-# result without taking over broad implementation work.
 _write_verify_prompt() {
   local result_file="$1" prompt_file="$2" verify_report_file="$3"
   local candidate_sha ticket_id attempt verifier_temp_root
@@ -367,7 +341,6 @@ _write_verify_prompt() {
   _prompt_append_progress_markers "$prompt_file" 'verify'
 }
 
-# ── Run Reevaluation Prompt ───────────────────────────────────────────────────
 # Final run-level spec check after ticket integration. This is deliberately
 # stricter than per-ticket success because the overall goal can still be missed.
 _write_spec_reevaluation_prompt() {
@@ -421,7 +394,6 @@ _write_spec_reevaluation_prompt() {
   _prompt_append_progress_markers "$prompt_file" 'reevaluate'
 }
 
-# ── Batch Scheduling Prompt ───────────────────────────────────────────────────
 _write_batch_assessment_prompt() {
   local prompt_file="$1" candidates_file="$2" assessment_json_file="$3"
 
@@ -457,9 +429,6 @@ _write_batch_assessment_prompt() {
   _prompt_append_progress_markers "$prompt_file" 'batch_assess'
 }
 
-# ── Recovery Prompt ───────────────────────────────────────────────────────────
-# Recovery assessment prompt used only when final reevaluation finds a real gap.
-# It decides whether one automatic child run is safe or manual review is needed.
 _write_recovery_prompt() {
   local prompt_file="$1" recovery_json_file="$2" recovery_plan_file="$3" spec_reevaluation_json_file="$4" processed_json="$5" failed_json="$6" blocked_json="$7"
 

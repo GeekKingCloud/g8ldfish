@@ -3,7 +3,6 @@
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-# ── Prompt Asset Resolution ───────────────────────────────────────────────────
 _prompt_repo_file() {
   local relative_path="$1"
   local prompt_file="$ORCHESTRATOR_DIR/$relative_path"
@@ -12,9 +11,6 @@ _prompt_repo_file() {
   printf '%s\n' "$prompt_file"
 }
 
-# ── Prompt File Assembly ──────────────────────────────────────────────────────
-# Stable instructions live in markdown assets. Shell callers append only runtime
-# paths, JSON snippets, and other generated context.
 _prompt_write_base_file() {
   local output_file="$1" relative_path="$2"
   cat "$(_prompt_repo_file "$relative_path")" > "$output_file"

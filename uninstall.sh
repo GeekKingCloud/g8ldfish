@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
 # uninstall.sh — Remove a local g8ldfish install
-#
-# Usage:
-#   g8ldfish uninstall
-#
-# Aliases: flush, purge
-#
-# ── Setup ─────────────────────────────────────────────────────────────────────
+
 set -euo pipefail
 
 INSTALL_DIR="$HOME/g8ldfish"
 BIN_DIR="$HOME/.local/bin"
-
-show_help() {
-  awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$0"
-}
 
 safe_arg() {
   printf '%s' "$1" |
@@ -23,11 +13,11 @@ safe_arg() {
     LC_ALL=C tr -d '\000-\010\013\014\015-\037\177'
 }
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h)
-      show_help
+      cat "$(dirname "${BASH_SOURCE[0]}")/funcs/help/uninstall.txt"
+      printf '\n'
       exit 0
       ;;
     -*)
@@ -41,7 +31,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Confirmation ──────────────────────────────────────────────────────────────
 confirmation_response() {
   local prompt="$1"
   local response="${G8LDFISH_UNINSTALL_CONFIRM_RESPONSE:-}"
@@ -64,7 +53,6 @@ printf '|               g8ldfish — uninstall                   |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
 
-# ── Remove launchers ──────────────────────────────────────────────────────────
 for _bin in g8ldfish goldfish gf g8; do
   if [[ -e "$BIN_DIR/$_bin" ]]; then
     rm "$BIN_DIR/$_bin"
@@ -80,7 +68,6 @@ for _bin in g8ldfish goldfish gf g8; do
   fi
 done
 
-# ── Remove install tree ───────────────────────────────────────────────────────
 # Project .g8ldfish folders are runtime data for user projects and are deliberately
 # left untouched by uninstall.
 confirm="$(confirmation_response "Remove g8ldfish install at $INSTALL_DIR? [y/N]: ")"

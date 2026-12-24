@@ -51,7 +51,6 @@ _restore_recoverable_proof_blocked_tickets() {
   ' "$state_file")
 }
 
-# ── Retry Phase Policy ────────────────────────────────────────────────────────
 _worker_retry_mode_for_reason() {
   local reason="$1" attempt="$2"
   case "$reason" in
@@ -318,9 +317,6 @@ _coding_agent_access_fix_prompt() {
   fi
 }
 
-# ── Result Recovery And Fallbacks ─────────────────────────────────────────────
-# When a worker exits badly, g8ldfish still tries to preserve enough structured
-# evidence to retry safely without pretending the ticket succeeded.
 _ensure_worker_result_file() {
   local result_file="$1" ticket_file="$2"
   local ticket_id ticket_title attempt phase log_file completion_report_file verification_contract_json completion_report_json summary recommended_next_step result_tmp
@@ -500,9 +496,6 @@ _latest_worker_result_snapshot() {
   printf '%s\n' "$latest_file"
 }
 
-# ── Worker Job Execution ──────────────────────────────────────────────────────
-# This owns one ticket attempt: launch, local verification, completion gate,
-# independent verification, and the result JSON consumed by orchestration.
 _proof_verify_worktree_is_immutable() {
   local worktree="$1" expected_sha="$2" actual_sha status_text
   actual_sha="$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)"
@@ -1182,13 +1175,11 @@ _execute_worker_job() {
   mv "$result_tmp" "$result_file"
 }
 
-# ── Success Handling ──────────────────────────────────────────────────────────
 _handle_worker_success() {
   local ticket_id="$1"
   _adapter_operation_clear_ticket_failures "$ticket_id"
 }
 
-# ── Follow-Up Comment Text ────────────────────────────────────────────────────
 _result_manual_follow_up_guidance() {
   local reason="${1:-}" block_classification="${2:-}" next_step="${3:-}"
   case "$block_classification:$reason:$next_step" in
@@ -1347,7 +1338,6 @@ _independent_verify_blocked_comment() {
   '
 }
 
-# ── Blocked And Failed Result Handling ────────────────────────────────────────
 _handle_worker_blocked() {
   local ticket_id="$1" reason="$2" result_file="${3:-}"
   local actor="" ready_status backlog_status
@@ -1452,7 +1442,6 @@ _handle_worker_failure() {
   fi
 }
 
-# ── Batch Runtime Locks ───────────────────────────────────────────────────────
 # Runtime/proof tickets are deliberately serialized so workers do not contend
 # for device, browser, server, or other target-runtime proof resources.
 _ticket_requires_runtime_lock() {
@@ -1490,7 +1479,6 @@ _select_runtime_locked_batch_json() {
   printf '%s\n' "$selected_json"
 }
 
-# ── Conflict Lane Assessment ──────────────────────────────────────────────────
 # Agent assessment can narrow parallel batches, but shell validates the JSON and
 # falls back to deterministic runtime-lock selection if assessment is unusable.
 _batch_candidate_snapshot_json() {
@@ -1724,10 +1712,9 @@ _worker_batch_activity_stop() {
   _activity_restore_traps
 }
 
-# ── Main Orchestration Loop ───────────────────────────────────────────────────
 _run_orchestration() {
-  local tickets_csv="$1" max_parallel="$2"
-  local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status recovered_count
+  local tickets_csv="$1" max_parallel="$2" scoped="$3"
+  local tickets_json pending_json completed_json implementation_ready_json failed_json blocked_json summary_status
   local scheduled_proof_repair_ids scheduled_proof_repair_id scheduled_proof_repair_actor unscheduled_proof_blocked_ids
   local capability_preflight_json capability_preflight_status
   local base_sha ready_now_json research_now_json batch_json assessment_json
@@ -1738,9 +1725,6 @@ _run_orchestration() {
   local pending_count batch_number in_progress_status ready_status backlog_status integrated_success_status
   local integration_data=() integration_output batch_ids=() pids=() result_files=() worker_ticket_ids=() worker_done_files=() line
 
-  # Refresh adapter state and build the pending queue before touching
-  # integration worktrees. Stale ticket repair is adapter-owned, but the queue
-  # shape from this point forward is g8ldfish's canonical ticket schema.
   if ! in_progress_status="$(_adapter_operation_in_progress_status)"; then
     [[ -z "$in_progress_status" ]] || printf '%s\n' "$in_progress_status"
     return 1
@@ -1765,12 +1749,6 @@ _run_orchestration() {
   if [[ "$adapter_sync_recovered_count" -gt 0 ]]; then
     _run_logf 'Recovered %s completed ticket-manager status synchronization(s).' "$adapter_sync_recovered_count"
   fi
-  _run_logf 'Checking adapter for stale %s tickets...' "$in_progress_status"
-  if ! recovered_count="$(_adapter_operation_recover_stale_in_progress_tickets)"; then
-    [[ -z "$recovered_count" ]] || printf '%s\n' "$recovered_count"
-    return 1
-  fi
-  _run_logf 'Recovered %s stale ticket(s).' "$recovered_count"
   _restore_recoverable_proof_blocked_tickets
   scheduled_proof_repair_ids="$(_state_scheduled_ticket_proof_auto_repair_ids)"
   if [[ "$(printf '%s\n' "$scheduled_proof_repair_ids" | jq 'length')" -gt 0 ]]; then
@@ -1785,7 +1763,12 @@ _run_orchestration() {
     [[ -z "$tickets_json" ]] || printf '%s\n' "$tickets_json"
     return 1
   fi
-  pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
+  if [[ "$scoped" == true && -z "$tickets_csv" ]]; then
+    # A recorded empty cohort must not inherit newly Ready work.
+    pending_json='[]'
+  else
+    pending_json="$(_ready_ticket_ids "$tickets_json" "$tickets_csv")"
+  fi
   pending_json="$(_pending_prioritize_scheduled_proof_repairs "$pending_json" "$scheduled_proof_repair_ids")"
   unscheduled_proof_blocked_ids='[]'
   if [[ -f "$(_run_state_file)" ]]; then
@@ -1905,8 +1888,6 @@ _run_orchestration() {
   done < <(printf '%s\n' "$pending_json" | jq -r '.[]' | tr -d '\r')
   _write_run_metadata
 
-  # Scheduling loop: repeatedly select dependency-ready tickets, narrow them to
-  # a conflict-safe batch, launch workers, then fold results back into state.
   while [[ "$(printf '%s\n' "$pending_json" | jq 'length')" -gt 0 ]]; do
     _run_logf 'Scheduling pass: %s ticket(s) still pending.' "$(printf '%s\n' "$pending_json" | jq 'length')"
     ready_now_json='[]'
@@ -1983,8 +1964,6 @@ _run_orchestration() {
     worker_ticket_ids=()
     worker_done_files=()
     mkdir -p "$RUN_DIR/tmp/worker-status"
-    # Each worker is marked in-progress before launch. Result files are
-    # reconciled after the whole batch exits.
     for ticket_id in "${batch_ids[@]}"; do
       ticket_file="$RUN_DIR/tickets/${ticket_id}.json"
       result_file="$RUN_DIR/results/${ticket_id}.json"

@@ -1,0 +1,6 @@
+uninstall.sh — Remove a local g8ldfish install
+
+Usage:
+  g8ldfish uninstall
+
+Aliases: flush, purge

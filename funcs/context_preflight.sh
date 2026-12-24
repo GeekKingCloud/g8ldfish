@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # context_preflight.sh — verify scan/spec context before worker orchestration
 
-# ── Context State ────────────────────────────────────────────────────────────
 _context_file_matches_example() {
   local file="$1" example_file="$2"
   [[ -s "$file" && -f "$example_file" ]] && cmp -s "$file" "$example_file"
@@ -45,7 +44,6 @@ _context_spec_status() {
   printf 'ready\n'
 }
 
-# ── Canonical Defaults ───────────────────────────────────────────────────────
 _context_write_greenfield_project_context() {
   local context_file analysis_file metadata_file temp_context temp_analysis temp_metadata
   context_file="$(_shared_project_context_file)"
@@ -149,7 +147,6 @@ EOF
   mv "$temp_spec" "$spec_file"
 }
 
-# ── Interactive Collection ───────────────────────────────────────────────────
 _context_preflight_collect_sources() {
   local label="$1" stage="$2" first_prompt="$3" hint resolved_path
   local -a sources=()
@@ -178,7 +175,6 @@ _context_preflight_run_command() {
   "${BASH:-bash}" "$ORCHESTRATOR_DIR/${command_name}.sh" --g8ldfish-internal-run-preflight --quiet "$@" "$PROJECT_ROOT"
 }
 
-# ── Run Preflight ────────────────────────────────────────────────────────────
 _run_context_preflight() {
   local context_status spec_status source
   local -a context_sources=("${run_scan_inputs[@]}") spec_sources=("${run_spec_inputs[@]}") args=()
@@ -195,7 +191,7 @@ _run_context_preflight() {
   fi
 
   if [[ "$context_status" != 'ready' && "${#context_sources[@]}" -eq 0 ]]; then
-    if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
+    if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' ]] || ! _stdin_is_tty; then
       _error "Project context is $context_status. Pass 'g8ldfish run --scan SOURCE', or run g8ldfish run interactively and choose greenfield context."
     fi
     mapfile -t context_sources < <(_context_preflight_collect_sources 'Project Context' 'scan' "Project context is $context_status. Point me toward current-state source material, or leave blank for a greenfield project.")
@@ -222,7 +218,7 @@ _run_context_preflight() {
   fi
 
   if [[ "$spec_status" != 'ready' && "${#spec_sources[@]}" -eq 0 ]]; then
-    if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' || ! _stdin_is_tty ]]; then
+    if [[ "${ORCHESTRATOR_JSON:-false}" == 'true' ]] || ! _stdin_is_tty; then
       _error "Product spec is $spec_status. Pass 'g8ldfish run --spec SOURCE', or run g8ldfish run interactively and choose the ticket queue as the source of truth."
     fi
     mapfile -t spec_sources < <(_context_preflight_collect_sources 'Product Spec' 'spec' "Product spec is $spec_status. Point me toward future-state product/spec material, or leave blank to use the ticket queue as the source of truth.")

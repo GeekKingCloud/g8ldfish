@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # stale_attempt_recovery.sh — recover completed worker attempts from stale process records
 
-# ── Stale Process Record Discovery ────────────────────────────────────────────
 _stale_attempt_record_for_file_json() {
   local record_file="$1"
   [[ -f "$record_file" ]] || return 1
@@ -37,7 +36,6 @@ _stale_attempt_records_for_runs_json() {
   printf '%s\n' "$records_json"
 }
 
-# ── Record-Derived Ticket Identity ────────────────────────────────────────────
 _stale_attempt_ticket_id_from_record() {
   local record_json="$1" run_id output_file agent_id base
 
@@ -61,7 +59,6 @@ _stale_attempt_ticket_id_from_record() {
   fi
 }
 
-# ── Completion Evidence Gates ─────────────────────────────────────────────────
 # Recovery may rebuild missing result files, but it only promotes success when
 # the worker report, commit, and integration evidence are all present.
 _stale_attempt_attempt_from_record() {
@@ -261,7 +258,6 @@ _stale_attempt_result_commits_are_proven() {
   git -C "$PROJECT_ROOT" merge-base --is-ancestor "$integrated_commit_sha" "$integration_branch" >/dev/null 2>&1
 }
 
-# ── Recovered Result Writes ───────────────────────────────────────────────────
 _stale_attempt_contract_snapshot_json() {
   local run_dir="$1" ticket_id="$2" attempt="$3" state_file snapshot_file snapshot_oid recorded_oid verification_contract execution_policy
   state_file="$run_dir/state.json"
@@ -386,7 +382,6 @@ _stale_attempt_write_failure_result() {
   _state_record_recovery "$ticket_id" 'failed' "$reason" "$summary" '' ''
 }
 
-# ── Record Recovery Flow ──────────────────────────────────────────────────────
 _stale_attempt_recover_record_json() {
   local record_json="$1"
   local run_id run_dir previous_run_id previous_run_dir previous_integration_branch previous_integration_dir
@@ -629,7 +624,6 @@ _stale_attempt_recover_record_json() {
   _stale_attempt_restore_context "$previous_run_id" "$previous_run_dir" "$previous_integration_branch" "$previous_integration_dir"
 }
 
-# ── Recovery Context Restoration ──────────────────────────────────────────────
 _stale_attempt_restore_context() {
   local previous_run_id="$1" previous_run_dir="$2" previous_integration_branch="$3" previous_integration_dir="$4"
 

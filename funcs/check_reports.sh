@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # check_reports.sh — deterministic diagnosis and bounded check recovery helpers
 
-# ── Run Selection ─────────────────────────────────────────────────────────────
 _check_normalize_run_selector() {
   local selector="${1:-latest}"
   case "$selector" in
@@ -30,7 +29,6 @@ _check_run_selector() {
   printf '%s\n' "$selector"
 }
 
-# ── Deterministic Next Steps ──────────────────────────────────────────────────
 # `g8ldfish check` may include agent-written diagnosis, but the command
 # recommendations stay deterministic so JSON consumers get predictable actions.
 _check_issue_next_step() {
@@ -130,7 +128,6 @@ _check_completed_review_command() {
   fi
 }
 
-# ── Run Report Assembly ───────────────────────────────────────────────────────
 _check_issue_recommended_fix() {
   local issue_json="$1" reason category
 
@@ -467,7 +464,6 @@ _check_next_steps_json() {
   printf '%s\n' "$steps_json"
 }
 
-# ── Canonical Diagnostic Artifacts ───────────────────────────────────────────
 _check_canonical_regular_file_is_safe() {
   local file="$1" expected_root="$2"
 
@@ -789,7 +785,6 @@ _check_report_json() {
     }'
 }
 
-# ── Ticket Evidence Collection ────────────────────────────────────────────────
 _check_ticket_log_files_json() {
   local run_id="$1" ticket_id="$2" run_dir
 
@@ -1007,7 +1002,6 @@ _check_ticket_report_json() {
     }'
 }
 
-# ── Check Report Storage ──────────────────────────────────────────────────────
 _check_reports_root() {
   local run_id="$1"
   local root
@@ -1425,7 +1419,6 @@ _check_ensure_deterministic_report_json() {
     }'
 }
 
-# ── Bounded Fix Dispatch ──────────────────────────────────────────────────────
 _check_fix_snapshot_json() {
   local report_json="$1"
 
@@ -1757,7 +1750,6 @@ _check_run_bounded_fix_json() {
     }'
 }
 
-# ── Output Rendering ──────────────────────────────────────────────────────────
 _check_human_run_status() {
   case "${1:-}" in
     completed) printf 'completed' ;;

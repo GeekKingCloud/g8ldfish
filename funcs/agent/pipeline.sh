@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # pipeline.sh — worker execution pipeline helpers for g8ldfish agents
 
-# Result summarization, report collection, verification, and synthesis flow helpers.
-
-# ── Result Classification Text ────────────────────────────────────────────────
 _result_summary_for_reason() {
   local reason="$1" phase="${2:-implement}"
   case "$reason" in
@@ -61,7 +58,6 @@ _recommended_next_step_for_reason() {
   esac
 }
 
-# ── Worker Report Collection ──────────────────────────────────────────────────
 _append_worker_report() {
   local shared_file="$1" report_file="$2" ticket_id="$3" ticket_title="$4"
   [[ -s "$report_file" ]] || return 0
@@ -112,7 +108,6 @@ _collect_worker_reports() {
   mv "$result_file.tmp" "$result_file"
 }
 
-# ── Deterministic Verification Commands ───────────────────────────────────────
 # VERIFY_CMD remains shell-owned: workers can report proof, but g8ldfish decides
 # whether local/integration verification passed.
 _verify_cmd_timeout_seconds() {
@@ -142,14 +137,13 @@ _run_integration_verify() {
   if [[ -n "$VERIFY_CMD" && "$VERIFY_CMD" != "true" ]]; then
     timeout_seconds="$(_verify_cmd_timeout_seconds)"
     (
-      cd "$integration_dir"
+      cd "$integration_dir" || exit 1
       _timeout_wrap "$timeout_seconds" "${BASH:-bash}" -c "$VERIFY_CMD"
-    )
+    ) >> "$RUN_DIR/logs/integration.log" 2>&1
     return $?
   fi
 }
 
-# ── Quality Review ────────────────────────────────────────────────────────────
 _quality_review_add_reason_json() {
   local reasons_json="$1" reason="$2"
   jq -nc --argjson reasons "$reasons_json" --arg reason "$reason" '$reasons + [$reason] | unique'
@@ -158,7 +152,7 @@ _quality_review_add_reason_json() {
 _quality_review_medium_reasons_json() {
   local ticket_file="$1" result_file="$2"
   local size priority labels disciplines combined_text attempt verification_contract_json reasons_json='[]'
-  local assigned_base_sha candidate_sha changed_paths='' changed_range_available='true'
+  local assigned_base_sha candidate_sha worker branch repo="$PROJECT_ROOT" changed_paths='' changed_range_available='false'
 
   size="$(jq -r '.size // "M"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
   priority="$(jq -r '.priority // "P2"' "$ticket_file" | tr '[:lower:]' '[:upper:]')"
@@ -170,12 +164,19 @@ _quality_review_medium_reasons_json() {
   verification_contract_json="$(jq -c '.verification_contract // {}' "$result_file" 2>/dev/null || printf '{}')"
   assigned_base_sha="$(jq -r '.assigned_base_sha // empty' "$result_file")"
   candidate_sha="$(jq -r '.candidate_sha // .commit_sha // .assigned_base_sha // empty' "$result_file")"
-  if [[ -n "$assigned_base_sha" && -n "$candidate_sha" ]]; then
-    if ! changed_paths="$(git -C "$PROJECT_ROOT" diff --name-only "$assigned_base_sha" "$candidate_sha" 2>/dev/null)"; then
-      changed_range_available='false'
+  # The coordinator has not imported this commit yet. Only trust the assigned checkout.
+  worker="$(jq -r '.worktree // empty' "$result_file")"
+  if [[ -n "$worker" ]]; then
+    branch="$(jq -r '.branch // empty' "$result_file")"
+    repo=''
+    if _worktree_matches_assignment "$RUN_ID" "$worker" "$branch" &&
+        [[ "$(git -C "$worker" rev-parse --verify HEAD 2>/dev/null)" == "$candidate_sha" ]]; then
+      repo="$worker"
     fi
-  else
-    changed_range_available='false'
+  fi
+  if [[ -n "$repo" && -n "$assigned_base_sha" && -n "$candidate_sha" ]] &&
+      changed_paths="$(git -c core.quotePath=false -C "$repo" diff --no-renames --name-only "$assigned_base_sha" "$candidate_sha" -- 2>/dev/null)"; then
+    changed_range_available='true'
   fi
 
   if [[ "$attempt" -gt 1 ]]; then
@@ -193,22 +194,22 @@ _quality_review_medium_reasons_json() {
   if printf '%s\n' "$verification_contract_json" | jq -e '(.required // false) or ((.completion_mode // "") == "target_runtime_required") or (((.required_proof // []) | length) > 0)' >/dev/null 2>&1; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'verification_contract')"
   fi
-  if printf '%s\n' "$disciplines" | grep -Eqi '(^| )(frontend|ui|ux|security|qa|review|ops|devops|platform|runtime|infra|infrastructure)($| )'; then
+  if grep -Eqi '(^| )(frontend|ui|ux|security|qa|review|ops|devops|platform|runtime|infra|infrastructure)($| )' <<< "$disciplines"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'discipline_risk')"
   fi
-  if printf '%s\n' "$combined_text" | grep -Eqi '(frontend|front-end|ui|user interface|css|layout|responsive|component|button|form|modal|screen|view)'; then
+  if grep -Eqi '(frontend|front-end|(^|[^[:alnum:]])ui([^[:alnum:]]|$)|user interface|css|layout|responsive|component|button|form|modal|screen|view)' <<< "$combined_text"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'ui_surface')"
   fi
-  if printf '%s\n' "$combined_text" | grep -Eqi '(shell|bash|powershell|cmd\.exe|command|delete|remove|cleanup|clean|rm -rf|chmod|chown|archive|process|pid|signal)'; then
+  if grep -Eqi '(shell|bash|powershell|cmd\.exe|command|delete|remove|cleanup|clean|rm -rf|chmod|chown|archive|process|pid|signal)' <<< "$combined_text"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'shell_or_cleanup_surface')"
   fi
-  if printf '%s\n' "$combined_text" | grep -Eqi '(auth|token|secret|credential|permission|session|env|config|dependency|package|lockfile|install|network|webhook|cors|csrf|xss|sql|injection|path traversal|ssrf|redirect|deserial|eval)'; then
+  if grep -Eqi '(auth|token|secret|credential|permission|session|env|config|dependency|package|lockfile|install|network|webhook|cors|csrf|xss|sql|injection|path traversal|ssrf|redirect|deserial|eval)' <<< "$combined_text"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'security_or_config_surface')"
   fi
-  if printf '%s\n' "$combined_text" | grep -Eqi '(browser|device|server|runtime|android|ios|windows|macos|linux|daemon|service|background|desktop|mobile|electron|chrome|firefox)'; then
+  if grep -Eqi '(browser|device|server|runtime|android|ios|windows|macos|linux|daemon|service|background|desktop|mobile|electron|chrome|firefox)' <<< "$combined_text"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'runtime_surface')"
   fi
-  if [[ -n "$changed_paths" ]] && printf '%s\n' "$changed_paths" | grep -Eqi '(^|/)(auth|security|permissions?|config|scripts?|install|update|uninstall|cleanup|runtime)(/|\.|$)|\.(sh|bash|ps1|cmd|bat)$|(^|/)(package(-lock)?\.json|[^/]*lock[^/]*|\.github/workflows/)'; then
+  if [[ -n "$changed_paths" ]] && grep -Eqi '(^|/)(auth|security|permissions?|config|scripts?|install|update|uninstall|cleanup|runtime)(/|\.|$)|\.(sh|bash|ps1|cmd|bat)$|(^|/)(package(-lock)?\.json|[^/]*lock[^/]*|\.github/workflows/)' <<< "$changed_paths"; then
     reasons_json="$(_quality_review_add_reason_json "$reasons_json" 'changed_surface_risk')"
   fi
   if [[ "$changed_range_available" != 'true' ]]; then
@@ -386,7 +387,6 @@ _run_quality_review() {
   return "$review_rc"
 }
 
-# ── Independent Verification ──────────────────────────────────────────────────
 _should_run_independent_verify() {
   local ticket_file="$1" result_file="$2" decision_json="${3:-}"
   [[ -n "$decision_json" ]] || decision_json="$(_post_worker_gate_decision_json "$ticket_file" "$result_file")"
@@ -601,7 +601,6 @@ _run_independent_verify() {
   rm -f "$verifier_timeout_meta_input_file"
 }
 
-# ── Synthesis Step ────────────────────────────────────────────────────────────
 _run_synthesis_step() {
   local ticket_file="$1" worktree="$2"
   local ticket_id ticket_title prompt_file log_file synthesis_file synthesis_agent_id synthesis_rc integration_sha synthesis_branch synthesis_worktree

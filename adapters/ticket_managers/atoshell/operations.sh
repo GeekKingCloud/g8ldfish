@@ -3,7 +3,6 @@
 
 set -euo pipefail
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 request_file="${ORCHESTRATOR_ADAPTER_REQUEST_FILE:?missing adapter request file}"
 output_file="${ORCHESTRATOR_ADAPTER_OUTPUT_FILE:?missing adapter output file}"
 project_root="${ORCHESTRATOR_PROJECT_ROOT:?missing project root}"
@@ -16,7 +15,6 @@ cleanup_temp_files() {
 }
 trap cleanup_temp_files EXIT
 
-# ── Response Helpers ──────────────────────────────────────────────────────────
 write_response() {
   printf '%s\n' "$1" > "$output_file"
 }
@@ -26,7 +24,6 @@ write_failure() {
   jq -nc --arg error "$message" '{ok:false,error:$error}' > "$output_file"
 }
 
-# ── Atoshell Command Resolution ────────────────────────────────────────────────
 path_entry_as_shell_path() {
   local entry="$1"
   if command -v cygpath >/dev/null 2>&1; then
@@ -75,7 +72,6 @@ atoshell_cmd="$(find_atoshell_command)" || {
   exit 1
 }
 
-# ── Atoshell Invocation ────────────────────────────────────────────────────────
 run_atoshell_capture() {
   local stdout_file="${output_file}.stdout.$$"
   local stderr_file="${output_file}.stderr.$$"
@@ -140,7 +136,6 @@ run_atoshell_mutation() {
   fi
 }
 
-# ── Payload Helpers ───────────────────────────────────────────────────────────
 actor_args_from_payload() {
   local actor
   actor="$(jq -r '.payload.actor // empty' "$request_file")"
@@ -165,7 +160,6 @@ state_root_json() {
   printf '%s\n' "$state_root"
 }
 
-# ── Operations ────────────────────────────────────────────────────────────────
 operation="$(jq -r '.operation // empty' "$request_file")"
 cd "$project_root"
 

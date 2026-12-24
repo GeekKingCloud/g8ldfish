@@ -1,0 +1,8 @@
+spec.sh — Internal future-state context aggregation pipeline
+
+Internal options:
+  --g8ldfish-internal-source <path-or-hint>  Add future-state source material
+Options (Output):
+  --json|-j      Emit machine-readable output
+  --quiet|-q     Suppress human-readable output
+  --help|-h      Show spec usage help and exit

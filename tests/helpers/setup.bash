@@ -1,6 +1,5 @@
 # setup.bash — shared Bats fixture helpers for g8ldfish unit tests
 
-# ── Temporary Roots ───────────────────────────────────────────────────────────
 setup_temp_test_root() {
   export TEST_ROOT="${TEST_ROOT:-$(mktemp -d)}"
 }
@@ -9,8 +8,6 @@ teardown_temp_test_root() {
   [[ -n "${TEST_ROOT:-}" ]] && rm -rf "$TEST_ROOT"
 }
 
-# ── Mock Command Path ─────────────────────────────────────────────────────────
-# Tests put fake commands first on PATH instead of modifying project config.
 setup_mock_command_path() {
   export TEST_ORIGINAL_PATH="${TEST_ORIGINAL_PATH:-$PATH}"
   export TEST_BIN_ROOT="${TEST_BIN_ROOT:-$TEST_ROOT/mockbin}"
@@ -32,7 +29,6 @@ write_mock_command() {
   chmod +x "$TEST_BIN_ROOT/$name"
 }
 
-# ── Cross-Shell Path Normalization ────────────────────────────────────────────
 normalize_logged_path() {
   local path="${1:-}"
   [[ -n "$path" ]] || {
@@ -49,7 +45,6 @@ normalize_logged_path() {
   fi
 }
 
-# ── Uninstall Confirmation Control ────────────────────────────────────────────
 set_uninstall_confirmation_response() {
   export G8LDFISH_UNINSTALL_CONFIRM_RESPONSE="$1"
 }
@@ -58,10 +53,6 @@ clear_uninstall_confirmation_response() {
   unset G8LDFISH_UNINSTALL_CONFIRM_RESPONSE
 }
 
-# ── Fixture Project Bootstrap ─────────────────────────────────────────────────
-# The default fixture is a real git project with g8ldfish initialized against stub
-# ticket-manager and coding-agent adapters. Individual tests can replace the
-# worker body while preserving the same project/runtime layout.
 setup_test_repo() {
   export TEST_ROOT
   TEST_ROOT="$(mktemp -d)"
@@ -220,7 +211,6 @@ SCRIPT
   cd "$PROJECT_ROOT"
 }
 
-# ── Fixture Teardown ──────────────────────────────────────────────────────────
 # Remove worktrees through git before deleting TEST_ROOT so failed tests do not
 # leave stale worktree registrations in the temporary repository.
 teardown_test_repo() {
@@ -242,12 +232,9 @@ teardown_test_repo() {
   rm -rf "$TEST_ROOT"
 }
 
-# ── Stub Adapter Ticket Store ─────────────────────────────────────────────────
 write_backlog() {
   local payload tickets_json
   payload="$(cat)"
-  # Test fixtures can be concise, but the adapter-facing ticket list should
-  # mirror the canonical ticket schema that g8ldfish consumes.
   source "$ORCHESTRATOR_REPO/funcs/tickets.sh"
   tickets_json="$(printf '%s\n' "$payload" | jq -c '.tickets // []' | _normalize_ticket_json | _sort_ticket_array)"
   mkdir -p "$(dirname "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE")"
@@ -270,7 +257,6 @@ adapter_ticket_comments_text() {
   ' "$ORCHESTRATOR_TEST_ADAPTER_STORE_FILE"
 }
 
-# ── Worker Shim ───────────────────────────────────────────────────────────────
 # Tests provide only the body that differs. The shim preserves g8ldfish's phase
 # contracts by supplying default adapter, reevaluation, recovery, and completion
 # artifacts when a test does not explicitly own those phases.
@@ -430,9 +416,6 @@ EOF
   chmod +x "$G8LDFISH_TEST_REVIEW_WORKER_PATH"
 }
 
-# ── Managed Coding-Agent CLI Fixture ──────────────────────────────────────────
-# This fixture mimics a JSON-streaming managed agent with session resume support
-# so timeout steering and wrap-up paths can be tested without a real provider.
 setup_mock_coding_agent_cli() {
   export TEST_BIN_ROOT="${TEST_BIN_ROOT:-$TEST_ROOT/bin}"
   mkdir -p "$TEST_BIN_ROOT"

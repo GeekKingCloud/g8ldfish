@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
 # run.sh — Orchestrate ready tickets with short-lived workers
-#
-# Usage:
-#   g8ldfish run [options]
-#
-# Aliases: swim, execute
-#
-# Options:
-#   --rerun [RUN_ID|latest]   Restore the complete source cohort (default: latest)
-#   --scan <source>           Refresh current-state context; repeat for multiple sources
-#   --spec <source>           Refresh future-state context; repeat for multiple sources
-#   --backlog                 Promote every current Backlog ticket to Ready before cohort selection
-#   --parallel <n>            Maximum concurrent workers (1-5)
-#   --tickets <ids>           Comma-separated ticket ids to run
-#   --verify <level>          Verification level: low, medium, or heavy
-#   --dangerous               Auto-accept worker actions by forcing dangerous worker policy mode for this run
-# Options (Output):
-#   --json|-j                 Emit machine-readable output
-#   --quiet|-q                Suppress human-readable output
-#   --help|-h                 Show run usage help and exit
 
 # Execute the long-lived command from a private script snapshot. Bash can read
 # top-level source incrementally, so replacing the installed run.sh during a
@@ -61,7 +42,6 @@ fi
 # Parse the snapshotted command body before executing it.
 {
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 if [[ -n "${G8LDFISH_RUN_SNAPSHOT_FILE:-}" ]]; then
   _active_snapshot="${BASH_SOURCE[0]}"
@@ -85,7 +65,6 @@ ORCHESTRATOR_DIR="${G8LDFISH_RUN_SOURCE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested=''
 rerun_requested=''
 tickets_csv=''
@@ -179,7 +158,7 @@ while [[ $# -gt 0 ]]; do
       parallel_override_provided='true'
       shift 2 ;;
     --tickets)
-      [[ $# -lt 2 ]] && _error '--tickets requires a comma-separated ticket id list.'
+      [[ $# -ge 2 && "$2" =~ [^,[:space:]] ]] || _error '--tickets requires a comma-separated ticket id list.'
       tickets_csv="$2"
       tickets_override_provided='true'
       shift 2 ;;
@@ -206,7 +185,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help run
       exit 0 ;;
     --*)
       _error "Unknown option for run: $1" ;;
@@ -244,7 +223,6 @@ if [[ -n "$rerun_requested" && ( "$internal_retry_launch" == 'true' || "$interna
   _error '--rerun cannot be combined with internal retry or resume execution.'
 fi
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
 if [[ -n "$rerun_requested" ]]; then
@@ -278,6 +256,11 @@ _command_lock_enable_context_handoff
 if [[ "$internal_retry_launch" == 'true' ]]; then
   _clean_arm_retry_handoff_exit_guard
 fi
+if [[ "$dangerous_mode" == 'true' ]]; then
+  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
+  export ORCHESTRATOR_ACTIVE_POLICY_MODE
+fi
+
 _rerun_recover_incomplete_transactions
 if [[ "$internal_retry_launch" != 'true' ]]; then
   _clean_recover_incomplete_ticket_prep
@@ -316,6 +299,7 @@ elif [[ "$internal_retry_launch" == 'true' ]]; then
   ' >/dev/null 2>&1 || _error 'Retry launch is missing valid recorded execution settings.'
 fi
 if [[ -n "$execution_contract_json" ]]; then
+  tickets_override_provided='true'
   tickets_csv="$(printf '%s\n' "$execution_contract_json" | jq -r '.ticket_ids | join(",")')"
   max_parallel="$(printf '%s\n' "$execution_contract_json" | jq -r '.max_parallel')"
   VERIFICATION_LEVEL="$(printf '%s\n' "$execution_contract_json" | jq -r '.verification_level')"
@@ -394,6 +378,7 @@ elif [[ -n "$run_requested" && "$run_requested" != 'latest' && ! -d "$(_orchestr
   _error "Run id not found: $run_requested"
 fi
 
+_require_final_review_adapter
 _run_context_preflight
 
 _run_promote_current_backlog_tickets() {
@@ -467,12 +452,6 @@ if [[ "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.st
   _run_logf 'Recovered %s stale completed worker attempt(s) before starting run.' "$(printf '%s\n' "$stale_recovered_attempts_json" | jq '[.[]? | select(.status == "recovered")] | length')"
 fi
 
-if [[ -z "$execution_contract_json" && "$dangerous_mode" == 'true' ]]; then
-  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
-  export ORCHESTRATOR_ACTIVE_POLICY_MODE
-fi
-
-# ── Run orchestration ─────────────────────────────────────────────────────────
 _log 'Loading tickets from the selected adapter...'
 if ! initial_tickets_json="$(_adapter_operation_load_all_tickets)"; then
   [[ -n "${initial_tickets_json:-}" ]] && printf '%s\n' "$initial_tickets_json"
@@ -539,7 +518,7 @@ if [[ -n "$tickets_csv" ]]; then
 else
   _run_logf 'Starting orchestration (parallel=%s, verification=%s).' "$max_parallel" "$VERIFICATION_LEVEL"
 fi
-_run_orchestration "$tickets_csv" "$max_parallel"
+_run_orchestration "$tickets_csv" "$max_parallel" "$tickets_override_provided"
 if [[ -f "$RUN_DIR/capability-preflight.json" ]]; then
   SUMMARY_JSON="$(jq -c \
     --argjson stale_recovery "$stale_recovered_attempts_json" \

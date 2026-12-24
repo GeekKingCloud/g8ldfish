@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # contracts.sh — worker report and contract helpers for g8ldfish agents
 
-# Ticket contract parsing and completion/report gate helpers.
-
-# ── Ticket Markdown Readers ───────────────────────────────────────────────────
 # These deterministic readers are the fallback path when optional agent
 # assessment is unavailable or returns invalid output.
 _ticket_canonical_markdown_text() {
@@ -94,7 +91,6 @@ _ticket_markdown_list_items() {
   '
 }
 
-# ── Verification Contract Inference ───────────────────────────────────────────
 # Keep this conservative: inferred proof requirements can block PR readiness, so
 # ambiguous text should prefer explicit runtime/proof language over guesswork.
 _ticket_promises_live_platform_behavior() {
@@ -326,7 +322,6 @@ _ticket_verification_contract_json() {
   printf '%s\n' "$deterministic_contract_json"
 }
 
-# ── Execution Policy Inference ────────────────────────────────────────────────
 _ticket_execution_policy_json() {
   local ticket_file="$1"
   local description=""
@@ -406,7 +401,6 @@ _ticket_execution_policy_json() {
     }'
 }
 
-# ── Dependency Gate Inference ─────────────────────────────────────────────────
 _ticket_dependency_gates_json() {
   local ticket_file="$1"
   local description=""
@@ -445,7 +439,6 @@ _ticket_dependency_gate_for() {
   printf '%s\n' "$(_ticket_dependency_gates_json "$ticket_file")" | jq -r --arg id "$dependency_id" '.gates[$id] // "fully_complete"'
 }
 
-# ── Completion Report Parsing ─────────────────────────────────────────────────
 # Worker reports are validated as structured evidence; loose narrative text is
 # never enough to mark acceptance complete.
 _default_completion_report_json() {
@@ -500,7 +493,6 @@ _read_completion_report_json() {
   cat "$report_file"
 }
 
-# ── Completion Quality Signals ────────────────────────────────────────────────
 _completion_disallowed_hits_json() {
   local completion_report_json="$1"
   local verification_contract_json="$2"
@@ -609,7 +601,6 @@ _completion_phase_metadata_json() {
     }'
 }
 
-# ── Run Reevaluation Artifacts ────────────────────────────────────────────────
 _default_spec_reevaluation_json() {
   local status="${1:-failed}"
   local summary_text="${2:-Spec reevaluation did not complete cleanly.}"
@@ -691,7 +682,6 @@ _write_spec_reevaluation_report_from_json() {
   } > "$report_file"
 }
 
-# ── Recovery Assessment Artifacts ─────────────────────────────────────────────
 _default_recovery_assessment_json() {
   local status="${1:-manual_review_required}"
   local failure_mode="${2:-unknown}"
@@ -785,7 +775,6 @@ _write_recovery_plan_from_json() {
   } > "$report_file"
 }
 
-# ── Advisory Completion Assessment ────────────────────────────────────────────
 # This optional coding-agent pass only interprets ambiguous evidence. It cannot
 # make an incomplete deterministic result successful; shell applies validated
 # output conservatively inside the final gate.
@@ -843,7 +832,6 @@ _completion_assessment_json() {
   _agent_task_validate_completion_assessment "$output_file"
 }
 
-# ── Final Completion Gate ─────────────────────────────────────────────────────
 _completion_contract_gate_json() {
   local ticket_file="$1"
   local report_file="$2"

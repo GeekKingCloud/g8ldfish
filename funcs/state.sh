@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # state.sh — run-state ledger helpers for g8ldfish orchestration
 
-# ── Run Paths ─────────────────────────────────────────────────────────────────
 _run_state_file() {
   printf '%s/state.json' "$RUN_DIR"
 }
@@ -41,9 +40,6 @@ _atomic_replace_canonical_file() {
   mv "$tmp" "$target"
 }
 
-# ── Ledger Initialization ─────────────────────────────────────────────────────
-# The state file is the durable coordinator ledger. Helpers in this module write
-# through jq temp files so shell callers do not hand-edit nested JSON.
 _state_is_enabled() {
   [[ -n "${RUN_DIR:-}" ]]
 }
@@ -94,7 +90,6 @@ _state_with_run_metadata() {
     "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
-# ── Ticket Field Access ───────────────────────────────────────────────────────
 _state_get_ticket_attempt() {
   local ticket_id="$1"
   if [[ ! -f "$(_run_state_file)" ]]; then
@@ -110,7 +105,6 @@ _state_get_ticket_field() {
   jq -r --arg id "$ticket_id" --arg field "$field" '.tickets[$id][$field] // empty' "$(_run_state_file)"
 }
 
-# ── Timing Helpers ────────────────────────────────────────────────────────────
 _format_duration_seconds() {
   local total_seconds="$1"
   local days hours minutes seconds
@@ -258,7 +252,6 @@ _state_ticket_elapsed_text() {
   _format_duration_seconds "$seconds"
 }
 
-# ── Ticket Lifecycle Writes ───────────────────────────────────────────────────
 _state_register_ticket() {
   local ticket_file="$1" phase="$2" next_action="$3" attempt="${4:-0}" execution_policy_json="${5:-null}"
   [[ -f "$(_run_state_file)" ]] || _state_init
@@ -399,7 +392,6 @@ _state_record_ticket_attempt() {
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
-# ── Worker And Verification Results ───────────────────────────────────────────
 _state_record_worker() {
   local ticket_id="$1" phase="$2" next_action="$3" result_file="$4"
   [[ -f "$(_run_state_file)" ]] || _state_init
@@ -541,7 +533,6 @@ _state_sync_result_metadata() {
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
-# ── Run Outcome Writes ────────────────────────────────────────────────────────
 _state_prepare_run_finalization() {
   [[ -f "$(_run_state_file)" ]] || _state_init
 
@@ -610,7 +601,6 @@ _state_mark_ticket_phase() {
     ' "$(_run_state_file)" | _atomic_replace_canonical_file "$(_run_state_file)" 'run state'
 }
 
-# ── Recovery Writes ───────────────────────────────────────────────────────────
 _state_record_recovery() {
   local ticket_id="$1" recovery_status="$2" reason="$3" summary="$4" commit_sha="${5:-}" integrated_commit_sha="${6:-}"
   [[ -f "$(_run_state_file)" ]] || _state_init

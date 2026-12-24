@@ -190,8 +190,9 @@ run_prompt_helper() {
   [[ "$output" != *"Prompt fixture lesson."* ]]
   [[ "$output" == *"Authorized lineage: \`fresh_base\`"* ]]
   [[ "$output" == *"No implementation from any earlier g8ldfish run is authorized."* ]]
-  [[ "$output" == *"### Project Adapter Override Keys"* ]]
-  [[ "$output" == *"STUB_TOKEN=<redacted>"* ]]
+  [[ "$output" != *"g8ldfish Test Stub Adapter"* ]]
+  [[ "$output" != *"STUB_TOKEN"* ]]
+  [[ "$output" == *"The coordinator owns tracker reads and writes"* ]]
   [[ "$output" != *"prompt-secret"* ]]
   [[ "$output" == *'[[orchestrator-progress]] {"type":"step","phase":"implement","status":"running","summary":"..."}'* ]]
 }

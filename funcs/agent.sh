@@ -3,7 +3,6 @@
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-# ── Agent modules ─────────────────────────────────────────────────────────────
 # shellcheck source=funcs/agent/capabilities.sh
 source "$ORCHESTRATOR_DIR/funcs/agent/capabilities.sh"
 # shellcheck source=funcs/agent/contracts.sh

@@ -3,7 +3,6 @@
 
 : "${ORCHESTRATOR_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-# ── Orchestration modules ─────────────────────────────────────────────────────
 # shellcheck source=funcs/orchestration/summary.sh
 source "$ORCHESTRATOR_DIR/funcs/orchestration/summary.sh"
 # shellcheck source=funcs/orchestration/capabilities.sh

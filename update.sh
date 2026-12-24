@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 # update.sh — Update a local g8ldfish install
-#
-# Usage:
-#   g8ldfish update [options]
-#
-# Aliases: patch
-#
-# Options:
-#   --walk     Search parent directories for a project .g8ldfish/ folder
-#   --help|-h  Show update usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -74,13 +64,12 @@ refresh_bin_wrappers() {
   done
 }
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 walk='false'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h)
-      _show_help "$0"
+      _show_help update
       exit 0 ;;
     --walk)
       walk='true'
@@ -95,7 +84,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Project discovery ─────────────────────────────────────────────────────────
 resolve_update_project_root() {
   local dir="$PWD"
   if [[ "$walk" != 'true' ]]; then
@@ -117,7 +105,6 @@ printf '|               g8ldfish — update                      |\n'
 printf '+--------------------------------------------------+\n'
 printf '\n'
 
-# ── Update or reinstall ───────────────────────────────────────────────────────
 # CLI updates are intentionally explicit: non-git installs are not silently
 # replaced by a remote shell script.
 printf '  Phase 1: CLI update\n\n'

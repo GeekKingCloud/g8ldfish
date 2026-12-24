@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Neutral adapter-operation stub for g8ldfish core tests.
 
-# ── Fixture Storage Paths ─────────────────────────────────────────────────────
 stub_adapter_store_file() {
   printf '%s\n' "${ORCHESTRATOR_TEST_ADAPTER_STORE_FILE:?missing ORCHESTRATOR_TEST_ADAPTER_STORE_FILE}"
 }
@@ -14,7 +13,6 @@ stub_adapter_timestamp() {
   date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
-# ── Store Mutation Helpers ────────────────────────────────────────────────────
 # Store updates go through a temp file so tests do not observe partially-written
 # ticket JSON when a jq expression fails.
 stub_adapter_update_store() {
@@ -24,7 +22,6 @@ stub_adapter_update_store() {
   mv "$file.tmp" "$file"
 }
 
-# ── Actor Normalization ───────────────────────────────────────────────────────
 # g8ldfish may pass numeric worker ids, agent-N names, or the generic [agent]
 # sentinel. The stub mirrors adapter policy by preserving only numbered actors.
 stub_adapter_actor() {
@@ -53,9 +50,6 @@ stub_adapter_actor() {
   esac
 }
 
-# ── Adapter Operation Dispatcher ──────────────────────────────────────────────
-# This implements g8ldfish's canonical adapter-operation contract against the
-# temporary fixture store used by core tests.
 run_test_adapter_operation() {
   local request_file="${ORCHESTRATOR_ADAPTER_REQUEST_FILE:?missing adapter request file}"
   local operation payload store_file log_file ticket_id value body actor ts occurrence fail_occurrences

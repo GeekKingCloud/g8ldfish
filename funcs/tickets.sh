@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # tickets.sh — ticket normalization and dependency helpers for g8ldfish
 
-# ── Identity Helpers ──────────────────────────────────────────────────────────
 _ticket_slug() {
   printf '%s' "$1" \
     | tr '[:upper:]' '[:lower:]' \
@@ -25,9 +24,6 @@ _ticket_require_safe_id() {
   printf '%s\n' "$ticket_id"
 }
 
-# ── Canonical Shape ───────────────────────────────────────────────────────────
-# Ticket-manager adapters may expose different native fields, but g8ldfish core only
-# consumes the canonical shape produced here.
 _normalize_ticket_json() {
   jq '
     def decode_json_string:
@@ -87,6 +83,7 @@ _normalize_ticket_json() {
             type: (.type // "Task"),
             priority: (.priority // "P2"),
             size: (.size // "M"),
+            labels: arr(.labels),
             disciplines: (
               if .disciplines != null then arr(.disciplines)
               elif .discipline != null then [(.discipline | tostring)]
@@ -109,7 +106,6 @@ _normalize_ticket_json() {
   '
 }
 
-# ── Scheduling Order ──────────────────────────────────────────────────────────
 _sort_ticket_array() {
   jq '
     def priority_rank(v):
@@ -129,7 +125,6 @@ _sort_ticket_array() {
   '
 }
 
-# ── Size Policy ───────────────────────────────────────────────────────────────
 _ticket_normalize_size() {
   local normalized="${1^^}"
   case "$normalized" in
@@ -154,7 +149,6 @@ _ticket_next_size() {
   esac
 }
 
-# ── Empty Commit Policy ───────────────────────────────────────────────────────
 # Empty commits are allowed only for proof/review tickets where completing the
 # task can be a verified observation rather than a source change.
 _ticket_allows_empty_commit() {

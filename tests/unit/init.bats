@@ -23,6 +23,8 @@ teardown() {
   run bash "$ORCHESTRATOR_REPO/init.sh"
   [ "$status" -eq 0 ]
   [ -f "$CONFIG_FILE" ]
+  [[ "$output" == *"g8ldfish run --scan"*"--spec"* ]]
+  [[ "$output" != *'edit .g8ldfish/project_context.md'* ]]
   [ -f "$CONFIG_ROOT/project_context.md" ]
   [ -f "$CONFIG_ROOT/project-context/references.json" ]
   [ -f "$CONFIG_ROOT/spec/spec.md" ]

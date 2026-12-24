@@ -104,10 +104,14 @@ _codex_command_has_pair() {
 
 _codex_build_final_review_command() {
   local isolated_home="$1" output_file="$2"
-
+  local -a model_args=()
+  if [[ -n "${G8LDFISH_BOOT_MODEL:-}" ]]; then
+    model_args+=(--model "$G8LDFISH_BOOT_MODEL")
+  fi
   CODEX_FINAL_REVIEW_COMMAND=(
     env "CODEX_HOME=$isolated_home"
     codex exec
+    ${model_args[@]+"${model_args[@]}"}
     --skip-git-repo-check
     --json
     --color never
@@ -219,9 +223,10 @@ g8ldfish_coding_agent_launch() {
 
   if g8ldfish_coding_agent_is_resume; then
     prompt_args=(resume "$G8LDFISH_BOOT_RESUME_SESSION_ID")
-    _codex_run_filtered codex exec "${prompt_args[@]}" --skip-git-repo-check --json --color never \
+    _codex_run_filtered codex exec \
       ${workspace_args[@]+"${workspace_args[@]}"} \
       ${policy_args[@]+"${policy_args[@]}"} \
+      "${prompt_args[@]}" --skip-git-repo-check --json \
       ${output_args[@]+"${output_args[@]}"} \
       -
     exit $?

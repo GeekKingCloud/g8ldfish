@@ -15,6 +15,33 @@ _node_bash_path() {
   fi
 }
 
+@test "package: bundled coding adapters load in the checkout and unpacked distribution" {
+  local archive root command flag
+  archive="$(npm pack "$ORCHESTRATOR_REPO" --silent --pack-destination "$BATS_TEST_TMPDIR")"
+  tar -xzf "$BATS_TEST_TMPDIR/$archive" -C "$BATS_TEST_TMPDIR"
+  for root in "$ORCHESTRATOR_REPO" "$BATS_TEST_TMPDIR/package"; do
+    for command in g8ldfish init run resume retry clean check cancel install update uninstall scan spec; do
+      cp "$ORCHESTRATOR_REPO/funcs/help/$command.txt" "$BATS_TEST_TMPDIR/expected"
+      # The legacy uninstaller prints one extra blank line.
+      if [[ "$command" == uninstall ]]; then printf '\n' >> "$BATS_TEST_TMPDIR/expected"; fi
+      for flag in --help -h; do
+        bash "$root/$command.sh" "$flag" > "$BATS_TEST_TMPDIR/actual" 2>&1
+        [ -s "$BATS_TEST_TMPDIR/actual" ]
+        cmp "$BATS_TEST_TMPDIR/expected" "$BATS_TEST_TMPDIR/actual"
+      done
+    done
+    run bash -euo pipefail -c '
+      source "$1/funcs/helpers.sh"
+      CONFIG_ROOT="$2"
+      for name in claude codex cursor custom; do
+        _load_selected_coding_agent "$name"
+        ORCHESTRATOR_LAUNCHER_SELF_TEST=1 "$SELECTED_CODING_AGENT_RUNNER_FILE" | jq -es "length == 1 and (.[0] | type == \"object\")"
+      done
+    ' _ "$root" "$BATS_TEST_TMPDIR"
+    [ "$status" -eq 0 ]
+  done
+}
+
 @test "package: metadata exposes public bin entries" {
   expected_version="$(cat "$ORCHESTRATOR_REPO/VERSION")"
 

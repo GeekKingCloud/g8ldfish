@@ -1,0 +1,13 @@
+resume.sh — Resume an existing g8ldfish run without retry prep
+
+Usage:
+  g8ldfish resume [latest|RUN_ID] [options]
+
+Aliases: awaken, unpause
+
+Options:
+  --dangerous         Renew dangerous worker-policy authorization when the source run requires it
+Options (Output):
+  --json|-j           Emit machine-readable output
+  --quiet|-q          Suppress human-readable output
+  --help|-h           Show resume usage help and exit

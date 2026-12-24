@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # git.sh — git, branch, and worktree helpers for g8ldfish
 
-# ── Repository And Branch Resolution ──────────────────────────────────────────
 _require_git_repo() {
   git -C "$PROJECT_ROOT" rev-parse --show-toplevel > /dev/null 2>&1 || _error "$PROJECT_ROOT is not a git repository."
 }
@@ -71,7 +70,6 @@ _git_worktrees_admin_root() {
   printf "%s/worktrees\n" "$(git -C "$PROJECT_ROOT" rev-parse --absolute-git-dir)"
 }
 
-# ── Path Safety ───────────────────────────────────────────────────────────────
 _normalize_realpath_input() {
   local path="$1"
 
@@ -389,7 +387,6 @@ _final_review_project_boundary_fingerprint() {
   _filesystem_boundary_fingerprint "$PROJECT_ROOT" "${exclusions[@]}"
 }
 
-# ── Worktree Archive And Cleanup ──────────────────────────────────────────────
 # Generic worktree cleanup may delete disposable worker branches, but it never
 # deletes run integration branches. Clean closeout uses a separate run-owned
 # helper only after the selected run evidence has been archived successfully.
@@ -768,7 +765,6 @@ _cleanup_worktree_branch_pair() {
   fi
 }
 
-# ── Finalized Run Cleanup ─────────────────────────────────────────────────────
 _finalized_run_ids() {
   local summary_file run_id
 
@@ -911,7 +907,6 @@ _cleanup_finalized_git_state() {
   git -C "$PROJECT_ROOT" worktree prune > /dev/null 2>&1 || true
 }
 
-# ── Worktree Preparation ──────────────────────────────────────────────────────
 _remove_existing_branch_worktree() {
   local branch="$1" target_dir="${2:-}"
   local existing_dir
@@ -1436,7 +1431,6 @@ _remove_final_review_checkout() {
   [[ ! -e "$checkout" && ! -L "$checkout" ]]
 }
 
-# ── Commit And Integration ────────────────────────────────────────────────────
 _commit_worker_changes() {
   local worktree="$1" ticket_id="$2" title="$3" allow_empty="${4:-false}"
   local add_output status_output

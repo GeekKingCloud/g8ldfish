@@ -1,0 +1,13 @@
+retry.sh — Create a new run from a failed g8ldfish run's failure boundary
+
+Usage:
+  g8ldfish retry [latest|RUN_ID] [options]
+
+Aliases: loop, stim
+
+Options:
+  --dangerous         Renew dangerous worker-policy authorization when the source run requires it
+Options (Output):
+  --json|-j           Emit machine-readable output
+  --quiet|-q          Suppress human-readable output
+  --help|-h           Show retry usage help and exit

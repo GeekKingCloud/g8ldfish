@@ -1,0 +1,11 @@
+cancel.sh — Stop live g8ldfish work recorded for this project
+
+Usage:
+  g8ldfish cancel [--json|-j] [--quiet|-q]
+
+Aliases: forget, terminate
+
+Options (Output):
+  --json|-j   Emit machine-readable output
+  --quiet|-q  Suppress human-readable output
+  --help|-h   Show cancel usage help and exit

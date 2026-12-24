@@ -1,26 +1,12 @@
 #!/usr/bin/env bash
 # resume.sh — Resume an existing g8ldfish run without retry prep
-#
-# Usage:
-#   g8ldfish resume [latest|RUN_ID] [options]
-#
-# Aliases: awaken, unpause
-#
-# Options:
-#   --dangerous         Renew dangerous worker-policy authorization when the source run requires it
-# Options (Output):
-#   --json|-j           Emit machine-readable output
-#   --quiet|-q          Suppress human-readable output
-#   --help|-h           Show resume usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
 run_selector_seen='false'
 run_args=(--g8ldfish-internal-resume)
@@ -31,7 +17,7 @@ while [[ $# -gt 0 ]]; do
       run_args+=("$1")
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help resume
       exit 0 ;;
     --*)
       _error "Unknown option for resume: $1" ;;
@@ -55,6 +41,5 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Delegate to run ───────────────────────────────────────────────────────────
 run_args+=("$run_requested")
 exec "${BASH:-bash}" "$ORCHESTRATOR_DIR/run.sh" "${run_args[@]}"

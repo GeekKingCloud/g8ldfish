@@ -1,0 +1,8 @@
+scan.sh — Internal current-state context aggregation pipeline
+
+Internal options:
+  --g8ldfish-internal-source <path-or-hint>  Add context source material
+Options (Output):
+  --json|-j      Emit machine-readable output
+  --quiet|-q     Suppress human-readable output
+  --help|-h      Show scan usage help and exit

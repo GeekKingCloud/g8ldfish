@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # g8 — repo-local compact entry point
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

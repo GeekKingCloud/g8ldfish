@@ -6,7 +6,6 @@ if [[ -n "${_ORCHESTRATOR_RECOVERY_SH_LOADED:-}" ]]; then
 fi
 _ORCHESTRATOR_RECOVERY_SH_LOADED=1
 
-# ── Recovery Context ──────────────────────────────────────────────────────────
 _current_recovery_round() {
   if [[ -n "${ORCHESTRATOR_RECOVERY_ROUND:-}" ]]; then
     printf '%s\n' "${ORCHESTRATOR_RECOVERY_ROUND}"
@@ -31,7 +30,6 @@ _current_recovery_parent_run_id() {
   printf '\n'
 }
 
-# ── Default Recovery Shapes ───────────────────────────────────────────────────
 _default_run_recovery_json() {
   local status="${1:-not_needed}" reason="${2:-}"
   local round parent_run_id
@@ -55,7 +53,6 @@ _default_run_recovery_json() {
     }'
 }
 
-# ── Reevaluation Follow-Up ────────────────────────────────────────────────────
 # Recovery assessment is advisory. Shell keeps the final status conservative and
 # writes the durable assessment artifacts used by the run summary.
 _goal_status_from_reevaluation_json() {

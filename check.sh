@@ -1,27 +1,12 @@
 #!/usr/bin/env bash
 # check.sh — Deterministic run diagnosis, issues, and recommended next steps
-#
-# Usage:
-#   g8ldfish check [latest|RUN_ID] [options]
-#
-# Aliases: peek, ping
-#
-# Options:
-#   --ticket <id>  Diagnose one ticket within the selected run
-#   --fix          Run an eligible bounded recovery after writing the check report
-# Options (Output):
-#   --json|-j      Emit machine-readable output
-#   --quiet|-q     Suppress human-readable output
-#   --help|-h      Show check usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=funcs/helpers.sh
 source "$ORCHESTRATOR_DIR/funcs/helpers.sh"
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
 run_selector_seen=false
 fix=false
@@ -45,7 +30,7 @@ while [[ $# -gt 0 ]]; do
       ticket_id="$2"
       shift 2 ;;
     --help|-h)
-      _show_help "$0"
+      _show_help check
       exit 0 ;;
     *)
       if [[ "$run_selector_seen" == "true" ]]; then
@@ -63,7 +48,6 @@ _setup
 _ensure_config
 _load_config
 
-# ── Build deterministic report input ──────────────────────────────────────────
 RUN_ID="$(_check_run_selector "$run_requested")"
 RUN_DIR="$(_orchestrator_runs_root)/$RUN_ID"
 export RUN_ID RUN_DIR
@@ -76,7 +60,6 @@ CHECK_REPORT_IDENTITY_JSON="$(printf '%s\n' "$CHECK_REPORT_SNAPSHOT_JSON" | jq -
 CHECK_REPORT_META_JSON="$(_check_ensure_deterministic_report_json \
   "$RUN_ID" "$CHECK_REPORT_JSON" "$fix" "$ticket_id" "$CHECK_REPORT_IDENTITY_JSON")"
 
-# ── Optional bounded fix ──────────────────────────────────────────────────────
 if [[ "$fix" == "true" ]]; then
   if printf '%s\n' "$CHECK_REPORT_META_JSON" \
     | jq -e 'type == "object" and (.ok != false)' > /dev/null 2>&1; then
@@ -99,7 +82,6 @@ fi
 CHECK_REPORT_JSON="$(printf '%s\n%s\n' "$CHECK_REPORT_JSON" "$CHECK_REPORT_META_JSON" \
   | jq -s '.[0] + {check_report:.[1]}')"
 
-# ── Output ────────────────────────────────────────────────────────────────────
 if [[ "${ORCHESTRATOR_JSON:-false}" == "true" ]]; then
   printf '%s\n' "$CHECK_REPORT_JSON"
 else

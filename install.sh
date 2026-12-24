@@ -1,25 +1,6 @@
 #!/usr/bin/env bash
 # install.sh — g8ldfish installer
-#
-# Usage:
-#   g8ldfish install [options]
-#   bash install.sh [options]  # with Bash 4.3+
-#
-# Install from the canonical repository:
-#   Linux/Git Bash:
-#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | bash
-#   macOS:
-#     brew install bash jq git
-#     curl -fsSL https://raw.githubusercontent.com/GeekKingCloud/g8ldfish/main/install.sh | "$(brew --prefix)/bin/bash"
-#
-# Or run directly after cloning:
-#   bash install.sh                         # Linux/Git Bash
-#   "$(brew --prefix)/bin/bash" install.sh  # macOS
-#
-# Options:
-#   --help|-h  Show install usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
@@ -47,10 +28,6 @@ require_modern_bash() {
 
 require_modern_bash
 
-show_help() {
-  awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$0"
-}
-
 safe_arg() {
   printf '%s' "$1" |
     LC_ALL=C sed -E $'s/\x1B\\][^\x07\x1B]*(\x07|\x1B\\\\)//g; s/\x1B[P_^X][^\x1B]*(\x1B\\\\)//g; s/\x1B\\[[0-?]*[ -/]*[@-~]//g; s/\x1B\\].*//g; s/\x1B[P_^X].*//g; s/\x1B[@-Z\\\\-_]//g; s/\x1B//g' |
@@ -60,7 +37,7 @@ safe_arg() {
 
 for arg in "$@"; do
   case "$arg" in
-    --help|-h) show_help; exit 0 ;;
+    --help|-h) cat "$SCRIPT_DIR/funcs/help/install.txt"; exit 0 ;;
     --json|-j|--quiet|-q)
       printf 'Error: unknown option "%s".\n' "$(safe_arg "$arg")" >&2
       exit 1
@@ -135,7 +112,6 @@ if is_package_install; then
   exit 0
 fi
 
-# ── Dependencies ──────────────────────────────────────────────────────────────
 for _dep in bash git jq; do
   if ! command -v "$_dep" > /dev/null 2>&1; then
     printf 'Error: %s is required but not installed.\n' "$_dep" >&2
@@ -148,7 +124,6 @@ for _dep in bash git jq; do
   fi
 done
 
-# ── Install or update ─────────────────────────────────────────────────────────
 if [[ -d "$INSTALL_DIR/.git" ]]; then
   printf 'Updating existing install at %s...\n' "$INSTALL_DIR"
   git -C "$INSTALL_DIR" pull --ff-only
@@ -161,7 +136,6 @@ else
   printf '\n  [OK] g8ldfish installed.\n'
 fi
 
-# ── Create bin wrappers ───────────────────────────────────────────────────────
 mkdir -p "$BIN_DIR"
 chmod +x "$INSTALL_DIR/g8ldfish.sh"
 for _bin in g8ldfish goldfish gf g8; do
@@ -174,7 +148,6 @@ for _bin in g8ldfish goldfish gf g8; do
   fi
 done
 
-# ── PATH test ─────────────────────────────────────────────────────────────────
 if ! command -v g8ldfish > /dev/null 2>&1; then
   printf '\n  Note: %s is not in your PATH.\n' "$BIN_DIR"
   printf '  Add it to your shell config:\n\n'

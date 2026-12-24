@@ -239,7 +239,7 @@ Use `blocked` when the implementation is done but target-runtime proof is still 
 
 ## Adapter skill contract
 
-g8ldfish core talks to ticket systems through adapter operations, not hardcoded hooks. g8ldfish writes a request JSON for every ticket-manager operation, then either runs an optional adapter-owned `operations.sh` from the selected ticket-manager adapter folder or asks the selected coding-agent adapter to perform the operation through the selected ticket-manager adapter guide. Core validates the same response contract in both paths.
+g8ldfish core talks to ticket systems through adapter operations, not hardcoded hooks. g8ldfish writes a request JSON for every ticket-manager operation, then either runs an optional adapter-owned `operations.sh` from the selected ticket-manager adapter folder or, only under an explicitly authorized dangerous worker policy, asks the selected coding-agent adapter to perform the operation through the selected ticket-manager adapter guide. Core validates the same response contract in both paths.
 
 When a coding agent starts or resumes a long-lived g8ldfish run, launch it as a real background/non-interactive process with stdout/stderr captured to log files, then observe `.g8ldfish/internal/orchestrator/runtime/processes/` and run logs. Do not keep a production run attached to the agent's foreground terminal just to monitor it. If an adapter command needs non-interactive stdin, fix that in g8ldfish's adapter guide or operation prompt; do not add project-local config or hidden env overrides.
 
@@ -291,7 +291,7 @@ Tickets exchanged with g8ldfish must use the canonical ticket schema:
 - `spec/spec.md` is the shared future-state product/spec file consumed by workers alongside project context.
 - `spec/references.json` summarizes future-state design, architecture, schema, link, and proof references preserved from spec aggregation; local references are copied under `spec/references/`.
 - `changelog.md` is the visible g8ldfish-run project change history compiled from completed worker tickets.
-- `.g8ldfish/internal/worker/lessons_learned.md` is reusable worker-to-worker memory injected into later worker prompts.
+- `.g8ldfish/internal/worker/lessons_learned.md` is coordinator history, not worker input. Workers get only their own scratch notes and authorized dependency notes, plus worker-facing tracker notes. Keep tracker guides and config in adapter operations.
 - `.g8ldfish/internal/worker/research/summary.md` is the shared execution-facing research summary written by Research tickets.
 - `.g8ldfish/internal/adapters/ticket_managers/<adapter>.env` stores project-local ticket manager adapter overrides.
 - `.g8ldfish/internal/adapters/coding_agents/<adapter>.env` stores project-local coding agent adapter overrides.

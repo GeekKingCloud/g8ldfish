@@ -158,7 +158,7 @@ EOF
   unset MOCK_ATOSHELL_FAIL_MUTATIONS
 }
 
-@test "atoshell adapter: requeues stale in-progress tickets without breaking canonical fields" {
+@test "atoshell adapter: explicitly releases a confirmed claim without breaking canonical fields" {
   mkdir -p "$PROJECT_ROOT/.atoshell"
   cat > "$PROJECT_ROOT/.atoshell/queue.json" <<'JSON'
 {"tickets":[
@@ -182,17 +182,22 @@ JSON
   printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/backlog.json"
   printf '{"tickets":[]}\n' > "$PROJECT_ROOT/.atoshell/done.json"
 
-  run_adapter_operation 'RUN_ID=777; _adapter_operation_recover_stale_in_progress_tickets'
+  run_adapter_operation '
+    _adapter_operation_list_tickets "{\"status\":\"In Progress\"}" | jq length
+    _adapter_operation_set_ticket_status 21 Ready
+    _adapter_operation_post_ticket_comment 21 "Released confirmed claim."
+  '
+
   [ "$status" -eq 0 ]
   [ "$(clean_output | tail -n 1)" -eq 1 ]
   [ "$(jq -r '.tickets[0].status' "$PROJECT_ROOT/.atoshell/queue.json")" = "Ready" ]
   [ "$(jq -r '.tickets[0] | has("body")' "$PROJECT_ROOT/.atoshell/queue.json")" = "false" ]
-  [ "$(jq -r '.tickets[0].comments[-1].text' "$PROJECT_ROOT/.atoshell/queue.json")" = "Recovered from stale In Progress state before orchestrator run 777." ]
+  [ "$(jq -r '.tickets[0].comments[-1].text' "$PROJECT_ROOT/.atoshell/queue.json")" = "Released confirmed claim." ]
   run grep -F 'list --status In Progress --json' "$PROJECT_ROOT/atoshell-calls.log"
   [ "$status" -eq 0 ]
   run grep -F 'move 21 Ready' "$PROJECT_ROOT/atoshell-calls.log"
   [ "$status" -eq 0 ]
-  run grep -F 'comment 21 Recovered from stale In Progress state before orchestrator run 777.' "$PROJECT_ROOT/atoshell-calls.log"
+  run grep -F 'comment 21 Released confirmed claim.' "$PROJECT_ROOT/atoshell-calls.log"
   [ "$status" -eq 0 ]
 }
 

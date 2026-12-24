@@ -1,19 +1,6 @@
 #!/usr/bin/env bash
 # retry.sh — Create a new run from a failed g8ldfish run's failure boundary
-#
-# Usage:
-#   g8ldfish retry [latest|RUN_ID] [options]
-#
-# Aliases: loop, stim
-#
-# Options:
-#   --dangerous         Renew dangerous worker-policy authorization when the source run requires it
-# Options (Output):
-#   --json|-j           Emit machine-readable output
-#   --quiet|-q          Suppress human-readable output
-#   --help|-h           Show retry usage help and exit
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 ORCHESTRATOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +11,6 @@ export G8LDFISH_INTERNAL_RETRY_LAUNCH
 unset G8LDFISH_INTERNAL_RETRY_SOURCE_RUN_ID G8LDFISH_INTERNAL_RETRY_SOURCE_BRANCH
 unset G8LDFISH_INTERNAL_RETRY_SOURCE_COMMIT G8LDFISH_INTERNAL_RETRY_BASELINE_KIND
 
-# ── Parse flags ───────────────────────────────────────────────────────────────
 run_requested='latest'
 run_selector_set='false'
 dangerous_mode='false'
@@ -43,7 +29,7 @@ while [[ $# -gt 0 ]]; do
       export ORCHESTRATOR_QUIET
       shift ;;
     --help|-h)
-      _show_help "$0"
+      _show_help retry
       exit 0 ;;
     --*)
       _error "Unknown option for retry: $1" ;;
@@ -67,12 +53,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── Setup project state ───────────────────────────────────────────────────────
 _setup
 _ensure_config
 _acquire_project_command_lock retry true
 _load_config
 _require_git_repo
+if [[ "$dangerous_mode" == 'true' ]]; then
+  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
+  export ORCHESTRATOR_ACTIVE_POLICY_MODE
+fi
+
 _rerun_recover_incomplete_transactions
 _clean_recover_incomplete_ticket_prep
 
@@ -85,12 +75,6 @@ fi
 RUN_REQUESTED="$run_requested"
 export RUN_REQUESTED
 
-if [[ "$dangerous_mode" == 'true' ]]; then
-  ORCHESTRATOR_ACTIVE_POLICY_MODE='dangerous'
-  export ORCHESTRATOR_ACTIVE_POLICY_MODE
-fi
-
-# ── Resolve lineage, delegate prep, then launch ───────────────────────────────
 retry_source_run_id="$(_retry_run_selector "$RUN_REQUESTED")"
 if ! G8LDFISH_INTERNAL_EXECUTION_JSON="$(_run_execution_contract_json "$retry_source_run_id")"; then
   [[ -z "$G8LDFISH_INTERNAL_EXECUTION_JSON" ]] || printf '%s\n' "$G8LDFISH_INTERNAL_EXECUTION_JSON"
@@ -110,6 +94,7 @@ fi
 next_run_id="$(_next_fresh_run_id)"
 _retry_validate_fresh_target "$next_run_id"
 _retry_validate_lineage_head "$retry_source_run_id" "$(printf '%s\n' "$retry_lineage_json" | _jq_text '.source_commit_before_prep')"
+_require_final_review_adapter
 G8LDFISH_RETRY_HANDOFF_PENDING='true'
 G8LDFISH_RETRY_TARGET_RUN_ID="$next_run_id"
 export G8LDFISH_RETRY_HANDOFF_PENDING G8LDFISH_RETRY_TARGET_RUN_ID

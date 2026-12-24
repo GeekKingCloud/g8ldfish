@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # tasks.sh — reusable non-ticket coding-agent task helpers for g8ldfish
 
-# ── Task Artifacts ────────────────────────────────────────────────────────────
 # Agent tasks are advisory/non-ticket jobs. Each task gets its own request,
 # prompt, output, and log artifacts so shell can validate or fall back safely.
 _agent_task_root() {
@@ -41,7 +40,6 @@ _agent_task_next_dir() {
   done
 }
 
-# ── Prompt Assembly ───────────────────────────────────────────────────────────
 _agent_task_write_prompt() {
   local prompt_file="$1" prompt_asset="$2" request_file="$3" output_file="$4"
 
@@ -55,7 +53,6 @@ _agent_task_write_prompt() {
   } >> "$prompt_file"
 }
 
-# ── Agent Launch ──────────────────────────────────────────────────────────────
 # The coding agent may draft or assess, but it must write only the requested
 # output JSON. g8ldfish core remains responsible for state, git, and lifecycle
 # decisions after validation.
@@ -219,7 +216,6 @@ _agent_task_run() {
   )
 }
 
-# ── Ticket Contract Assessment Validation ─────────────────────────────────────
 _agent_task_ticket_contract_default_json() {
   jq -nc '{
     ok:false,
@@ -270,7 +266,6 @@ _agent_task_validate_ticket_contract_assessment() {
   jq -c '.' "$output_file"
 }
 
-# ── Completion Assessment Validation ──────────────────────────────────────────
 _agent_task_completion_default_json() {
   jq -nc '{
     ok:false,
@@ -358,7 +353,6 @@ _agent_task_validate_completion_assessment() {
   jq -c '.' "$output_file"
 }
 
-# ── Quality Review Validation ─────────────────────────────────────────────────
 _agent_task_quality_review_default_json() {
   local candidate_sha="${1:-}"
   jq -nc --arg candidate_sha "$candidate_sha" '{
@@ -479,7 +473,6 @@ _agent_task_validate_quality_review() {
   }' "$output_file"
 }
 
-# ── Independent Verification Validation ──────────────────────────────────────
 _agent_task_independent_verify_default_json() {
   local candidate_sha="${1:-}" error="${2:-Independent verification did not produce a usable result.}"
   jq -nc --arg candidate_sha "$candidate_sha" --arg error "$error" '{
@@ -572,7 +565,6 @@ _agent_task_validate_independent_verify() {
   }' "$output_file"
 }
 
-# ── Scan sufficiency review validation ────────────────────────────────────────
 _agent_task_scan_sufficiency_default_json() {
   jq -nc '{
     ok:false,
@@ -621,7 +613,6 @@ _agent_task_validate_scan_sufficiency_review() {
   }' "$output_file"
 }
 
-# ── Orchestrator Brief Validation ─────────────────────────────────────────────
 _agent_task_orchestrator_brief_default_json() {
   jq -nc '{
     ok:false,
@@ -815,7 +806,6 @@ _orchestrator_brief_json() {
         '. + {request_file:$request_file, output_file:$output_file, prompt_file:$prompt_file, log_file:$log_file}'
 }
 
-# ── Markdown Draft Validation ─────────────────────────────────────────────────
 _agent_task_validate_markdown_result() {
   local output_file="$1" field_name="$2"
   if [[ ! -s "$output_file" ]]; then
@@ -837,7 +827,6 @@ _agent_task_validate_markdown_result() {
   jq -c '.' "$output_file"
 }
 
-# ── Prompt Asset Handles ──────────────────────────────────────────────────────
 _agent_task_pr_draft_prompt_asset() {
   printf '%s\n' 'prompts/tasks/PR_DRAFT.md'
 }

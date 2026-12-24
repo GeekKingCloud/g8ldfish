@@ -53,7 +53,6 @@ _require_modern_bash() {
 
 _require_modern_bash
 
-# ── Shared modules ────────────────────────────────────────────────────────────
 # shellcheck source=funcs/output.sh
 source "$ORCHESTRATOR_DIR/funcs/output.sh"
 # shellcheck source=funcs/prints.sh
@@ -92,7 +91,6 @@ source "$ORCHESTRATOR_DIR/funcs/run_cleanup.sh"
 source "$ORCHESTRATOR_DIR/funcs/retry_prep.sh"
 # shellcheck source=funcs/rerun_prep.sh
 source "$ORCHESTRATOR_DIR/funcs/rerun_prep.sh"
-# ── Interactive helpers ───────────────────────────────────────────────────────
 _stdin_is_tty() {
   [[ -t 0 ]]
 }
@@ -129,17 +127,15 @@ _resolve_project_root() {
   _error 'Could not infer project root. Pass a project path.'
 }
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
 _setup() {
+  unset ORCHESTRATOR_ACTIVE_POLICY_MODE
   _configure_output_mode
   PROJECT_ROOT="$(_resolve_project_root "${1:-}")"
   export PROJECT_ROOT
 }
 
-# ── Doc and jq helpers ────────────────────────────────────────────────────────
-# Print the header comment block of a script as help text (strips leading '# ').
 _show_help() {
-  awk 'NR==1{next} /^# ── /{exit} /^#/{sub(/^# ?/,""); print; next} /^[^#]/{exit}' "$1"
+  cat "$ORCHESTRATOR_DIR/funcs/help/$1.txt"
 }
 
 _jq_text() {

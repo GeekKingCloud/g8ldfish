@@ -38,7 +38,7 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
   - `bin/gf`
   - `bin/g8`
   - `package.json`
-  - command file headers
+  - `funcs/help/*.txt`
   - `README.md`
   - `AGENTS.md`
   - `tests/README.md`
@@ -64,95 +64,18 @@ This guide is for contributors working on g8ldfish itself. `README.md` is the us
 1. Start scripts with `set -euo pipefail`.
 2. Source `funcs/helpers.sh` for project-aware commands.
 3. Keep scripts thin and behavior-oriented.
-4. Use banner comments for major sections.
-5. Keep file headers in this order: title line, `Usage:`, optional `Aliases:`, then examples/options blocks when needed.
+4. Keep a short file-purpose header. Comment non-obvious constraints (ownership, ordering, portability, safety), not the steps the code already names. Keep tool directives and user-facing generated config guidance.
+5. Put command help in `funcs/help/<command>.txt`. Match the CLI, aliases and README. Check both help flags from the checkout and package.
 
-### Layout and alignment
+### Layout
 
-- Treat aligned text as part of the house style, not incidental formatting.
-- Treat any visually aligned block as adjacent vertical lists, not one padded left blob.
-- In shell `case` arms, help listings, command menus, comment headers, flag groups, and other columnar blocks, start the next column exactly 2 spaces after the longest item in the previous column.
-- In `|`-separated command or alias blocks, each alias position is its own vertical column. The `— description` column is just the final column in that sequence.
-- In one contiguous block, shorter rows must preserve the width of later empty columns so the final description column still aligns with rows that have more aliases.
-- After the last real item on a row, do not render placeholder `|` separators for those empty trailing columns; pad with spaces only until the description column.
-- Preserve that same 2-space rule when adding aliases, flags, descriptions, or assignment columns later.
-- In `case` arms that assign `CMD=...`, align the assignment column 2 spaces after the longest matcher pattern in that contiguous block.
-- In flag-parsing `case "$1"` blocks, a tiny `--help|-h` arm may stay one line, but other flag arms should prefer multi-line bodies for readability when they set state or shift arguments.
-- Human-facing command lists use aligned columns plus an em dash before the description.
-- Use the `# ── Section ─────` banner form for shell section dividers in tracked scripts and tests. Do not mix it with older `# -- Section ---` dividers inside the same project.
-- Runtime framing should prefer ASCII boxes and aligned field rows that match the actual CLI output.
-
-### Applying the alignment rules
-
-Alignment drifts when it is edited row-by-row and checked by eye. Apply the rules above as a measured, whole-block, whole-surface operation:
-
-1. **Inventory every columnar surface before editing any of them.** For the command family that means the interactive menu `printf` block, the help `printf` block, the dispatcher header comment block, the `case` dispatch arms, and the matching tables and examples in `README.md`, `AGENTS.md`, and `tests/README.md`. They are one shared surface; a row changed in one place must be re-checked in all of them.
-2. **Unify wording before aligning.** A command's description must be word-for-word identical across the menu, help output, header comment, and README. Pick the most accurate wording once, propagate it everywhere, then align. Aligning strings that are about to change is wasted work.
-3. **Parse each contiguous block as a grid, not as padded strings.** Split every row into its cells — in the menu, `N) name` is one cell; in help and header listings, the canonical name and each alias position are separate cells; the `— description` is always the final cell. Blocks are scoped: a new block (menu vs help vs header) gets its own measured widths.
-4. **Compute column widths — never eyeball them.** A column starts exactly 2 spaces after the widest cell in the previous column across *all* rows of the block. Include the awkward rows when measuring: double-digit menu numbers, alias cells that are flags, and rows with no aliases at all. When any cell changes width, recompute and rewrite the entire block — one longer item reflows every row.
-5. **Verify by counting characters, not by looking.** Confirm with byte-exact checks: `grep -F` for the exact expected row, or a diff of the full block against the intended layout. Terminal rendering can look aligned while being off by one, especially around `—` and `|`.
-6. **Compare the shipped CLI to the docs byte-for-byte.** Run `bash g8ldfish.sh help` and the menu, and diff the output against the `README.md` examples. Doc examples are exact transcripts of runtime output, not approximations.
-7. **Pin the drift-prone rows in tests.** Keep Bats assertions on the rows that historically fall off the grid: the widest row, rows with no aliases, rows whose alias is a flag, the first double-digit menu row, and the menu title banner. Extend these pins when adding commands or aliases.
-
-In Markdown tables, additionally escape any literal `|` inside a cell as `\|` so the cell does not split when rendered, and pad every cell so the pipes form straight vertical lines in the source.
-
-### Module headers
-
-- Shared `funcs/*.sh` and `funcs/**/*.sh` files should start with a one-line purpose comment after the shebang.
-- Aggregator modules that source submodules should use a banner comment before the sourced block.
-- Banner comments attach directly to the section they introduce: do not leave a blank line after the `# ── ...` banner, or after the short explanatory comment block immediately below it.
-- Root command lifecycle banners use sentence case for repeated sections such as `Setup`, `Parse flags`, and `Setup project state`.
-- Comments should explain invariants, contracts, or tricky flow. Avoid diary-style cleanup notes and temporary transition narration.
+Use aligned columns with two spaces after the widest cell. Align each alias column separately; pad absent aliases without trailing pipes. Keep menu and help descriptions consistent and use an em dash before descriptions. Prefer multiline flag arms for state changes. Escape literal pipes in Markdown tables. Check the rendered output and run the dispatch and style tests.
 
 ### Variable naming
 
 - Constants may use uppercase names. Runtime control flags parsed from CLI options should use local `snake_case` variables where possible.
 - If script-level plumbing must be exported between g8ldfish modules, set it explicitly from parsed CLI state in the same command path, and name it so it cannot be mistaken for a supported config key or ambient global knob.
 - Do not let pre-existing environment variables change command behavior unless they are documented public config or standard OS runtime inputs.
-
-Example — simple two-column list:
-
-```text
-#   init       — Set up .g8ldfish/ runtime state for a project
-#   run        — Orchestrate ready tickets with short-lived workers
-#   uninstall  — Remove a local g8ldfish install
-```
-
-Example — multi-column alias list:
-
-```text
-#   install                             — Install g8ldfish locally
-#   init       | spawn     | boot       — Set up .g8ldfish runtime state for a project
-#   run        | swim      | execute    — Orchestrate ready tickets with short-lived workers
-#   uninstall  | flush     | purge      — Remove a local g8ldfish install
-```
-
-Example — aligned `case` block:
-
-```bash
-case "$choice" in
-  1|init|spawn|boot)         CMD="init"       ;;
-  4|run|swim|execute)        CMD="run"        ;;
-  10|uninstall|flush|purge)  CMD="uninstall"  ;;
-esac
-```
-
-Example — readable flag parser:
-
-```bash
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --help|-h) _show_help "${BASH_SOURCE[0]}"; exit 0 ;;
-    --parallel)
-      max_parallel="$2"
-      shift 2 ;;
-    --json)
-      ORCHESTRATOR_JSON=true
-      export ORCHESTRATOR_JSON
-      shift ;;
-  esac
-done
-```
 
 ### Output and errors
 
